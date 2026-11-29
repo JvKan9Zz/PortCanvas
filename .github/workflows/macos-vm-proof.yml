@@ -1,0 +1,51 @@
+name: macOS VM Visual Proof (PR74)
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['app/native-probe/examples/macos_ui_proof.rs', '.github/workflows/macos-vm-proof.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  vm-visual-proof:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.90.0'
+      CARGO_INCREMENTAL: '0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup isolated paths and Rust 1.90
+        run: |
+          {
+            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/portcanvas-target"
+            echo "WCS_TEST_ROOT=$RUNNER_TEMP/portcanvas-proof"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/portcanvas-proof"
+          sw_vers
+          uname -m
+          rustup toolchain install 1.90.0 --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/portcanvas-target
+          key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+      - name: Run macos_fonts outline test and live GPU visual proof
+        run: |
+          cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --test macos_fonts -- --nocapture
+          cargo run --manifest-path app/native-probe/Cargo.toml --locked --features gui --example macos_ui_proof
+          ls -la "$WCS_TEST_ROOT"
+      - name: Upload cloud-Mac rendered PNG proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-26-pr74-visual-proof
+          path: |
+            ${{ runner.temp }}/portcanvas-proof/macos-ui-proof.png
+            ${{ runner.temp }}/portcanvas-proof/macos-ui-proof.json
+          retention-days: 3
