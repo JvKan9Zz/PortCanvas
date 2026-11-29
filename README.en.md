@@ -105,7 +105,7 @@ Open **Plugins → Available** inside PortCanvas to download signed official plu
 | Platform | Latest | Package | Notes |
 | --- | --- | --- | --- |
 | **Windows x64** | **v0.7.4** | [**PortCanvas_0.7.4_x64-setup.exe**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.7.4/PortCanvas_0.7.4_x64-setup.exe) | Stable channel with signed in-app updates; fresh installs store data in `<install>/data/`, plugins in `<install>/plugins/`, and silent 10 MiB diagnostic logs in `<install>/debuglogs/`; upgrades keep existing data |
-| **macOS 13.0+** | **v0.7.4** | [**PortCanvas_0.7.4_universal.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.7.4/PortCanvas_0.7.4_universal.dmg) | Apple Silicon &amp; Intel Universal build, ad-hoc signed for manual install ([SHA-256](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.7.4/PortCanvas_0.7.4_universal.dmg.sha256)); see [Mac guide](docs/macos.md) |
+| **macOS 13.0+** | **v0.7.4** | [**PortCanvas_0.7.4_universal.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.7.4/PortCanvas_0.7.4_universal.dmg) | Apple Silicon &amp; Intel Universal build, ad-hoc signed with Minisign-verified in-app updates (see built-in SHA-256 on GitHub Releases); see [Mac guide](docs/macos.md) |
 
 <details>
 <summary><strong>Data migration, remote dependencies &amp; archive links</strong></summary>
@@ -113,7 +113,7 @@ Open **Plugins → Available** inside PortCanvas to download signed official plu
 - **Credentials & Migration**: Saved credentials stay encrypted on the local machine via Windows DPAPI or macOS Keychain and are never exported inside `.portcanvas` bundles. Legacy data and `.portcanvas` bundles can be previewed and imported from the Devices page with automatic backup.
 - **Updates, Diagnostics & Plugin Trust**: Windows stable builds support Minisign-verified in-app updates and one-click debug log export ("Report Issue") via Settings → About. Production builds enforce HTTPS and Minisign verification for the plugin catalog.
 - **Remote Linux Tools**: Reuses existing SSH, Python 3, `tmux`, SFTP, `x11vnc`, and FFmpeg/OpenCV on the target device. Optional component preparation targets Ubuntu 20.04 ARM64 controllers inside an isolated user cache without modifying system SDKs.
-- **Previous Releases**: [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [All Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
+- **Previous Releases**: [v0.7.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.3) · [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [All Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
 
 </details>
 
