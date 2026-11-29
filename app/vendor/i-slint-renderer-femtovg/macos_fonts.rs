@@ -124,7 +124,11 @@ fn discover_cjk_font_paths() -> Vec<PathBuf> {
     };
 
     // 1. Ask CoreText directly for PingFang SC and system zh-Hans CJK fallback.
-    for name in ["PingFang SC", "PingFangSC-Regular", "Hiragino Sans GB"] {
+    // Query the PostScript name "PingFangSC-Regular" first: on macOS 27+,
+    // CTFontCreateWithName("PingFang SC") resolves to the reserved hvgl-only
+    // PingFangUI.ttc, whereas "PingFangSC-Regular" resolves to the standard
+    // CFF-outlined PingFang.ttc under /System/Library/AssetsV2.
+    for name in ["PingFangSC-Regular", "PingFang SC", "Hiragino Sans GB"] {
         if let Some(cf_name) = cf_string(name) {
             if let Some(font) =
                 CfGuard::new(unsafe { CTFontCreateWithName(cf_name.as_ptr(), 14.0, std::ptr::null()) })
@@ -171,6 +175,54 @@ fn discover_cjk_font_paths() -> Vec<PathBuf> {
     paths
 }
 
+const CJK_PROBE_CHARS: [char; 4] = ['设', '备', '热', '点'];
+
+struct OutlineProbe {
+    has_commands: bool,
+}
+
+impl ttf_parser::OutlineBuilder for OutlineProbe {
+    fn move_to(&mut self, _x: f32, _y: f32) {
+        self.has_commands = true;
+    }
+
+    fn line_to(&mut self, _x: f32, _y: f32) {
+        self.has_commands = true;
+    }
+
+    fn quad_to(&mut self, _x1: f32, _y1: f32, _x: f32, _y: f32) {
+        self.has_commands = true;
+    }
+
+    fn curve_to(&mut self, _x1: f32, _y1: f32, _x2: f32, _y2: f32, _x: f32, _y: f32) {
+        self.has_commands = true;
+    }
+
+    fn close(&mut self) {}
+}
+
+fn face_has_renderable_outline(face: &ttf_parser::Face<'_>, gid: ttf_parser::GlyphId) -> bool {
+    let mut probe = OutlineProbe { has_commands: false };
+    face.outline_glyph(gid, &mut probe).is_some() && probe.has_commands
+}
+
+fn face_covers_renderable_cjk(face: &ttf_parser::Face<'_>) -> bool {
+    CJK_PROBE_CHARS.iter().all(|&ch| {
+        face.glyph_index(ch)
+            .filter(|g| g.0 != 0)
+            .is_some_and(|gid| face_has_renderable_outline(face, gid))
+    })
+}
+
+fn font_bytes_have_renderable_cjk(bytes: &[u8]) -> bool {
+    let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+    (0..count).any(|index| {
+        ttf_parser::Face::parse(bytes, index)
+            .ok()
+            .is_some_and(|face| face_covers_renderable_cjk(&face))
+    })
+}
+
 fn family_covers_cjk(
     collection: &mut sharedfontique::Collection,
     family_id: fontique::FamilyId,
@@ -185,7 +237,7 @@ fn family_covers_cjk(
     let Ok(face) = ttf_parser::Face::parse(qf.blob.data(), qf.index) else {
         return false;
     };
-    if !['设', '备', '热', '点'].iter().all(|&ch| face.glyph_index(ch).is_some_and(|g| g.0 != 0)) {
+    if !face_covers_renderable_cjk(&face) {
         return false;
     }
     femtovg::TextContext::default()
@@ -217,6 +269,12 @@ fn register_path(
     path: &Path,
 ) -> Option<(fontique::FamilyId, String, u8)> {
     let bytes = std::fs::read(path).ok()?;
+    // Reject collections whose faces lack standard glyf/CFF/CFF2 outlines
+    // (such as Apple's hvgl-only PingFangUI.ttc) before registering them so
+    // unrenderable faces cannot shadow valid system families in fontique.
+    if !font_bytes_have_renderable_cjk(&bytes) {
+        return None;
+    }
     let registered = collection.register_fonts(bytes.into(), None);
     let mut best: Option<(fontique::FamilyId, String, u8)> = None;
     for (family_id, infos) in registered {
@@ -311,11 +369,16 @@ pub fn verify_macos_cjk_glyphs(family: &str, sample: &str) -> Result<(), String>
         let face = ttf_parser::Face::parse(qf.blob.data(), qf.index)
             .map_err(|e| format!("ttf_parser failed for '{family}' index {}: {e}", qf.index))?;
         for ch in sample.chars().filter(|c| !c.is_whitespace()) {
-            let gid = face.glyph_index(ch).map(|g| g.0).unwrap_or(0);
-            if gid == 0 {
+            let Some(gid) = face.glyph_index(ch).filter(|g| g.0 != 0) else {
                 return Err(format!(
                     "missing glyph (tofu) for '{ch}' (U+{:04X}) in '{family}' weight {weight}",
                     ch as u32
+                ));
+            };
+            if !face_has_renderable_outline(&face, gid) {
+                return Err(format!(
+                    "unrenderable glyph outline for '{ch}' (U+{:04X}, gid {}) in '{family}' weight {weight}",
+                    ch as u32, gid.0
                 ));
             }
         }
