@@ -60,6 +60,7 @@ jobs:
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/native-probe/Cargo.toml --locked
           cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --test macos_fonts -- --nocapture
+          cargo run --manifest-path app/native-probe/Cargo.toml --locked --features gui --example macos_ui_proof
           python3 -B -m unittest discover -s app/tests -p 'test_*.py'
       - name: Remove only exact test Keychain services recorded by this job
         if: always()
@@ -88,6 +89,8 @@ jobs:
             ${{ runner.temp }}/portcanvas-macos-artifacts/SHA256SUMS
             ${{ runner.temp }}/portcanvas-macos-artifacts/validation.json
             ${{ runner.temp }}/portcanvas-macos-artifacts/pc-downloader-worker
+            ${{ runner.temp }}/portcanvas-tests/macos-ui-proof.png
+            ${{ runner.temp }}/portcanvas-tests/macos-ui-proof.json
           if-no-files-found: error
           retention-days: 14
 

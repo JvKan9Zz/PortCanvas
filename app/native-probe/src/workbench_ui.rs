@@ -41,7 +41,7 @@ slint::slint! {
         icon:@image-url("../assets/portcanvas.png");
         preferred-width:1200px;preferred-height:820px;min-width:1000px;min-height:700px;
         default-font-family:root.native-macos?root.macos-font-family:"Microsoft YaHei UI";default-font-size:14px;
-        in property <string> macos-font-family:"PingFang SC";changed macos-font-family=>{AppColors.macos-cjk-font=root.macos-font-family;}
+        in property <string> macos-font-family:"Hiragino Sans GB";changed macos-font-family=>{AppColors.macos-cjk-font=root.macos-font-family;}
         in property <bool> native-macos:false;changed native-macos=>{AppColors.macos=root.native-macos;}
         in property <bool> native-material:false;changed native-material=>{AppColors.native-material=root.native-material;}
         callback native-action(int);

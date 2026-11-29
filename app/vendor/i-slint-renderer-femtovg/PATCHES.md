@@ -22,8 +22,11 @@ settings transition ends.
 The explicit font_probe example exercises fractional physical-pixel origins
 using the actual native GPU renderer.
 
-On macOS 15+/26, Apple stores `PingFang.ttc` under `/System/Library/AssetsV2`,
-which `fontique` 0.7's `Library/Fonts` directory scan misses. `macos_fonts.rs`
-resolves the active system CJK font path via CoreText and registers it into
-Slint's shared `fontique` collection and CJK fallback maps before UI creation.
+On macOS 15+/26, Apple moved system UI PingFang into `PingFangUI.ttc` using a
+proprietary `hvgl` outline table (no `glyf`/`CFF`/`CFF2`), which neither `ttf-parser`
+nor `swash` can outline. `macos_fonts.rs` verifies `outline_glyph()` produces non-empty
+vector paths before registering any font into Slint's shared `fontique` collection,
+rejecting `hvgl`-only files and selecting an outline-capable system CJK family (such as
+outline-verified `PingFang SC` or built-in `Hiragino Sans GB` / `Heiti SC`) plus CJK
+fallback maps before UI creation.
 Source licenses remain under LICENSES/.
