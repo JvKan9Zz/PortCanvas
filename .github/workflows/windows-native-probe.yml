@@ -18,7 +18,7 @@ concurrency:
 jobs:
   checks:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     defaults:
       run:
         shell: cmd
@@ -35,6 +35,8 @@ jobs:
             ~/.cargo/registry
             app/native-probe/target
           key: native-probe-rust190-${{ hashFiles('app/native-probe/Cargo.lock') }}
+          restore-keys: |
+            native-probe-rust190-
       - name: Test native terminal, RFB, system codecs and update signatures
         run: '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -File ci.ps1 test'
       - name: Compile the Windows native GUI without bundling or signing
