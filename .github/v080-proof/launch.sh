@@ -10,7 +10,10 @@ exec > >(tee "$evidence/launch.log") 2>&1
 
 sw_vers
 uname -m
-git rev-parse HEAD^
+source_revision=46f3c56cec45ec1adc458ccacb10df8775dd24fd
+git merge-base --is-ancestor "$source_revision" HEAD
+printf 'Packaging source: %s
+' "$source_revision"
 (cd "$package" && shasum -a 256 --check SHA256SUMS)
 tar -xzf "$package/PortCanvas_0.8.0_universal.app.tar.gz" -C "$application"
 app="$application/PortCanvas.app"
