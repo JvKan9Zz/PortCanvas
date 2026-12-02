@@ -290,5 +290,14 @@
     "repo": "SSheldon/rust-dispatch",
     "revision": "82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748",
     "path": "SSheldon_rust-dispatch/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/PACKAGE-METADATA.txt"
+  },
+  {
+    "name": "MPL-2.0.txt",
+    "url": "https://www.mozilla.org/en-US/MPL/2.0/",
+    "type": "declared-license-evidence",
+    "repo": "servo/stylo",
+    "revision": "572ecba2d1600e7c3d490586692a209faf703baa",
+    "path": "servo_stylo/572ecba2d1600e7c3d490586692a209faf703baa/MPL-2.0.txt",
+    "note": "Standard MPL-2.0 text for the selectors 0.38.0 registry package, which declares this license without including a copy."
   }
 ]

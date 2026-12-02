@@ -40,6 +40,10 @@ pub struct Services {
     pub background_draft: Mutex<Option<crate::preferences::BackgroundDraft>>,
     pub background_import: Mutex<CancellationToken>,
     pub discovery: crate::discovery::Discovery,
+    #[cfg(feature = "downloads")]
+    pub ai_store: crate::ai::Store,
+    #[cfg(feature = "downloads")]
+    ai_plugin_root: PathBuf,
 }
 impl Services {
     pub fn new(paths: Paths, notify: EventSink, namespace: Option<String>) -> Result<Arc<Self>> {
@@ -86,6 +90,10 @@ impl Services {
             DeviceManager::new(events.clone()).with_runtime_cache(paths.data.join("runtime-cache"));
         devices.set_environment_source(source);
         let desktop = DesktopService::new(devices.clone());
+        #[cfg(feature = "downloads")]
+        let ai_store = crate::ai::Store::new(&paths.data);
+        #[cfg(feature = "downloads")]
+        let ai_plugin_root = paths.plugins.clone().unwrap_or_else(|| paths.data.join("plugins"));
         let plugins = match paths.plugins {
             Some(root) => crate::plugins::PluginStore::from_root(root),
             None => crate::plugins::PluginStore::new(&paths.data),
@@ -137,10 +145,27 @@ impl Services {
             background_draft: Mutex::new(None),
             background_import: Mutex::new(CancellationToken::new()),
             discovery,
+            #[cfg(feature = "downloads")]
+            ai_store,
+            #[cfg(feature = "downloads")]
+            ai_plugin_root,
         });
         let _ = owner.set(Arc::downgrade(&services));
         Ok(services)
     }
+    #[cfg(feature = "downloads")]
+    pub fn ai_diagnostics(&self) -> Result<crate::ai::Diagnostics> {
+        let executable = std::env::current_exe()?;
+        let install = executable.parent().ok_or_else(|| anyhow::anyhow!("无法获取应用安装目录。"))?;
+        let data = self.profiles.lock().unwrap().directory.clone();
+        Ok(crate::ai::Diagnostics::new(
+            install.to_path_buf(),
+            data,
+            self.ai_plugin_root.clone(),
+            self.logs.settings().root,
+        ).with_default_logs(self.default_log_root.clone()))
+    }
+
     pub async fn shutdown(&self) {
         self.discovery.cancel();
         self.background_import.lock().unwrap().cancel();

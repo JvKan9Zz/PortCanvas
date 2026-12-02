@@ -38,3 +38,5 @@ pub mod debug_log;
 #[cfg(target_os="macos")] pub mod macos_update;
 
 #[cfg(target_os="macos")] pub mod macos_legacy_cleanup;
+
+pub mod ai_model;

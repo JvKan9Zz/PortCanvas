@@ -15,6 +15,7 @@ mod workbench_migration;
 mod workbench_files;
 mod workbench_terminal;
 mod workbench_ui;
+mod workbench_ai;
 #[cfg(windows)]
 mod windows_chrome;
 fn main() {

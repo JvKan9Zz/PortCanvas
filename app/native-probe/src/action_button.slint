@@ -1,24 +1,26 @@
 import {Palette} from "std-widgets.slint";
-export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <color> preferred-accent:#356ce5;
+export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <bool> english:false;in-out property <color> preferred-accent:#356ce5;
     out property <int> bold-weight:macos?600:700;
     in-out property <string> macos-cjk-font:"PingFang SC";
     in-out property <bool> high-contrast:false;
-    out property <color> accent:high-contrast?Palette.accent-background:preferred-accent;
+    out property <color> accent:high-contrast?Palette.accent-background:dark?(preferred-accent==#2b8169?#4ca88b:preferred-accent==#53657f?#869ab5:#5c8df2):preferred-accent;
     in-out property <bool> motion:true;
     // System is an input preference; use the resolved palette for the actual colors.
     out property <bool> dark:Palette.background.red*299+Palette.background.green*587+Palette.background.blue*114<128000;
-    out property <color> edge:high-contrast?Palette.border:dark?#ffffff24:#536d8b20;
-    out property <color> surface:high-contrast?Palette.background:dark?#202a3b:#f9fbff;
-    out property <color> field:high-contrast?Palette.control-background:dark?#263247:#ffffffb8;
-    out property <color> inset:high-contrast?Palette.background:dark?#1c2739:#f6f8fc;
-    out property <color> ink:high-contrast?Palette.foreground:dark?#e0e7f3:#202a3b;
-    out property <color> muted:high-contrast?Palette.foreground:dark?#a9b6ca:#5d697f;
-    out property <color> soft:high-contrast?Palette.alternate-background:dark?#263b5d:#e7effc;
-    out property <color> danger:high-contrast?Palette.foreground:dark?#f2b5b0:#b84646;
-    out property <color> on-accent:high-contrast?Palette.accent-foreground:#ffffff;
-    out property <color> accent-ink:high-contrast?Palette.foreground:dark?(preferred-accent==#2b8169?#b0e4d1:preferred-accent==#53657f?#d0def2:#b4ceff):accent;
-    out property <color> terminal:dark?#111a28:#172331;
-    out property <color> card:high-contrast?Palette.background:dark?#19253499:#ffffff9c;
+    out property <color> edge:high-contrast?Palette.border:dark?#ffffff1a:#536d8b20;
+    out property <color> surface:high-contrast?Palette.background:dark?#1b1e24:#f9fbff;
+    out property <color> field:high-contrast?Palette.control-background:dark?#252931:#ffffffb8;
+    out property <color> inset:high-contrast?Palette.background:dark?#16191f:#f6f8fc;
+    out property <color> ink:high-contrast?Palette.foreground:dark?#e6e8ec:#202a3b;
+    out property <color> muted:high-contrast?Palette.foreground:dark?#9ca2ae:#5d697f;
+    out property <color> soft:high-contrast?Palette.alternate-background:dark?#2b313c:#e7effc;
+    out property <color> danger:high-contrast?Palette.foreground:dark?#f08a84:#b84646;
+    out property <color> ok:high-contrast?Palette.foreground:dark?#7ad4a8:#235d42;
+    out property <color> warn:high-contrast?Palette.foreground:dark?#ecc06d:#b36b00;
+    out property <color> on-accent:high-contrast?Palette.accent-foreground:dark?#0e131b:#ffffff;
+    out property <color> accent-ink:high-contrast?Palette.foreground:dark?(preferred-accent==#2b8169?#7ed4b8:preferred-accent==#53657f?#bacce3:#92b8ff):accent;
+    out property <color> terminal:dark?#14171d:#172331;
+    out property <color> card:high-contrast?Palette.background:dark?#1f232ae0:#ffffff9c;
 }
 export global ActivityPattern {callback choose()->int;}
 export component ActivityIndicator inherits Rectangle {

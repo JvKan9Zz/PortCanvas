@@ -1,6 +1,6 @@
 [package]
 name = "portcanvas-native-probe"
-version = "0.7.4"
+version = "0.8.0-beta.1"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
@@ -51,6 +51,9 @@ semver = "1"
 reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+pulldown-cmark = { version = "=0.13.5", default-features = false }
+unicode-width = "=0.2.3"
+uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 vnc = { package = "vnc-rs", version = "=0.6.0", path = "../vendor/vnc-rs" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -71,7 +74,6 @@ ring = "0.17"
 russh-sftp = "=3.0.1"
 russh = { version = "=0.64.1", default-features = false, features = ["ring", "rsa"] }
 rand = "0.10"
-uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 opt-level = "s"

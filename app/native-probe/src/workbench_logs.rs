@@ -640,7 +640,7 @@ impl Controller {
     }
 }
 use slint::winit_030::WinitWindowAccessor;
-fn open_folder(path: PathBuf, create: bool) -> Result<()> {
+pub(super) fn open_folder(path: PathBuf, create: bool) -> Result<()> {
     anyhow::ensure!(path.is_absolute(), "目录必须是绝对路径。");
     if create {
         std::fs::create_dir_all(&path)?;

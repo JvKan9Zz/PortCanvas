@@ -1,18 +1,26 @@
 use crate::preferences::Language;
 use std::{collections::BTreeMap,sync::OnceLock};
 static WORDS:OnceLock<BTreeMap<String,String>>=OnceLock::new();
+static TEMPLATES:OnceLock<Vec<(regex::Regex,Vec<String>,String)>>=OnceLock::new();
+fn words()->&'static BTreeMap<String,String>{WORDS.get_or_init(||serde_json::from_str(include_str!("../resources/en.json")).expect("built-in language catalog"))}
+fn templates()->&'static [(regex::Regex,Vec<String>,String)]{
+    TEMPLATES.get_or_init(||{
+        let token=regex::Regex::new(r"\{(\w+)\}").unwrap();
+        let mut raw=words().iter().filter(|(key,_)|key.contains('{')).collect::<Vec<_>>();
+        raw.sort_by_key(|(key,_)|std::cmp::Reverse(token.replace_all(key,"").len()));
+        raw.into_iter().map(|(key,value)|{
+            let mut pattern=String::from("(?s)^");let mut end=0;let mut names=Vec::new();
+            for found in token.captures_iter(key){let item=found.get(0).unwrap();pattern.push_str(&regex::escape(&key[end..item.start()]));pattern.push_str("(.*?)");names.push(found[1].to_string());end=item.end();}
+            pattern.push_str(&regex::escape(&key[end..]));pattern.push('$');
+            (regex::Regex::new(&pattern).unwrap(),names,value.clone())
+        }).collect()
+    })
+}
 pub fn text(input:&str,language:Language)->String {
     if language!=Language::English{return input.into();}
-    let words=WORDS.get_or_init(||serde_json::from_str(include_str!("../resources/en.json")).expect("built-in language catalog"));
-    if let Some(value)=words.get(input){return value.clone();}
-    let token=regex::Regex::new(r"\{(\w+)\}").unwrap();
-    let mut patterns=words.iter().filter(|(key,_)|key.contains('{')).collect::<Vec<_>>();
-    patterns.sort_by_key(|(key,_)|std::cmp::Reverse(token.replace_all(key,"").len()));
-    for(key,value)in patterns{
-        let mut pattern=String::from("(?s)^");let mut end=0;let mut names=Vec::new();
-        for found in token.captures_iter(key){let item=found.get(0).unwrap();pattern.push_str(&regex::escape(&key[end..item.start()]));pattern.push_str("(.*?)");names.push(found[1].to_string());end=item.end();}
-        pattern.push_str(&regex::escape(&key[end..]));pattern.push('$');
-        if let Some(captures)=regex::Regex::new(&pattern).unwrap().captures(input){let mut result=value.clone();for(index,name)in names.iter().enumerate(){result=result.replace(&format!("{{{name}}}"),&captures[index+1]);}return result;}
+    if let Some(value)=words().get(input){return value.clone();}
+    for(regex,names,value)in templates(){
+        if let Some(captures)=regex.captures(input){let mut result=value.clone();for(index,name)in names.iter().enumerate(){result=result.replace(&format!("{{{name}}}"),&captures[index+1]);}return result;}
     }input.into()
 }
 #[cfg(test)]mod tests {
