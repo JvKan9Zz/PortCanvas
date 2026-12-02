@@ -1,0 +1,54 @@
+name: PortCanvas v0.8.0 macOS VM visual proof
+
+on:
+  push:
+    branches: [verify/macos-v080-vm-test]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  visual-proof:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: '1.90.0'
+      CARGO_INCREMENTAL: '0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PortCanvas-macOS-universal-test
+          path: ${{ runner.temp }}/portcanvas-package
+          run-id: 46930027442
+          github-token: ${{ github.token }}
+      - name: Start and capture the packaged PortCanvas.app
+        run: bash .github/v080-proof/launch.sh
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/portcanvas-target
+          key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          restore-keys: |
+            macos26-${{ runner.arch }}-universal-rust190-
+      - name: Test Apple CJK font outlines
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/portcanvas-target
+          WCS_TEST_ROOT: ${{ runner.temp }}/portcanvas-font-tests
+        run: |
+          mkdir -p "$WCS_TEST_ROOT"
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --test macos_fonts -- --nocapture \
+            2>&1 | tee "$RUNNER_TEMP/portcanvas-v080-proof/font-test.log"
+      - name: Preserve screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PortCanvas-v0.8.0-macOS-VM-proof
+          path: ${{ runner.temp }}/portcanvas-v080-proof/
+          if-no-files-found: error
+          retention-days: 14
