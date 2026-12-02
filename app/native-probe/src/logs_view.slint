@@ -91,9 +91,16 @@ export component LogsView inherits VerticalBox {
                         Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
                     }
                     if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
-                    Rectangle {background:AppColors.terminal;border-radius:10px;clip:true;height:max(220px,details-panel.height - 150px);vertical-stretch:0;
+                    Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 150px);vertical-stretch:0;
                         output-scroll:=ScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                            raw:=TextInput {width:output-scroll.viewport-width;height:output-scroll.viewport-height;text:root.output;read-only:true;single-line:false;wrap:no-wrap;color:#e0e7f3;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);}
+                            ContextMenuArea {
+                                width:output-scroll.viewport-width;height:output-scroll.viewport-height;
+                                Menu {
+                                    MenuItem {title:AppColors.english?"Copy":"复制";enabled:!root.output.is-empty;activated=>{if raw.cursor-position_byte-offset==raw.anchor-position-byte-offset{raw.select-all();raw.copy();raw.clear-selection();}else{raw.copy();}}}
+                                    MenuItem {title:AppColors.english?"Select All":"全选";enabled:!root.output.is-empty;activated=>{raw.focus();raw.select-all();}}
+                                }
+                                raw:=TextInput {width:parent.width;height:parent.height;text:root.output;read-only:true;single-line:false;wrap:no-wrap;color:#e6e8ec;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:#e6e8ec;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);}
+                            }
                         }
                     }
                     HorizontalBox {padding:0px;spacing:14px;vertical-stretch:0;

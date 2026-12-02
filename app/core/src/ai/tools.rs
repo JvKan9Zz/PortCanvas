@@ -1,0 +1,530 @@
+use super::{
+    diagnostics::{list, read_lines, scoped_path, search, strip_root, within},
+    diff::{revert_with, write_snapshot},
+    redact, Attachment, Diagnostics, Permission, TurnFileTracker,
+};
+use crate::session::DeviceManager;
+use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Approval {
+    Automatic,
+    Required,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolRequest {
+    ListAppFiles {
+        root: String,
+        #[serde(default)]
+        path: PathBuf,
+    },
+    ReadAppFile {
+        root: String,
+        path: PathBuf,
+        #[serde(default)]
+        start_line: Option<usize>,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    SearchAppLogs {
+        query: String,
+    },
+    ListWorkspaceFiles {
+        #[serde(default)]
+        path: PathBuf,
+    },
+    ReadWorkspaceFile {
+        path: PathBuf,
+        #[serde(default)]
+        start_line: Option<usize>,
+        #[serde(default)]
+        lines: Option<usize>,
+        #[serde(default)]
+        line_numbers: bool,
+    },
+    SearchWorkspace {
+        query: String,
+        #[serde(default)]
+        path: PathBuf,
+    },
+    WriteWorkspaceFile {
+        path: PathBuf,
+        content: String,
+    },
+    EditWorkspaceFile {
+        path: PathBuf,
+        old: String,
+        new: String,
+    },
+    DeleteWorkspaceFile {
+        path: PathBuf,
+    },
+    GetRemoteDeviceStatus,
+    ListRemoteFiles {
+        #[serde(default)]
+        path: String,
+    },
+    ReadRemoteFile {
+        path: String,
+        #[serde(default)]
+        start_line: Option<usize>,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    ReadAttachment {
+        attachment_id: uuid::Uuid,
+        #[serde(default)]
+        start_line: Option<usize>,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    WebSearch {
+        query: String,
+        #[serde(default)]
+        max_results: Option<usize>,
+    },
+    FetchWebpage {
+        url: String,
+    },
+}
+
+impl ToolRequest {
+    pub fn parse(name: &str, args: Value) -> Result<Self> {
+        let mut args = args.as_object().context("工具参数须为对象。")?.clone();
+        args.insert("kind".into(), name.into());
+        // serde's diagnostic can echo an invalid, potentially sensitive value.
+        serde_json::from_value(Value::Object(args))
+            .map_err(|_| anyhow::anyhow!("助手工具参数无效。"))
+    }
+
+    pub fn high_risk(&self) -> bool {
+        matches!(self, Self::DeleteWorkspaceFile { .. })
+    }
+
+    pub fn is_web(&self) -> bool {
+        matches!(self, Self::WebSearch { .. } | Self::FetchWebpage { .. })
+    }
+
+    pub async fn execute_web(&self, permission: Permission, approved: bool) -> Result<String> {
+        ensure!(
+            self.approval(permission) == Approval::Automatic || approved,
+            "此工具须经批准后执行。"
+        );
+        match self {
+            Self::WebSearch { query, max_results } => super::web::search(query, *max_results).await,
+            Self::FetchWebpage { url } => super::web::fetch(url).await,
+            _ => bail!("该工具不用于访问公开网页。"),
+        }
+    }
+
+    pub fn approval(&self, permission: Permission) -> Approval {
+        match permission {
+            Permission::AskAll => Approval::Required,
+            Permission::Smart if self.high_risk() => Approval::Required,
+            _ => Approval::Automatic,
+        }
+    }
+
+    pub fn target(&self) -> String {
+        let value = match self {
+            Self::ListAppFiles { root, path } | Self::ReadAppFile { root, path, .. } => {
+                format!("{root}/{}", path.display())
+            }
+            Self::SearchAppLogs { query } | Self::WebSearch { query, .. } => query.clone(),
+            Self::FetchWebpage { url } => url.clone(),
+            Self::ListWorkspaceFiles { path }
+            | Self::ReadWorkspaceFile { path, .. }
+            | Self::SearchWorkspace { path, .. }
+            | Self::WriteWorkspaceFile { path, .. }
+            | Self::EditWorkspaceFile { path, .. }
+            | Self::DeleteWorkspaceFile { path } => path.display().to_string(),
+            Self::GetRemoteDeviceStatus => String::new(),
+            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } => path.clone(),
+            Self::ReadAttachment { attachment_id, .. } => attachment_id.to_string(),
+        };
+        redact(&value)
+    }
+}
+
+#[derive(Clone)]
+pub struct ToolContext {
+    pub diagnostics: Diagnostics,
+    pub workspace: Option<PathBuf>,
+    pub devices: Option<DeviceManager>,
+    pub references: Vec<Attachment>,
+}
+
+impl ToolContext {
+    fn workspace(&self) -> Result<&Path> {
+        self.workspace.as_deref().context("请先选择工作区。")
+    }
+
+    fn workspace_path(&self, path: &Path, create: bool) -> Result<PathBuf> {
+        let root = self.workspace()?;
+        let relative = if path.is_absolute() {
+            strip_root(path, root).unwrap_or(path)
+        } else {
+            path
+        };
+        scoped_path(root, relative, create)
+    }
+
+    fn writable(&self, path: &Path, create: bool) -> Result<PathBuf> {
+        let path = self.workspace_path(path, create)?;
+        let root = dunce::canonicalize(self.workspace()?)?;
+        ensure!(
+            path != root && within(&path, &root),
+            "请选择工作区内的文件。"
+        );
+        ensure!(
+            !self.diagnostics.is_protected(&path),
+            "应用目录仅允许读取。"
+        );
+        // Canonicalize an existing file to account for aliases such as Windows short names.
+        match dunce::canonicalize(&path) {
+            Ok(resolved) => {
+                ensure!(
+                    within(&resolved, &root) && !self.diagnostics.is_protected(&resolved),
+                    "应用目录仅允许读取。"
+                );
+                ensure!(fs::metadata(&resolved)?.is_file(), "请选择普通文件。");
+                return Ok(resolved);
+            }
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                for parent in path.ancestors().skip(1) {
+                    match dunce::canonicalize(parent) {
+                        Ok(resolved) => {
+                            ensure!(
+                                within(&resolved, &root)
+                                    && !self.diagnostics.is_protected(&resolved),
+                                "应用目录仅允许读取。"
+                            );
+                            ensure!(resolved.is_dir(), "请选择普通文件。");
+                            return Ok(resolved.join(path.strip_prefix(parent)?));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(path)
+    }
+
+    pub fn execute(
+        &self,
+        request: &ToolRequest,
+        permission: Permission,
+        approved: bool,
+    ) -> Result<String> {
+        self.execute_inner(request, permission, approved, None)
+    }
+
+    pub fn execute_tracked(
+        &self,
+        request: &ToolRequest,
+        permission: Permission,
+        approved: bool,
+        tracker: &mut TurnFileTracker,
+    ) -> Result<String> {
+        self.execute_inner(request, permission, approved, Some(tracker))
+    }
+
+    pub fn revert_file_changes(&self, changes: &[super::FileChange]) -> Result<()> {
+        revert_with(changes, |path, allow_missing| {
+            self.writable(path, allow_missing)
+        })
+    }
+
+    fn apply_workspace_edit(
+        &self,
+        path: &Path,
+        value: Option<&str>,
+        tracker: Option<&mut TurnFileTracker>,
+    ) -> Result<()> {
+        match tracker {
+            Some(tracker) => tracker.apply(self.workspace()?, path, value),
+            None => write_snapshot(path, value),
+        }
+    }
+
+    fn execute_inner(
+        &self,
+        request: &ToolRequest,
+        permission: Permission,
+        approved: bool,
+        tracker: Option<&mut TurnFileTracker>,
+    ) -> Result<String> {
+        ensure!(
+            approved || request.approval(permission) == Approval::Automatic,
+            "此工具须经批准后执行。"
+        );
+        let result = match request {
+            ToolRequest::ListAppFiles { root, path } => {
+                list(&scoped_path(self.diagnostics.root(root)?, path, false)?)?
+            }
+            ToolRequest::ReadAppFile {
+                root,
+                path,
+                start_line,
+                lines,
+            } => read_lines(
+                &scoped_path(self.diagnostics.root(root)?, path, false)?,
+                start_line.unwrap_or(1),
+                lines.unwrap_or(200),
+            )?,
+            ToolRequest::SearchAppLogs { query } => {
+                let mut hits = Vec::new();
+                for (label, root) in self.diagnostics.roots().filter(|(label, _)| {
+                    matches!(
+                        *label,
+                        "debuglogs"
+                            | "install_debuglogs"
+                            | "fallback_debuglogs"
+                            | "logs"
+                            | "data_logs"
+                            | "default_logs"
+                    )
+                }) {
+                    if root.is_dir() {
+                        let path = dunce::canonicalize(root)?;
+                        if hits.iter().any(|(seen, _)| seen == &path) {
+                            continue;
+                        }
+                        hits.push((path.clone(), format!("{label}:\n{}", search(&path, query)?)));
+                    }
+                }
+                hits.into_iter()
+                    .map(|(_, result)| result)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            ToolRequest::ListWorkspaceFiles { path } => list(&self.workspace_path(path, false)?)?,
+            ToolRequest::ReadWorkspaceFile {
+                path,
+                start_line,
+                lines,
+                line_numbers,
+            } => {
+                let start = start_line.unwrap_or(1).max(1);
+                let text = read_lines(
+                    &self.workspace_path(path, false)?,
+                    start,
+                    lines.unwrap_or(200),
+                )?;
+                if *line_numbers {
+                    text.lines()
+                        .enumerate()
+                        .map(|(index, line)| format!("{} | {line}", index + start))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    text
+                }
+            }
+            ToolRequest::SearchWorkspace { path, query } => {
+                search(&self.workspace_path(path, false)?, query)?
+            }
+            ToolRequest::WriteWorkspaceFile { path, content } => {
+                ensure!(content.len() <= 1024 * 1024, "工具单次最多可写入 1 MiB。");
+                self.apply_workspace_edit(&self.writable(path, true)?, Some(content), tracker)?;
+                "文件已保存。".into()
+            }
+            ToolRequest::EditWorkspaceFile { path, old, new } => {
+                let path = self.writable(path, false)?;
+                ensure!(!old.is_empty(), "请提供要替换的原文。");
+                ensure!(
+                    fs::metadata(&path)?.len() <= 1024 * 1024 && new.len() <= 1024 * 1024,
+                    "工具单次最多可编辑 1 MiB。"
+                );
+                let contents = fs::read_to_string(&path)?;
+                let matches: Vec<_> = contents
+                    .match_indices(old)
+                    .map(|(offset, _)| offset)
+                    .take(9)
+                    .collect();
+                ensure!(
+                    !matches.is_empty(),
+                    "没有找到要替换的原文。请读取目标行并提供完全一致的文本。"
+                );
+                if matches.len() > 1 {
+                    let lines = matches
+                        .iter()
+                        .take(8)
+                        .map(|&offset| {
+                            (1 + contents.as_bytes()[..offset]
+                                .iter()
+                                .filter(|&&byte| byte == b'\n')
+                                .count())
+                            .to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let more = if matches.len() > 8 { ", …" } else { "" };
+                    bail!("要替换的原文在多处匹配（行 {lines}{more}）。请扩大上下文，确保只匹配一次。");
+                }
+                let mut revised = contents;
+                let start = matches[0];
+                revised.replace_range(start..start + old.len(), new);
+                self.apply_workspace_edit(&path, Some(&revised), tracker)?;
+                "文件已更新。".into()
+            }
+            ToolRequest::DeleteWorkspaceFile { path } => {
+                self.apply_workspace_edit(&self.writable(path, false)?, None, tracker)?;
+                "文件已删除。".into()
+            }
+            ToolRequest::ListRemoteFiles { .. } | ToolRequest::ReadRemoteFile { .. } => {
+                bail!("请先在文件页打开已连接设备的文件夹。");
+            }
+            ToolRequest::ReadAttachment {
+                attachment_id,
+                start_line,
+                lines,
+            } => self
+                .references
+                .iter()
+                .find(|attachment| attachment.id == *attachment_id)
+                .context("此会话中找不到该附件。")?
+                .read_reference(start_line.unwrap_or(1), lines.unwrap_or(200))?,
+            ToolRequest::GetRemoteDeviceStatus => {
+                let state = self
+                    .devices
+                    .as_ref()
+                    .context("设备服务不可用。")?
+                    .snapshot();
+                if state["ssh"] != "connected" {
+                    bail!("当前没有通过 SSH 连接的设备。");
+                }
+                // Device state can include user profile and connection details.
+                json!({ "ssh": state["ssh"], "desktop": state["desktop"], "stage": state["connectionStage"] }).to_string()
+            }
+            ToolRequest::WebSearch { .. } | ToolRequest::FetchWebpage { .. } => {
+                bail!("联网工具必须通过专用执行入口。");
+            }
+        };
+        Ok(redact(&result))
+    }
+}
+
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input: Value,
+}
+
+impl ToolSpec {
+    pub fn available(
+        workspace: bool,
+        connected: bool,
+        remote_files: bool,
+        references: bool,
+        web_search_enabled: bool,
+    ) -> Vec<Self> {
+        fn spec(
+            name: &'static str,
+            description: &'static str,
+            fields: &[(&str, &str, bool)],
+        ) -> ToolSpec {
+            let properties: serde_json::Map<_, _> = fields
+                .iter()
+                .map(|(key, kind, _)| ((*key).into(), json!({ "type": kind })))
+                .collect();
+            let required: Vec<_> = fields
+                .iter()
+                .filter_map(|(key, _, required)| required.then_some(*key))
+                .collect();
+            ToolSpec {
+                name,
+                description,
+                input: json!({ "type": "object", "properties": properties, "required": required }),
+            }
+        }
+        let path = ("path", "string", true);
+        let optional_path = ("path", "string", false);
+        let start = ("start_line", "integer", false);
+        let lines = ("lines", "integer", false);
+        let root = ("root", "string", true);
+        let query = ("query", "string", true);
+        let mut specs = vec![
+            spec("list_app_files", "List files in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, optional_path]),
+            spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
+            spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
+        ];
+        if web_search_enabled {
+            specs.extend([
+                spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
+                spec("fetch_webpage", "Read text from a public HTTP or HTTPS webpage. Returns the source URL and visible text.", &[("url", "string", true)]),
+            ]);
+        }
+        if workspace {
+            specs.extend([
+                spec(
+                    "list_workspace_files",
+                    "List files in the selected workspace.",
+                    &[optional_path],
+                ),
+                spec(
+                    "read_workspace_file",
+                    "Read UTF-8 lines in the selected workspace, starting at line 1 by default. Enable line_numbers for precise code edits.",
+                    &[path, start, lines, ("line_numbers", "boolean", false)],
+                ),
+                spec(
+                    "search_workspace",
+                    "Search files in the selected workspace for a literal string.",
+                    &[query, optional_path],
+                ),
+                spec(
+                    "write_workspace_file",
+                    "Create or replace a text file under an existing workspace directory.",
+                    &[path, ("content", "string", true)],
+                ),
+                spec(
+                    "edit_workspace_file",
+                    "Replace one exact occurrence of text in a workspace file.",
+                    &[path, ("old", "string", true), ("new", "string", true)],
+                ),
+                spec(
+                    "delete_workspace_file",
+                    "Remove one regular workspace file.",
+                    &[path],
+                ),
+            ]);
+        }
+        if connected {
+            if connected && remote_files {
+                specs.extend([
+                spec("list_remote_files", "List files in the currently selected device folder in Files. Use a relative path.", &[optional_path]),
+                spec("read_remote_file", "Read redacted UTF-8 text in the selected device folder. Use a relative path.", &[path, start, lines]),
+            ]);
+            }
+            specs.push(spec(
+                "get_remote_device_status",
+                "Summarize the connected device's SSH and environment status.",
+                &[],
+            ));
+        }
+        if connected && remote_files {
+            specs.extend([
+                spec("list_remote_files", "List files in the currently selected device folder in Files. Use a relative path.", &[optional_path]),
+                spec("read_remote_file", "Read redacted UTF-8 text in the selected device folder. Use a relative path.", &[path, start, lines]),
+            ]);
+        }
+        if references {
+            specs.push(spec(
+                "read_attachment",
+                "Read redacted UTF-8 text from an attached file by its attachment ID.",
+                &[("attachment_id", "string", true), start, lines],
+            ));
+        }
+        specs
+    }
+}

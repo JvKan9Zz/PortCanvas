@@ -71,6 +71,33 @@ fn temps(root: &Path) -> usize {
         .count()
 }
 #[tokio::test]
+async fn assistant_sftp_reads_redacted_text_in_the_selected_device_folder() -> Result<()> {
+    use portcanvas_core::ai::{Permission, RemoteFolder, ToolRequest};
+    use tokio_util::sync::CancellationToken;
+
+    let (fixture, services, root) = fixture().await?;
+    let selected = root.join("remote/diagnostics");
+    std::fs::create_dir(&selected)?;
+    let original = "status=ready\npassword=synthetic-private\n";
+    std::fs::write(selected.join("status.log"), original)?;
+    let scope = RemoteFolder::new(services.devices.generation(), "/diagnostics").unwrap();
+    let cancel = CancellationToken::new();
+    let list = ToolRequest::parse("list_remote_files", json!({}))?;
+    assert!(scope.execute(&services.devices, &list, Permission::AskAll, false, &cancel).await.is_err());
+    assert_eq!(scope.execute(&services.devices, &list, Permission::AskAll, true, &cancel).await?, "status.log");
+    let read = ToolRequest::parse("read_remote_file", json!({"path":"status.log","start_line":1,"lines":2}))?;
+    let output = scope.execute(&services.devices, &read, Permission::Smart, false, &cancel).await?;
+    assert!(output.contains("status=ready") && output.contains("[REDACTED]"));
+    assert!(!output.contains("synthetic-private"));
+    assert_eq!(std::fs::read_to_string(selected.join("status.log"))?, original);
+    assert_eq!(fixture.counts.files.removed.load(Ordering::SeqCst), 0);
+    services.devices.disconnect().await;
+    assert!(scope.execute(&services.devices, &read, Permission::Full, false, &cancel).await.is_err());
+    services.shutdown().await;
+    until("assistant SFTP channels closed", || fixture.counts.files.active.load(Ordering::SeqCst) == 0).await;
+    Ok(())
+}
+#[tokio::test]
 async fn remote_delete_permission_failures_preserve_data_and_report_account_and_path() -> Result<()> {
     let (f,s,root)=fixture().await?;
     let directory=root.join("remote/locked dir");

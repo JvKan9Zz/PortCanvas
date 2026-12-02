@@ -117,10 +117,12 @@ impl CatalogClient {
                 .get(self.endpoint.clone())
                 .timeout(Duration::from_secs(20))
                 .send()
-                .await?
-                .error_for_status()?;
+                .await
+                .map_err(catalog_fetch_error)?
+                .error_for_status()
+                .map_err(catalog_fetch_error)?;
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
+            while let Some(chunk) = response.chunk().await.map_err(catalog_fetch_error)? {
                 ensure!(
                     body.len() + chunk.len() <= MAX_CATALOG_BYTES,
                     "插件目录超过 1 MiB。"
@@ -211,6 +213,23 @@ impl CatalogClient {
             store.install(&bytes, Some(&entry.manifest), &cancel)
         })
         .await?
+    }
+}
+
+fn catalog_fetch_error(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() {
+        anyhow::anyhow!("无法连接 GitHub 插件库（连接超时），请检查网络或代理设置后点击“刷新目录”重试。")
+    } else if error.is_connect() {
+        anyhow::anyhow!("无法连接 GitHub 插件库，请检查网络连接或代理设置后点击“刷新目录”重试。")
+    } else if let Some(status) = error.status() {
+        let code = status.as_u16();
+        match code {
+            404 => anyhow::anyhow!("未找到 GitHub 插件库目录（HTTP 404），请稍后重试或检查客户端更新。"),
+            403 | 429 => anyhow::anyhow!("GitHub 插件库访问受限（HTTP {code}），请稍后重试或切换网络。"),
+            _ => anyhow::anyhow!("拉取 GitHub 插件库失败（HTTP {code}），请稍后点击“刷新目录”重试。"),
+        }
+    } else {
+        anyhow::anyhow!("拉取 GitHub 插件库信息失败，请检查网络连接或代理设置后点击“刷新目录”重试。")
     }
 }
 

@@ -9,8 +9,10 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
 APP = Path(__file__).resolve().parents[1]
@@ -33,6 +35,24 @@ def release_identity(version):
 
 def run(*command):
     return subprocess.check_output([str(value) for value in command], text=True, stderr=subprocess.STDOUT)
+
+
+def create_dmg_with_retry(name, disk_root, dmg, attempts=5):
+    """macOS CI runners can transiently fail hdiutil create with Resource busy."""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            if dmg.exists():
+                dmg.unlink()
+            return run('/usr/bin/hdiutil', 'create', '-volname', name, '-srcfolder', disk_root,
+                       '-format', 'UDZO', '-ov', dmg)
+        except subprocess.CalledProcessError as error:
+            last_error = error
+            print(f'hdiutil create attempt {attempt}/{attempts} failed ({error.returncode}):\n{error.output}',
+                  file=sys.stderr, flush=True)
+            if attempt < attempts:
+                time.sleep(attempt * 3)
+    raise last_error
 
 
 def minimum_versions(load_commands):
@@ -214,8 +234,7 @@ def main():
             shutil.copytree(bundle, disk_root / f'{name}.app')
             (disk_root / 'Applications').symlink_to('/Applications')
             dmg = delivery / f'{stem}.dmg'
-            run('/usr/bin/hdiutil', 'create', '-volname', name, '-srcfolder', disk_root,
-                '-format', 'UDZO', '-ov', dmg)
+            create_dmg_with_retry(name, disk_root, dmg)
             run('/usr/bin/hdiutil', 'verify', dmg)
             validation['diskImage'] = 'hdiutil verify passed'
         if name != 'PortCanvas':

@@ -1,0 +1,62 @@
+import {AppColors} from "action_button.slint";
+
+export component SelectableText inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 13px;
+    in property <int> font-weight: 400;
+    in property <string> font-family;
+    in property <color> text-color: AppColors.ink;
+    in property <color> selection-foreground: root.text-color;
+    in property <TextWrap> wrap: word-wrap;
+    in property <bool> enabled: true;
+
+    background: transparent;
+    min-width: 0px;
+    preferred-width: editor.preferred-width;
+    preferred-height: editor.preferred-height;
+    min-height: editor.preferred-height;
+
+    ContextMenuArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled && !root.text.is-empty;
+        Menu {
+            MenuItem {
+                title: AppColors.english ? "Copy" : "复制";
+                enabled: !root.text.is-empty;
+                activated => {
+                    if editor.cursor-position-byte-offset == editor.anchor-position-byte-offset {
+                        editor.select-all();
+                        editor.copy();
+                        editor.clear-selection();
+                    } else {
+                        editor.copy();
+                    }
+                }
+            }
+            MenuItem {
+                title: AppColors.english ? "Select All" : "全选";
+                enabled: !root.text.is-empty;
+                activated => {
+                    editor.focus();
+                    editor.select-all();
+                }
+            }
+        }
+
+        editor:= TextInput {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            read-only: true;
+            single-line: false;
+            wrap: root.wrap;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            font-family: root.font-family;
+            color: root.text-color;
+            selection-background-color: AppColors.accent.with-alpha(0.32);
+            selection-foreground-color: root.selection-foreground;
+        }
+    }
+}

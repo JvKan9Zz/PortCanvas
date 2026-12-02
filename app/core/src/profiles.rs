@@ -167,6 +167,9 @@ impl ProfileData {
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     atomic_bytes(path, &serde_json::to_vec_pretty(value)?)
 }
+pub fn atomic_json_compact(path: &Path, value: &impl Serialize) -> Result<()> {
+    atomic_bytes(path, &serde_json::to_vec(value)?)
+}
 pub fn atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
     let parent = path.parent().context("文件位置无效")?;
     fs::create_dir_all(parent)?;

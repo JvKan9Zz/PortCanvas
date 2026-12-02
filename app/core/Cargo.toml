@@ -1,18 +1,20 @@
 [package]
 name = "portcanvas-core"
-version = "0.7.4"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
 
 [features]
 default = []
-downloads = ["dep:reqwest", "dep:rustls", "dep:minisign-verify"]
+downloads = ["dep:reqwest", "dep:rustls", "dep:minisign-verify", "dep:dom_query", "dep:roxmltree"]
 loopback-plugin-catalog = ["downloads"]
 
 [dependencies]
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls-no-provider", "system-proxy", "stream"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+dom_query = { version = "=0.28.0", optional = true, default-features = false }
+roxmltree = { version = "=0.21.2", optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 russh = { version = "=0.64.1", default-features = false, features = ["ring", "rsa"] }

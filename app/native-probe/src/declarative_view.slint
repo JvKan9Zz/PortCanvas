@@ -108,7 +108,7 @@ export struct DeclBlock {
 component DeclPill inherits Rectangle {
     in property <string> text;
     in property <int> tone: 0;
-    property <color> fg: root.tone == 2 ? (AppColors.dark ? #a9dcc3 : #235d42)
+    property <color> fg: root.tone == 2 ? AppColors.ok
         : root.tone == 1 ? AppColors.accent-ink
         : root.tone == 3 ? AppColors.danger
         : AppColors.muted;

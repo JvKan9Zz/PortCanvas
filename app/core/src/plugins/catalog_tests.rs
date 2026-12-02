@@ -162,3 +162,37 @@ fn multi_platform_catalog_selects_matching_package_only() -> Result<()> {
     assert!(entry.package_for_platform("linux-x86_64").is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn catalog_refresh_formats_friendly_errors_on_http_failure() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        for status in ["404 Not Found", "503 Service Unavailable"] {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let Ok(byte) = socket.read_u8().await else {
+                    break;
+                };
+                request.push(byte);
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    let client = CatalogClient::new(&format!("{base}/catalog"), true, "")?;
+    let cancel = CancellationToken::new();
+    let not_found = client.refresh(&cancel).await.unwrap_err().to_string();
+    assert!(not_found.contains("HTTP 404"));
+    assert!(!not_found.contains("127.0.0.1"));
+    let unavailable = client.refresh(&cancel).await.unwrap_err().to_string();
+    assert!(unavailable.contains("HTTP 503"));
+    assert!(!unavailable.contains("127.0.0.1"));
+    server.abort();
+    Ok(())
+}

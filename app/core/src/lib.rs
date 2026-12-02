@@ -27,3 +27,6 @@ mod device_actions;
 mod config_json;
 pub mod application;
 #[cfg(feature="downloads")]pub mod download;
+
+#[cfg(feature = "downloads")]
+pub mod ai;

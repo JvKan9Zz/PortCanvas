@@ -1,0 +1,1429 @@
+#![cfg(feature = "downloads")]
+
+use anyhow::Result;
+use portcanvas_core::ai::{
+    Approval, Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics,
+    Exchange, FileChangeKind, Message, Permission, Protocol, ReasoningEffort, Session, Store,
+    ToolContext, ToolRequest, ToolResult, ToolSpec, TurnFileTracker,
+};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+use tokio::{net::TcpListener, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+
+#[path = "support/ai_http.rs"]
+mod ai_http;
+use ai_http::serve;
+
+fn test_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").expect("isolated test root")).unwrap()
+}
+
+#[test]
+fn sessions_inherit_defaults_and_preserve_overrides() -> Result<()> {
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    let mut channel = Channel::new(8);
+    channel.model = "example-model".into();
+    let config = Config {
+        channels: vec![channel.clone()],
+        default_channel: Some(channel.id),
+        default_workspace: Some(dir.path().into()),
+        ..Config::default()
+    };
+    store.save_config(&config)?;
+    let config = store.config()?;
+    let mut session = Session::new(&config);
+    assert_eq!(session.channel_id, Some(channel.id));
+    assert_eq!(session.model, "example-model");
+    assert_eq!(session.workspace, config.default_workspace);
+    assert_eq!(session.permission, Permission::Smart);
+    session.workspace = Some(dir.path().join("other"));
+    session.model = "independent-model".into();
+    session.messages.push(Message::User {
+        text: "你好".into(),
+        attachments: vec![],
+    });
+    store.save_session(&session)?;
+    let reopened = Store::new(dir.path()).sessions()?.pop().unwrap();
+    assert_eq!(reopened.id, session.id);
+    assert_eq!(reopened.workspace, session.workspace);
+    assert_eq!(reopened.model, session.model);
+    match &reopened.messages[0] {
+        Message::User { text, .. } => assert_eq!(text, "你好"),
+        _ => panic!("expected user message"),
+    }
+    store.delete_session(session.id)?;
+    assert!(store.sessions()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn session_storage_sorts_pinned_first_with_stable_ties_and_defaults_legacy_sessions() -> Result<()>
+{
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    let mut newest = Session::new(&Config::default());
+    let mut oldest = newest.clone();
+    let mut tied = newest.clone();
+    newest.id = uuid::Uuid::from_u128(3);
+    tied.id = uuid::Uuid::from_u128(2);
+    oldest.id = uuid::Uuid::from_u128(1);
+    oldest.pinned = true;
+    oldest.updated_at -= chrono::Duration::days(1);
+    let mut legacy = serde_json::to_value(&tied)?;
+    legacy.as_object_mut().unwrap().remove("pinned");
+    tied = serde_json::from_value(legacy)?;
+    assert!(!tied.pinned);
+    for session in [&newest, &oldest, &tied] {
+        store.save_session(session)?;
+    }
+    let read = store.sessions()?;
+    assert_eq!(
+        read.iter().map(|session| session.id).collect::<Vec<_>>(),
+        [oldest.id, tied.id, newest.id]
+    );
+    assert!(read[0].pinned);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn stored_key_is_encrypted_and_bound_to_its_channel() -> Result<()> {
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    let mut channel = Channel::new(0);
+    let key = "sk-example-synthetic-ff9a";
+    channel.set_key(key)?;
+    assert_eq!(channel.key_hint, "sk-····ff9a");
+    store.save_config(&Config {
+        channels: vec![channel],
+        ..Config::default()
+    })?;
+    let saved = fs::read_to_string(dir.path().join("ai/channels.json"))?;
+    assert!(!saved.contains(key));
+    assert!(saved.contains("dpapi-v1:"));
+    let exported = dir.path().join("sample.portcanvas");
+    portcanvas_core::migration::bundle::export(dir.path(), &exported, &dir.path().join("logs"))?;
+    let archive = fs::read(exported)?;
+    let names = tar::Archive::new(archive.as_slice())
+        .entries()?
+        .map(|entry| Ok(entry?.path()?.into_owned()))
+        .collect::<Result<Vec<_>>>()?;
+    assert!(names.iter().all(|name| !name.starts_with("ai")));
+    assert!(!archive
+        .windows(key.len())
+        .any(|bytes| bytes == key.as_bytes()));
+    assert!(!archive
+        .windows(b"dpapi-v1:".len())
+        .any(|bytes| bytes == b"dpapi-v1:"));
+    let mut channel = store.config()?.channels.pop().unwrap();
+    assert_eq!(channel.open_key()?.unwrap().as_str(), key);
+    channel.id = uuid::Uuid::new_v4();
+    assert!(channel.open_key().is_err());
+    channel.clear_key();
+    assert!(channel.open_key()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn tool_approval_and_read_only_diagnostics() -> Result<()> {
+    let dir = test_dir();
+    let install = dir.path().join("install");
+    let logs = install.join("debuglogs");
+    let data = dir.path().join("data");
+    let plugins = dir.path().join("plugins");
+    for folder in [&install, &logs, &data, &plugins] {
+        fs::create_dir_all(folder)?;
+    }
+    let diagnostic = "{\"password\": \"synthetic-password\", \"apiKeySealed\": \"dpapi-v1:c2VjcmV0\"}\nerror keychain-v1:c2VjcmV0 sk-fake_secret AIzaTestSynthetic\npassword:\n synthetic-split\n";
+    fs::write(logs.join("run.log"), diagnostic)?;
+    let latest =
+        "ordinary log line\n".repeat(601) + "newest error OPENAI_API_KEY=synthetic-env-key\n";
+    fs::write(logs.join("latest.log"), latest)?;
+    let diagnostics = Diagnostics::new(install.clone(), data.clone(), plugins, logs.clone());
+    let context = ToolContext {
+        diagnostics: diagnostics.clone(),
+        workspace: Some(dir.path().into()),
+        devices: None,
+        references: Vec::new(),
+    };
+    let read = ToolRequest::parse(
+        "read_app_file",
+        json!({"root":"install_debuglogs","path":"run.log"}),
+    )?;
+    assert_eq!(read.approval(Permission::AskAll), Approval::Required);
+    assert!(context.execute(&read, Permission::AskAll, false).is_err());
+    assert_eq!(read.approval(Permission::Smart), Approval::Automatic);
+    let output = context.execute(&read, Permission::AskAll, true)?;
+    assert!(output.contains("error") && output.contains("[REDACTED]"));
+    for value in [
+        "synthetic-password",
+        "dpapi-v1:",
+        "keychain-v1:",
+        "sk-fake_secret",
+        "AIzaTestSynthetic",
+        "synthetic-split",
+    ] {
+        assert!(!output.contains(value));
+    }
+    let sliced = ToolRequest::parse(
+        "read_app_file",
+        json!({"root":"install_debuglogs","path":"run.log","start_line":4,"lines":1}),
+    )?;
+    assert!(!context
+        .execute(&sliced, Permission::Full, false)?
+        .contains("synthetic-split"));
+    let search = ToolRequest::parse("search_app_logs", json!({"query":"error"}))?;
+    let search_output = context.execute(&search, Permission::Smart, false)?;
+    assert!(search_output.contains("run.log:2: error"));
+    assert!(search_output.contains("latest.log:602: newest error"));
+    assert!(!search_output.contains("synthetic-env-key"));
+    for path in [
+        "install/debuglogs/run.log",
+        "data/assistant.txt",
+        "plugins/assistant.txt",
+        "../outside.txt",
+        "data/new/subdirectory/file.txt",
+    ] {
+        let write = ToolRequest::parse(
+            "write_workspace_file",
+            json!({"path":path,"content":"blocked"}),
+        )?;
+        assert!(context.execute(&write, Permission::Full, true).is_err());
+    }
+    assert_eq!(fs::read_to_string(logs.join("run.log"))?, diagnostic);
+    let write = ToolRequest::parse(
+        "write_workspace_file",
+        json!({"path":"notes.txt","content":"hello"}),
+    )?;
+    assert_eq!(write.approval(Permission::Smart), Approval::Automatic);
+    context.execute(&write, Permission::Smart, false)?;
+    let nested = ToolRequest::parse(
+        "write_workspace_file",
+        json!({"path":"src/main.py","content":"pass"}),
+    )?;
+    context.execute(&nested, Permission::Smart, false)?;
+    assert_eq!(fs::read_to_string(dir.path().join("src/main.py"))?, "pass");
+    assert!(!data.join("new").exists());
+    #[cfg(windows)]
+    {
+        let absolute = dir
+            .path()
+            .join("src/main.py")
+            .to_string_lossy()
+            .to_uppercase();
+        let read = ToolRequest::parse("read_workspace_file", json!({"path":absolute}))?;
+        assert_eq!(context.execute(&read, Permission::Smart, false)?, "pass");
+    }
+    let delete = ToolRequest::parse("delete_workspace_file", json!({"path":"notes.txt"}))?;
+    assert_eq!(delete.approval(Permission::Smart), Approval::Required);
+    assert!(context.execute(&delete, Permission::Smart, false).is_err());
+    context.execute(&delete, Permission::Full, false)?;
+    assert!(!dir.path().join("notes.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn text_image_and_large_attachments() -> Result<()> {
+    let dir = test_dir();
+    let install = dir.path().join("install");
+    let data = dir.path().join("data");
+    let diagnostics = Diagnostics::new(
+        install.clone(),
+        data,
+        install.join("plugins"),
+        install.join("logs"),
+    );
+    let png = dir.path().join("one.png");
+    fs::write(&png, b"\x89PNG\r\n\x1a\n")?;
+    assert!(
+        matches!(Attachment::from_file(&png, &diagnostics)?.body, AttachmentBody::Image { mime, .. } if mime == "image/png")
+    );
+    let log = dir.path().join("small.log");
+    fs::write(&log, "apiKey=synthetic-test-value\nvisible")?;
+    assert!(
+        matches!(Attachment::from_file(&log, &diagnostics)?.body, AttachmentBody::Text {text} if text.contains("visible") && !text.contains("synthetic-test-value"))
+    );
+    let large = dir.path().join("large.txt");
+    let sample = "ordinary text sample\n".repeat(4096) + "selected line\n";
+    fs::write(&large, &sample)?;
+    let attachment = Attachment::from_file(&large, &diagnostics)?;
+    assert!(
+        matches!(&attachment.body, AttachmentBody::Reference {path, bytes}
+        if *bytes as usize == sample.len() && Path::new(path) == dunce::canonicalize(large)?)
+    );
+    let read = ToolRequest::parse(
+        "read_attachment",
+        json!({"attachment_id": attachment.id, "start_line": 4097, "lines": 1}),
+    )?;
+    let context = ToolContext {
+        diagnostics,
+        workspace: None,
+        devices: None,
+        references: vec![attachment],
+    };
+    assert!(context.execute(&read, Permission::AskAll, false).is_err());
+    assert_eq!(
+        context.execute(&read, Permission::Smart, false)?,
+        "selected line\n"
+    );
+    let unknown = ToolRequest::parse(
+        "read_attachment",
+        json!({"attachment_id": uuid::Uuid::new_v4()}),
+    )?;
+    assert!(context.execute(&unknown, Permission::Full, false).is_err());
+    Ok(())
+}
+
+type Recorded = (String, Value);
+
+async fn mock(
+    status: &'static str,
+    parts: Vec<Vec<u8>>,
+) -> Result<(String, JoinHandle<Result<Recorded>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { serve(&listener, status, parts).await });
+    Ok((url, task))
+}
+
+#[tokio::test]
+async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()> {
+    use portcanvas_core::ai::Usage;
+    let client = Client::new()?;
+    for (protocol, sse, expected) in [
+        (Protocol::OpenAi,
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":197}}\n\n", "data: [DONE]\n\n"),
+            (200, 10, 197)),
+        (Protocol::OpenAi,
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n", "data: [DONE]\n\n"),
+            (200, 10, 0)),
+        (Protocol::Anthropic,
+            concat!("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":180,\"cache_creation_input_tokens\":10,\"output_tokens\":1}}}\n\n",
+                    "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"),
+            (200, 17, 180)),
+        (Protocol::Gemini,
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":180}}\n\n",
+            (200, 15, 180)),
+    ] {
+        let (base, task) = mock("200 OK", vec![sse.as_bytes().to_vec()]).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = base;
+        channel.model = "sample".into();
+        channel.protocol = protocol;
+        let mut events = Vec::new();
+        let response = client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |event| events.push(event)).await?;
+        let expected = Usage { prompt_tokens: Some(expected.0), completion_tokens: Some(expected.1), cached_tokens: Some(expected.2) };
+        assert_eq!(response.usage, expected);
+        assert_eq!(events.last(), Some(&ChatEvent::Usage(expected)));
+        let (_, request) = task.await??;
+        if protocol == Protocol::OpenAi {
+            assert_eq!(request["stream_options"]["include_usage"], true);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn incompatible_endpoint_retries_once_without_stream_options() -> Result<()> {
+    let listen = TcpListener::bind("127.0.0.1:0").await?;
+    let mut channel = Channel::new(8);
+    channel.base_url = format!("http://{}", listen.local_addr()?);
+    channel.model = "sample".into();
+    let task = tokio::spawn(async move {
+        let (_, first) = serve(
+            &listen,
+            "400 Bad Request",
+            vec![br#"{"error":"unknown field stream_options"}"#.to_vec()],
+        )
+        .await?;
+        let (_, second) = serve(&listen, "200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        Ok::<_, anyhow::Error>((first, second))
+    });
+    let client = Client::new()?;
+    let response = client
+        .stream(&channel, &[], &[], &[], &CancellationToken::new(), |_| {})
+        .await?;
+    assert_eq!(response.usage, Default::default());
+    let (mut first, second) = task.await??;
+    assert_eq!(
+        first.as_object_mut().unwrap().remove("stream_options"),
+        Some(json!({"include_usage":true}))
+    );
+    assert_eq!(first, second);
+    Ok(())
+}
+
+#[test]
+fn context_checkpoint_preserves_transcript_and_restores_recent_history() -> Result<()> {
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    let mut session = Session::new(&Config::default());
+    for message in 0..8 {
+        session.messages.push(Message::User {
+            text: format!("message {message} {}", "项目范围 ".repeat(160)),
+            attachments: Vec::new(),
+        });
+    }
+    let previous = session.context_tokens();
+    let plan = session.compaction(8).unwrap();
+    assert_eq!(plan.covered_messages, 4);
+    assert!(plan.transcript.contains("message 0"));
+    assert!(!plan.transcript.contains("message 4"));
+    session.apply_compaction(plan.covered_messages, plan.fallback);
+    assert_eq!(session.messages.len(), 8);
+    assert!(session.context_tokens() < previous);
+    assert!(session.compaction(8).is_none());
+    session.telemetry.tokens_per_second = Some(93.5);
+    session.telemetry.cache_hit_percent = Some(98.5);
+    store.save_session(&session)?;
+    let restored = store.sessions()?.pop().unwrap();
+    assert_eq!(restored.telemetry.tokens_per_second, Some(93.5));
+    assert_eq!(restored.telemetry.cache_hit_percent, Some(98.5));
+    let context = restored.context_messages(restored.messages.len());
+    assert_eq!(context.len(), 5);
+    assert!(matches!(&context[1], Message::User { text, .. } if text.starts_with("message 4")));
+    let mut legacy = serde_json::to_value(&restored)?;
+    legacy.as_object_mut().unwrap().remove("telemetry");
+    legacy.as_object_mut().unwrap().remove("contextSummary");
+    let legacy: Session = serde_json::from_value(legacy)?;
+    assert!(legacy.context_summary.is_none() && legacy.telemetry.tokens_per_second.is_none());
+    Ok(())
+}
+
+#[test]
+fn context_window_prefers_explicit_bounded_model_markers() {
+    use portcanvas_core::ai::context_window;
+    let mut channel = Channel::new(9);
+    channel.protocol = Protocol::Gemini;
+    for (model, expected) in [
+        ("gemini-pro-1M", 1_000_000),
+        ("gemini-pro:1000k", 1_000_000),
+        ("gemini-pro_512K-instruct", 512_000),
+        ("gemini-pro-256k", 256_000),
+        ("gemini-pro-200k", 200_000),
+        ("gemini-pro-128k", 128_000),
+        ("gemini-pro-64k", 64_000),
+        ("gemini-pro-32k", 32_000),
+        ("gemini-pro-16k", 16_000),
+        ("gemini-pro-8k", 8_000),
+        ("gemini-pro-128k-512k", 512_000),
+        ("gemini-pro-2025128k", 1_000_000),
+        ("gemini-pro-16kb", 1_000_000),
+        ("gemini-pro-v32k", 1_000_000),
+        ("gemini-pro-18k", 1_000_000),
+    ] {
+        channel.model = model.into();
+        assert_eq!(context_window(&channel), expected, "{model}");
+    }
+}
+
+#[test]
+fn context_window_recognizes_model_families_then_provider_defaults() {
+    use portcanvas_core::ai::context_window;
+    for (model, preset, protocol, expected) in [
+        ("models/gemini-2.5-pro", 9, Protocol::OpenAi, 1_000_000),
+        ("provider-custom", 9, Protocol::Gemini, 1_000_000),
+        ("gpt-4.1-mini", 9, Protocol::OpenAi, 1_000_000),
+        ("qwen-long", 9, Protocol::OpenAi, 1_000_000),
+        ("qwen-turbo-2025", 9, Protocol::OpenAi, 1_000_000),
+        ("glm-4-long", 9, Protocol::OpenAi, 1_000_000),
+        ("gpt-5-mini", 9, Protocol::OpenAi, 400_000),
+        ("gpt-6", 9, Protocol::OpenAi, 400_000),
+        ("moonshotai/kimi-k2-thinking", 9, Protocol::OpenAi, 256_000),
+        ("qwen3-coder", 8, Protocol::OpenAi, 256_000),
+        ("claude-sonnet-4", 9, Protocol::OpenAi, 200_000),
+        ("provider-custom", 9, Protocol::Anthropic, 200_000),
+        ("o1-mini", 9, Protocol::OpenAi, 200_000),
+        ("o3", 9, Protocol::OpenAi, 200_000),
+        ("o4-mini", 9, Protocol::OpenAi, 200_000),
+        ("deepseek-chat", 9, Protocol::OpenAi, 128_000),
+        ("gpt-4o-mini", 9, Protocol::OpenAi, 128_000),
+        ("gpt-4-turbo", 9, Protocol::OpenAi, 128_000),
+        ("qwen2.5-coder", 9, Protocol::OpenAi, 128_000),
+        ("glm-4-flash", 9, Protocol::OpenAi, 128_000),
+        ("glm-z1-flash", 9, Protocol::OpenAi, 128_000),
+        ("llama3:latest", 8, Protocol::OpenAi, 32_000),
+        ("ollama/llama3", 9, Protocol::OpenAi, 32_000),
+        ("ollama", 9, Protocol::OpenAi, 32_000),
+        ("unknown-202512", 9, Protocol::OpenAi, 128_000),
+    ] {
+        let mut channel = Channel::new(preset);
+        channel.protocol = protocol;
+        channel.model = model.into();
+        assert_eq!(context_window(&channel), expected, "{model}");
+    }
+}
+
+#[test]
+fn web_tools_are_configurable_and_require_approval_in_ask_all() -> Result<()> {
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    assert!(store.config()?.web_search_enabled);
+    let config: Config = serde_json::from_value(json!({"channels": []}))?;
+    assert!(config.web_search_enabled);
+    store.save_config(&Config {
+        web_search_enabled: false,
+        ..config
+    })?;
+    let saved = store.config()?;
+    assert!(!saved.web_search_enabled);
+    let disabled = ToolSpec::available(false, false, false, false, saved.web_search_enabled);
+    assert!(!disabled
+        .iter()
+        .any(|spec| matches!(spec.name, "web_search" | "fetch_webpage")));
+    let enabled = ToolSpec::available(false, false, false, false, true);
+    for (name, arguments) in [
+        (
+            "web_search",
+            json!({"query":"public documentation","max_results":99}),
+        ),
+        ("fetch_webpage", json!({"url":"https://example.org/"})),
+    ] {
+        assert!(enabled.iter().any(|spec| spec.name == name));
+        let request = ToolRequest::parse(name, arguments)?;
+        assert!(request.is_web());
+        assert!(!request.high_risk());
+        assert_eq!(request.approval(Permission::AskAll), Approval::Required);
+        assert_eq!(request.approval(Permission::Smart), Approval::Automatic);
+        assert_eq!(request.approval(Permission::Full), Approval::Automatic);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_tools_cannot_read_private_targets_or_execute_unapproved_requests() -> Result<()> {
+    let blocked = ToolRequest::parse("fetch_webpage", json!({"url":"http://127.0.0.1/"}))?;
+    let error = blocked
+        .execute_web(Permission::AskAll, false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("须经批准"));
+    let error = blocked
+        .execute_web(Permission::AskAll, true)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("公开网络地址"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_instructions_and_tools_only_reach_the_model_when_enabled() -> Result<()> {
+    let client = Client::new()?;
+    for enabled in [false, true] {
+        let (base, task) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = base;
+        channel.model = "sample".into();
+        let specs = ToolSpec::available(false, false, false, false, enabled);
+        client
+            .stream(
+                &channel,
+                &[],
+                &[],
+                &specs,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await?;
+        let (_, request) = task.await??;
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(system.contains("cite the source URLs"), enabled);
+        for name in ["web_search", "fetch_webpage"] {
+            assert_eq!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["function"]["name"] == name),
+                enabled
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_list_handles_three_protocols_and_anthropic_fallback() -> Result<()> {
+    let client = Client::new()?;
+    for (protocol, status, body, path) in [
+        (
+            Protocol::OpenAi,
+            "200 OK",
+            r#"{"data":[{"id":"model-z"},{"id":"model-a"},{"id":"model-a"}]}"#,
+            "/v1/models",
+        ),
+        (
+            Protocol::Anthropic,
+            "200 OK",
+            r#"{"data":[{"id":"model-a"}],"has_more":false}"#,
+            "/v1/models",
+        ),
+        (
+            Protocol::Gemini,
+            "200 OK",
+            r#"{"models":[{"name":"models/model-a","supportedGenerationMethods":["generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]}]}"#,
+            "/v1/models",
+        ),
+        (Protocol::Anthropic, "404 Not Found", "{}", "/v1/models"),
+    ] {
+        let (base, request) = mock(status, vec![body.as_bytes().to_vec()]).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = if protocol == Protocol::Anthropic {
+            base
+        } else {
+            format!("{base}/v1/")
+        };
+        channel.protocol = protocol;
+        let models = client.models(&channel, None).await?;
+        assert!(request
+            .await??
+            .0
+            .starts_with(&format!("GET {path} HTTP/1.1")));
+        assert_eq!(
+            models[0],
+            if status.starts_with("404") {
+                "claude-sonnet-4-6"
+            } else {
+                "model-a"
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn streamed_text_reasoning_and_tool_calls_across_protocols() -> Result<()> {
+    let client = Client::new()?;
+    let fixtures: &[(Protocol, &str, &[&str])] = &[
+        (
+            Protocol::OpenAi,
+            "/v1/chat/completions",
+            &[
+                r#"{"choices":[{"delta":{"reasoning_content":"think ","content":"你好","tool_calls":[{"index":0,"id":"call-1","function":{"name":"read_app_file","arguments":"{\"root\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"data\",\"path\":\"run.log\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+                "[DONE]",
+            ],
+        ),
+        (
+            Protocol::Anthropic,
+            "/v1/messages",
+            &[
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"think "}}"#,
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"你好"}}"#,
+                r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_app_file","input":{}}}"#,
+                r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"root\":\"data\",\"path\":\"run.log\"}"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        ),
+        (
+            Protocol::Gemini,
+            "/v1/models/sample:streamGenerateContent?alt=sse",
+            &[
+                r#"{"candidates":[{"content":{"parts":[{"text":"think ","thought":true},{"text":"你好"}]}}]}"#,
+                r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_app_file","args":{"root":"data","path":"run.log"}},"thoughtSignature":"synthetic"}]},"finishReason":"STOP"}]}"#,
+            ],
+        ),
+    ];
+    for (protocol, endpoint, fixture) in fixtures {
+        let sse = fixture
+            .iter()
+            .map(|entry| format!("data: {entry}\r\n\r\n"))
+            .collect::<String>();
+        let parts = sse
+            .as_bytes()
+            .chunks(13)
+            .map(|part| part.to_vec())
+            .collect();
+        let (base, request) = mock("200 OK", parts).await?;
+        let mut channel = Channel::new(8);
+        channel.protocol = *protocol;
+        channel.base_url = format!("{base}/v1");
+        channel.model = "sample".into();
+        let history = [Message::User {
+            text: "inspect the logs".into(),
+            attachments: vec![Attachment {
+                id: uuid::Uuid::new_v4(),
+                name: "image.png".into(),
+                body: AttachmentBody::Image {
+                    mime: "image/png".into(),
+                    data: "cG5n".into(),
+                },
+            }],
+        }];
+        let mut events = Vec::new();
+        let result = client
+            .stream(
+                &channel,
+                &history,
+                &[],
+                &ToolSpec::available(false, false, false, false, false),
+                &CancellationToken::new(),
+                |event| events.push(event),
+            )
+            .await?;
+        assert_eq!(result.text, "你好");
+        assert_eq!(result.reasoning, "think ");
+        assert_eq!(result.tool_calls[0].name, "read_app_file");
+        assert_eq!(result.tool_calls[0].arguments["root"], "data");
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Reasoning("think ".into()),
+                ChatEvent::Text("你好".into())
+            ]
+        );
+        let (headers, payload) = request.await??;
+        assert!(
+            headers.starts_with(&format!("POST {endpoint} HTTP/1.1")),
+            "{headers}"
+        );
+        assert!(payload["tools"].is_array());
+        assert!(payload.to_string().contains("cG5n"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_and_truncated_streams_are_errors() -> Result<()> {
+    let client = Client::new()?;
+    let (base, request) = mock(
+        "200 OK",
+        vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n".to_vec()],
+    )
+    .await?;
+    let mut channel = Channel::new(8);
+    channel.base_url = base;
+    channel.model = "sample".into();
+    let cancel = CancellationToken::new();
+    let error = client
+        .stream(&channel, &[], &[], &[], &cancel, |_| {})
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("模型回复尚未完成"));
+    request.await??;
+    cancel.cancel();
+    let error = client
+        .stream(&channel, &[], &[], &[], &cancel, |_| {})
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("请求已停止"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_text_turns_and_empty_tool_arguments_round_trip() -> Result<()> {
+    let client = Client::new()?;
+    let tool = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-status","function":{"name":"get_remote_device_status","arguments":""}}]},"finish_reason":"tool_calls"}]}"#;
+    let (base, first) = mock(
+        "200 OK",
+        vec![format!("data: {tool}\n\ndata: [DONE]\n\n").into_bytes()],
+    )
+    .await?;
+    let mut channel = Channel::new(8);
+    channel.base_url = base;
+    channel.model = "sample".into();
+    let history = [
+        Message::User {
+            text: "Explain this file.".into(),
+            attachments: vec![Attachment {
+                id: uuid::Uuid::new_v4(),
+                name: "one.txt".into(),
+                body: AttachmentBody::Text {
+                    text: "file contents".into(),
+                },
+            }],
+        },
+        Message::assistant("Previous answer", ""),
+        Message::User {
+            text: "Check device status.".into(),
+            attachments: Vec::new(),
+        },
+    ];
+    let cancel = CancellationToken::new();
+    let specs = ToolSpec::available(false, true, false, false, false);
+    let response = client
+        .stream(&channel, &history, &[], &specs, &cancel, |_| {})
+        .await?;
+    let (_, payload) = first.await??;
+    assert!(payload["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("file contents"));
+    assert_eq!(payload["messages"][2]["content"], "Previous answer");
+    assert_eq!(payload["messages"][3]["content"], "Check device status.");
+    assert_eq!(response.tool_calls[0].arguments, json!({}));
+    let results = vec![ToolResult {
+        call: response.tool_calls[0].clone(),
+        output: "connected".into(),
+        failed: false,
+    }];
+    let exchange = [Exchange { response, results }];
+    let (base, second) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+    channel.base_url = base;
+    client
+        .stream(&channel, &history, &exchange, &specs, &cancel, |_| {})
+        .await?;
+    let (_, payload) = second.await??;
+    let messages = payload["messages"].as_array().unwrap();
+    assert_eq!(messages[4]["tool_calls"][0]["function"]["arguments"], "{}");
+    assert_eq!(messages[5]["tool_call_id"], "call-status");
+    Ok(())
+}
+
+#[test]
+fn channel_preserves_enabled_models_separately_from_the_catalog() -> Result<()> {
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    let mut channel = Channel::new(8);
+    channel.models = vec!["local-a".into(), "local-b".into()];
+    assert!(channel.enabled_models.is_empty());
+    let legacy = serde_json::to_value(&channel)?;
+    assert!(legacy.get("enabledModels").is_none());
+    let legacy: Channel = serde_json::from_value(legacy)?;
+    assert_eq!(legacy.models, ["local-a", "local-b"]);
+    assert!(legacy.enabled_models.is_empty());
+
+    channel.enabled_models.push("local-b".into());
+    let config = Config {
+        channels: vec![channel],
+        ..Config::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&config)?["channels"][0]["enabledModels"],
+        json!(["local-b"])
+    );
+    store.save_config(&config)?;
+    let restored = store.config()?;
+    assert_eq!(restored.channels[0].models, ["local-a", "local-b"]);
+    assert_eq!(restored.channels[0].enabled_models, ["local-b"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn system_prompt_uses_terminal_languages_for_windows_and_linux() -> Result<()> {
+    let (base, request) = mock("200 OK", completed_sse(Protocol::OpenAi)).await?;
+    let mut channel = Channel::new(8);
+    channel.model = "fixture-model".into();
+    channel.base_url = base;
+    Client::new()?
+        .stream(&channel, &[], &[], &[], &CancellationToken::new(), |_| {})
+        .await?;
+    let (_, body) = request.await??;
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    for text in [
+        "local Windows machine",
+        "PowerShell (```powershell)",
+        "CMD (```cmd)",
+        "Create a .bat script only if the user explicitly requests one.",
+        "never ```bat",
+        "connected Linux controller or device, use Bash (```bash)",
+        "manually in the shared terminal",
+    ] {
+        assert!(system.contains(text), "Missing instruction: {text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn effort_and_assistant_metadata_default_for_old_json_and_persist() -> Result<()> {
+    let old_config: Config = serde_json::from_value(json!({"channels": []}))?;
+    assert_eq!(old_config.reasoning_effort, ReasoningEffort::Medium);
+    let mut config = old_config;
+    config.reasoning_effort = ReasoningEffort::High;
+    let mut session = Session::new(&config);
+    assert_eq!(session.reasoning_effort, ReasoningEffort::High);
+    let mut old_session = serde_json::to_value(&session)?;
+    old_session
+        .as_object_mut()
+        .unwrap()
+        .remove("reasoningEffort");
+    old_session["messages"] = json!([{"role":"assistant","text":"legacy","reasoning":""}]);
+    let old_session: Session = serde_json::from_value(old_session)?;
+    assert_eq!(old_session.reasoning_effort, ReasoningEffort::Medium);
+    assert!(
+        matches!(&old_session.messages[0], Message::Assistant {duration_ms:None,file_changes,..} if file_changes.is_empty())
+    );
+
+    session.reasoning_effort = ReasoningEffort::XHigh;
+    session.messages.push(Message::Assistant {
+        text: "completed".into(),
+        reasoning: String::new(),
+        duration_ms: Some(275),
+        file_change_workspace: None,
+        file_changes: vec![portcanvas_core::ai::FileChange {
+            path: "demo.rs".into(),
+            kind: FileChangeKind::Created,
+            added: 1,
+            removed: 0,
+            before: None,
+            after: Some("fn main() {}\n".into()),
+            diff: "--- /dev/null\n+++ b/demo.rs\n@@ -0,0 +1,1 @@\n+fn main() {}\n".into(),
+            reverted: false,
+        }],
+    });
+    let dir = test_dir();
+    let store = Store::new(dir.path());
+    store.save_config(&config)?;
+    store.save_session(&session)?;
+    assert_eq!(store.config()?.reasoning_effort, ReasoningEffort::High);
+    let restored = store.sessions()?.pop().unwrap();
+    assert_eq!(restored.reasoning_effort, ReasoningEffort::XHigh);
+    assert!(
+        matches!(&restored.messages[0], Message::Assistant {duration_ms:Some(275),file_changes,..} if file_changes[0].path == "demo.rs" && !file_changes[0].reverted)
+    );
+    Ok(())
+}
+
+fn completed_sse(protocol: Protocol) -> Vec<Vec<u8>> {
+    vec![match protocol {
+        Protocol::OpenAi => b"data: [DONE]\n\n".to_vec(),
+        Protocol::Anthropic => b"data: {\"type\":\"message_stop\"}\n\n".to_vec(),
+        Protocol::Gemini => b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n".to_vec(),
+    }]
+}
+
+#[tokio::test]
+async fn reasoning_effort_maps_to_each_supported_wire_format() -> Result<()> {
+    use Protocol::{Anthropic, Gemini, OpenAi};
+    use ReasoningEffort::{High, Low, Medium, XHigh};
+
+    let client = Client::new()?;
+    let cancel = CancellationToken::new();
+    let levels = [Low, Medium, High, XHigh];
+    let budgets = [1024, 4096, 10_240, 24_576].map(|value| json!(value));
+    let openai_effort = "/reasoning_effort";
+    let claude_effort = "/output_config/effort";
+    let gemini_level = "/generationConfig/thinkingConfig/thinkingLevel";
+
+    for (protocol, model, pointer, expected) in [
+        (
+            OpenAi,
+            "gpt-5",
+            openai_effort,
+            ["low", "medium", "high", "xhigh"].map(|v| json!(v)),
+        ),
+        (
+            OpenAi,
+            "deepseek/deepseek-v4-pro",
+            openai_effort,
+            ["low", "medium", "high", "max"].map(|v| json!(v)),
+        ),
+        (
+            OpenAi,
+            "openai/GPT-4o-mini",
+            openai_effort,
+            std::array::from_fn(|_| Value::Null),
+        ),
+        (
+            OpenAi,
+            "gpt-4-turbo-preview",
+            openai_effort,
+            std::array::from_fn(|_| Value::Null),
+        ),
+        (
+            OpenAi,
+            "gpt-4-0125-preview",
+            openai_effort,
+            std::array::from_fn(|_| Value::Null),
+        ),
+        (
+            OpenAi,
+            "gpt-3.5-turbo",
+            openai_effort,
+            std::array::from_fn(|_| Value::Null),
+        ),
+        (
+            Anthropic,
+            "claude-opus-4-6",
+            claude_effort,
+            ["low", "medium", "high", "max"].map(|v| json!(v)),
+        ),
+        (
+            Anthropic,
+            "claude-opus-5",
+            claude_effort,
+            ["low", "medium", "high", "xhigh"].map(|v| json!(v)),
+        ),
+        (
+            Anthropic,
+            "claude-sonnet-4-20250514",
+            "/thinking/budget_tokens",
+            budgets.clone(),
+        ),
+        (
+            Anthropic,
+            "claude-3-7-sonnet-20250219",
+            "/thinking/budget_tokens",
+            budgets.clone(),
+        ),
+        (
+            Anthropic,
+            "claude-3-5-sonnet",
+            "/thinking",
+            std::array::from_fn(|_| Value::Null),
+        ),
+        (
+            Gemini,
+            "models/gemini-2.5-pro",
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            budgets,
+        ),
+        (
+            Gemini,
+            "gemini-3-flash-preview",
+            gemini_level,
+            ["MINIMAL", "LOW", "MEDIUM", "HIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-3.1-flash-lite",
+            gemini_level,
+            ["MINIMAL", "LOW", "MEDIUM", "HIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-3-pro-preview",
+            gemini_level,
+            ["LOW", "LOW", "HIGH", "HIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-3.1-pro-preview",
+            gemini_level,
+            ["LOW", "MEDIUM", "HIGH", "HIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-4-neon",
+            gemini_level,
+            ["LOW", "MEDIUM", "HIGH", "XHIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-4-preview",
+            gemini_level,
+            ["LOW", "MEDIUM", "HIGH", "XHIGH"].map(|v| json!(v)),
+        ),
+        (
+            Gemini,
+            "gemini-2.0-flash",
+            "/generationConfig",
+            std::array::from_fn(|_| Value::Null),
+        ),
+    ] {
+        for (index, (effort, value)) in levels.into_iter().zip(expected).enumerate() {
+            let (base, request) = mock("200 OK", completed_sse(protocol)).await?;
+            let mut channel = Channel::new(8);
+            channel.protocol = protocol;
+            channel.model = model.into();
+            channel.base_url = base;
+            client
+                .stream_with_effort(&channel, &[], &[], &[], effort, &cancel, |_| {})
+                .await?;
+            let (_, payload) = request.await??;
+            assert_eq!(
+                payload.pointer(pointer),
+                (!value.is_null()).then_some(&value),
+                "{model} {effort:?}"
+            );
+            if protocol == Anthropic {
+                let max_tokens = payload["max_tokens"].as_u64().unwrap();
+                match pointer {
+                    "/thinking/budget_tokens" => {
+                        assert_eq!(payload["thinking"]["type"], "enabled");
+                        assert_eq!(max_tokens, [16_384, 16_384, 18_432, 32_768][index]);
+                        assert!(max_tokens > value.as_u64().unwrap());
+                    }
+                    "/output_config/effort" => {
+                        assert_eq!(payload["thinking"], json!({"type":"adaptive"}));
+                        assert_eq!(max_tokens, [16_384, 16_384, 32_768, 32_768][index]);
+                    }
+                    _ => assert_eq!(max_tokens, 8192),
+                }
+            } else if protocol == Gemini && !value.is_null() {
+                assert_eq!(
+                    payload["generationConfig"]["thinkingConfig"]["includeThoughts"],
+                    true
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_highest_efforts_are_lowered_before_fields_are_removed() -> Result<()> {
+    let client = Client::new()?;
+    let cancel = CancellationToken::new();
+    for (protocol, model, message, pointer, levels, fields) in [
+        (
+            Protocol::OpenAi,
+            "gateway-model",
+            "unsupported reasoning_effort",
+            "/reasoning_effort",
+            &["xhigh", "high"][..],
+            &["reasoning_effort"][..],
+        ),
+        (
+            Protocol::OpenAi,
+            "deepseek-v4-pro",
+            "unsupported effort: MAX",
+            "/reasoning_effort",
+            &["max", "high"][..],
+            &["reasoning_effort"][..],
+        ),
+        (
+            Protocol::Anthropic,
+            "claude-opus-5",
+            "output_config.effort not supported",
+            "/output_config/effort",
+            &["xhigh", "max", "high"][..],
+            &["thinking", "output_config"][..],
+        ),
+        (
+            Protocol::Gemini,
+            "gemini-4-neon",
+            "Unknown field thinkingLevel",
+            "/generationConfig/thinkingConfig/thinkingLevel",
+            &["XHIGH", "HIGH"][..],
+            &["generationConfig"][..],
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut channel = Channel::new(8);
+        channel.protocol = protocol;
+        channel.model = model.into();
+        channel.base_url = format!("http://{}", listener.local_addr()?);
+        let gateway = tokio::spawn(async move {
+            let mut attempts = Vec::new();
+            for _ in levels {
+                let (_, body) = serve(
+                    &listener,
+                    "400 Bad Request",
+                    vec![json!({"error":message}).to_string().into_bytes()],
+                )
+                .await?;
+                attempts.push(body);
+            }
+            let (_, final_request) = serve(&listener, "200 OK", completed_sse(protocol)).await?;
+            Ok::<_, anyhow::Error>((attempts, final_request))
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.stream_with_effort(
+                &channel,
+                &[],
+                &[],
+                &[],
+                ReasoningEffort::XHigh,
+                &cancel,
+                |_| {},
+            ),
+        )
+        .await??;
+        let (attempts, final_request) = gateway.await??;
+        let mut expected = attempts[0].clone();
+        for (attempt, level) in attempts.into_iter().zip(levels) {
+            assert_eq!(attempt.pointer(pointer), Some(&json!(level)), "{model}");
+            *expected.pointer_mut(pointer).unwrap() = json!(level);
+            assert_eq!(attempt, expected, "{model}");
+        }
+        for field in fields {
+            assert!(expected.as_object_mut().unwrap().remove(*field).is_some());
+        }
+        assert_eq!(final_request, expected, "{model}");
+    }
+    Ok(())
+}
+
+fn tracked_workspace() -> Result<(tempfile::TempDir, ToolContext)> {
+    let dir = test_dir();
+    let root = dir.path();
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(
+            root.join("install"),
+            root.join("data"),
+            root.join("plugins"),
+            root.join("logs"),
+        ),
+        workspace: Some(workspace),
+        devices: None,
+        references: Vec::new(),
+    };
+    Ok((dir, context))
+}
+
+#[tokio::test]
+async fn mock_agent_repairs_two_real_workspace_files_and_undo_restores_them() -> Result<()> {
+    let (_dir, context) = tracked_workspace()?;
+    let workspace = context.workspace.as_ref().unwrap();
+    let price_before = "pub fn price(subtotal: i32, fee: i32) -> i32 {\n    subtotal - fee\n}\n";
+    let cart_before = "pub fn cart(subtotal: i32, tax: i32) -> i32 {\n    subtotal - tax\n}\n";
+    fs::write(workspace.join("price.rs"), price_before)?;
+    fs::write(workspace.join("cart.rs"), cart_before)?;
+    let script = [
+        (
+            "search_workspace",
+            json!({"query":"subtotal -"}),
+            "subtotal -",
+        ),
+        (
+            "read_workspace_file",
+            json!({"path":"price.rs","start_line":2,"lines":1,"line_numbers":true}),
+            "2 |     subtotal - fee",
+        ),
+        (
+            "read_workspace_file",
+            json!({"path":"cart.rs","start_line":2,"lines":1,"line_numbers":true}),
+            "2 |     subtotal - tax",
+        ),
+        (
+            "edit_workspace_file",
+            json!({"path":"price.rs","old":"subtotal - fee","new":"subtotal + fee"}),
+            "文件已更新",
+        ),
+        (
+            "edit_workspace_file",
+            json!({"path":"cart.rs","old":"subtotal - tax","new":"subtotal + tax"}),
+            "文件已更新",
+        ),
+        (
+            "edit_workspace_file",
+            json!({"path":"price.rs","old":"    subtotal + fee","new":"    // Include the fee.\n    subtotal + fee"}),
+            "文件已更新",
+        ),
+        (
+            "read_workspace_file",
+            json!({"path":"price.rs","start_line":3,"lines":1,"line_numbers":true}),
+            "3 |     subtotal + fee",
+        ),
+        (
+            "read_workspace_file",
+            json!({"path":"cart.rs","start_line":2,"lines":1,"line_numbers":true}),
+            "2 |     subtotal + tax",
+        ),
+    ];
+    let steps = script.len();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut channel = Channel::new(8);
+    channel.base_url = format!("http://{}", listener.local_addr()?);
+    channel.model = "fixture".into();
+    let gateway = tokio::spawn(async move {
+        let mut last_expected = None;
+        for (index, (name, arguments, expected)) in script.into_iter().enumerate() {
+            let response = json!({"choices":[{"delta":{"tool_calls":[{
+                "index":0, "id":format!("call-{index}"), "function":{"name":name,"arguments":arguments.to_string()}
+            }]},"finish_reason":"tool_calls"}]});
+            let sse = format!("data: {response}\n\ndata: [DONE]\n\n");
+            let (_, request) = serve(&listener, "200 OK", vec![sse.into_bytes()]).await?;
+            if let Some(expected) = last_expected {
+                let latest = request["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(latest["role"], "tool");
+                assert!(latest["content"].as_str().unwrap().contains(expected));
+            }
+            last_expected = Some(expected);
+        }
+        let (_, final_request) =
+            serve(&listener, "200 OK", completed_sse(Protocol::OpenAi)).await?;
+        assert!(final_request["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("subtotal + tax"));
+        Ok::<_, anyhow::Error>(())
+    });
+    let user = [Message::User {
+        text: "Find and fix the missing fees and taxes.".into(),
+        attachments: vec![],
+    }];
+    let client = Client::new()?;
+    let cancel = CancellationToken::new();
+    let specs = ToolSpec::available(true, false, false, false, false);
+    let mut tracker = TurnFileTracker::default();
+    let mut exchanges = Vec::new();
+    for _ in 0..steps {
+        let response = client
+            .stream_with_effort(
+                &channel,
+                &user,
+                &exchanges,
+                &specs,
+                ReasoningEffort::High,
+                &cancel,
+                |_| {},
+            )
+            .await?;
+        assert_eq!(response.tool_calls.len(), 1);
+        let call = response.tool_calls[0].clone();
+        let request = ToolRequest::parse(&call.name, call.arguments.clone())?;
+        let output = context.execute_tracked(&request, Permission::Smart, false, &mut tracker)?;
+        exchanges.push(Exchange {
+            response,
+            results: vec![ToolResult {
+                call,
+                output,
+                failed: false,
+            }],
+        });
+    }
+    let response = client
+        .stream(&channel, &user, &exchanges, &specs, &cancel, |_| {})
+        .await?;
+    assert!(response.tool_calls.is_empty());
+    gateway.await??;
+
+    let changes = tracker.changes();
+    assert_eq!(changes.len(), 2);
+    let price = changes
+        .iter()
+        .find(|change| change.path == "price.rs")
+        .unwrap();
+    let cart = changes
+        .iter()
+        .find(|change| change.path == "cart.rs")
+        .unwrap();
+    assert_eq!(price.kind, FileChangeKind::Modified);
+    assert_eq!((price.added, price.removed), (2, 1));
+    assert_eq!((cart.added, cart.removed), (1, 1));
+    assert_eq!(price.before.as_deref(), Some(price_before));
+    assert!(price.diff.contains("@@ -1,3 +1,4 @@"));
+    assert!(price
+        .diff
+        .contains("-    subtotal - fee\n+    // Include the fee.\n+    subtotal + fee\n"));
+    assert_eq!(
+        price.after.as_deref().unwrap(),
+        fs::read_to_string(workspace.join("price.rs"))?
+    );
+    assert_eq!(
+        cart.after.as_deref().unwrap(),
+        fs::read_to_string(workspace.join("cart.rs"))?
+    );
+
+    // A newer edit must stop the whole undo before either file is restored.
+    fs::write(workspace.join("price.rs"), "newer user edit\n")?;
+    assert!(context
+        .revert_file_changes(&changes)
+        .unwrap_err()
+        .to_string()
+        .contains("已变化"));
+    assert!(fs::read_to_string(workspace.join("cart.rs"))?.contains("subtotal + tax"));
+    fs::write(workspace.join("price.rs"), price.after.as_deref().unwrap())?;
+    context.revert_file_changes(&changes)?;
+    assert_eq!(
+        fs::read_to_string(workspace.join("price.rs"))?,
+        price_before
+    );
+    assert_eq!(fs::read_to_string(workspace.join("cart.rs"))?, cart_before);
+    Ok(())
+}
+
+#[test]
+fn tracked_create_delete_and_deterministic_edit_errors() -> Result<()> {
+    let (_dir, context) = tracked_workspace()?;
+    let workspace = context.workspace.as_ref().unwrap();
+    let contents = "line\nseparator\nline\n";
+    fs::write(workspace.join("old.rs"), contents)?;
+    let mut tracker = TurnFileTracker::default();
+    let mut execute = |name, args| {
+        context.execute_tracked(
+            &ToolRequest::parse(name, args)?,
+            Permission::Smart,
+            true,
+            &mut tracker,
+        )
+    };
+    assert!(execute(
+        "edit_workspace_file",
+        json!({"path":"old.rs","old":"missing","new":"written"})
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("没有找到"));
+    assert!(execute(
+        "edit_workspace_file",
+        json!({"path":"old.rs","old":"line","new":"written"})
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("行 1, 3"));
+    execute(
+        "write_workspace_file",
+        json!({"path":"new.rs","content":"fn counter() {}\n"}),
+    )?;
+    execute("delete_workspace_file", json!({"path":"old.rs"}))?;
+    let changes = tracker.changes();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].kind, FileChangeKind::Created);
+    assert_eq!((changes[0].added, changes[0].removed), (1, 0));
+    assert_eq!(changes[1].kind, FileChangeKind::Deleted);
+    assert_eq!((changes[1].added, changes[1].removed), (0, 3));
+    let mut bad = changes.clone();
+    bad[1].path = "../old.rs".into();
+    assert!(portcanvas_core::ai::revert_file_changes(workspace, &bad).is_err());
+    assert!(workspace.join("new.rs").exists());
+    portcanvas_core::ai::revert_file_changes(workspace, &changes)?;
+    assert!(!workspace.join("new.rs").exists());
+    assert_eq!(fs::read_to_string(workspace.join("old.rs"))?, contents);
+    Ok(())
+}
+
+#[test]
+fn missing_snapshot_and_protected_paths_block_undo() -> Result<()> {
+    let (_dir, mut context) = tracked_workspace()?;
+    let workspace = context.workspace.clone().unwrap();
+    let install = workspace.join("app");
+    fs::create_dir_all(&install)?;
+    fs::write(install.join("data.txt"), "protected\n")?;
+    context.diagnostics = Diagnostics::new(
+        install.clone(),
+        workspace.join("data"),
+        workspace.join("plugins"),
+        workspace.join("logs"),
+    );
+    let protected = portcanvas_core::ai::FileChange {
+        path: "app/data.txt".into(),
+        kind: FileChangeKind::Created,
+        added: 1,
+        removed: 0,
+        before: None,
+        after: Some("protected\n".into()),
+        diff: String::new(),
+        reverted: false,
+    };
+    assert!(context
+        .revert_file_changes(&[protected])
+        .unwrap_err()
+        .to_string()
+        .contains("仅允许读取"));
+    assert_eq!(fs::read_to_string(install.join("data.txt"))?, "protected\n");
+
+    let large = "字".repeat(100_000);
+    fs::write(workspace.join("large.txt"), large.as_bytes())?;
+    let mut tracker = TurnFileTracker::default();
+    let request = ToolRequest::parse(
+        "write_workspace_file",
+        json!({"path":"large.txt","content":"small\n"}),
+    )?;
+    context.execute_tracked(&request, Permission::Smart, false, &mut tracker)?;
+    let changes = tracker.changes();
+    assert!(changes[0].before.is_none());
+    assert!(context
+        .revert_file_changes(&changes)
+        .unwrap_err()
+        .to_string()
+        .contains("完整快照不可用"));
+    assert_eq!(fs::read_to_string(workspace.join("large.txt"))?, "small\n");
+    Ok(())
+}

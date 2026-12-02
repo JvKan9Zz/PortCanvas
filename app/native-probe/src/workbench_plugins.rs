@@ -10,7 +10,7 @@ use portcanvas_core::plugins::{
 };
 use portcanvas_native_probe::{debug_log, file_browser::bytes};
 use serde_json::{json, Value};
-use slint::{winit_030::WinitWindowAccessor, ComponentHandle, ModelRc, VecModel};
+use slint::{winit_030::WinitWindowAccessor, ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -634,7 +634,26 @@ impl Controller {
         ui.set_plugin_loading(loading);
         ui.set_plugin_status(status.into());
         ui.set_plugin_error(error.into());
-        ui.set_plugin_items(ModelRc::new(VecModel::from(rows)));
+        let current = ui.get_plugin_items();
+        if let Some(vec_model) = current.as_any().downcast_ref::<VecModel<PluginCard>>() {
+            let common = vec_model.row_count().min(rows.len());
+            for (index, row) in rows.iter().take(common).enumerate() {
+                if vec_model.row_data(index).as_ref() != Some(row) {
+                    vec_model.set_row_data(index, row.clone());
+                }
+            }
+            if rows.len() > common {
+                for row in rows.into_iter().skip(common) {
+                    vec_model.push(row);
+                }
+            } else {
+                while vec_model.row_count() > common {
+                    vec_model.remove(vec_model.row_count() - 1);
+                }
+            }
+        } else {
+            ui.set_plugin_items(ModelRc::new(VecModel::from(rows)));
+        }
     }
 
     pub fn shutdown(&self) {

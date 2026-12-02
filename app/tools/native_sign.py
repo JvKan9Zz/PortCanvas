@@ -29,8 +29,8 @@ public_key = args.public_key.resolve(strict=True)
 output = args.output.resolve()
 if output.exists():
     raise SystemExit('Preserve the existing manifest; choose a fresh output.')
-if not re.fullmatch(r'0\.(?:6|7)\.[0-9]+(?:-beta\.[0-9]+)?', args.version):
-    raise SystemExit('This packaging entry point is scoped to the 0.6.x and 0.7.x families.')
+if not re.fullmatch(r'0\.(?:6|7|8)\.[0-9]+(?:-beta\.[0-9]+)?', args.version):
+    raise SystemExit('This packaging entry point is scoped to the 0.6.x, 0.7.x and 0.8.x families.')
 
 def checked(arguments, password=b''):
     result = subprocess.run([str(args.minisign.resolve(strict=True)), *map(str, arguments)], input=password,

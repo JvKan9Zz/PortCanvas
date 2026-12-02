@@ -53,7 +53,7 @@ component PluginCardTile inherits Rectangle {
     pure callback tr(string, bool) -> string;
     callback act(string, string);
 
-    property <color> ok-tone: AppColors.dark ? #a9dcc3 : #235d42;
+    property <color> ok-tone: AppColors.ok;
     background: AppColors.card;
     border-radius: 16px;
     border-width: 1px;
@@ -388,10 +388,25 @@ export component PluginsView inherits VerticalBox {
                 Rectangle { background: transparent; horizontal-stretch: 1; }
             }
             Text {
-                text: root.tr(root.filter == 0 ? "尚未安装任何插件" : "暂无可下载的新插件", root.english);
+                text: root.tr(
+                    root.filter == 0 ? "尚未安装任何插件"
+                    : root.error != "" ? "拉取 GitHub 插件库失败"
+                    : "暂无可下载的新插件",
+                    root.english
+                );
                 font-size: 14px;
                 color: AppColors.muted;
                 horizontal-alignment: center;
+            }
+            if root.filter == 1 && root.error != "": HorizontalBox {
+                padding: 0px;
+                Rectangle { background: transparent; horizontal-stretch: 1; }
+                ActionButton {
+                    text: root.tr("刷新目录", root.english);
+                    enabled: root.enabled;
+                    clicked => { root.plugin-action("", "refresh"); }
+                }
+                Rectangle { background: transparent; horizontal-stretch: 1; }
             }
         }
     }

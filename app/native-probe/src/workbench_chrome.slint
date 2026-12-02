@@ -43,7 +43,7 @@ export component MaterialPanel inherits Rectangle {
     drop-shadow-offset-y:8px;drop-shadow-blur:28px;drop-shadow-color:root.flat?transparent:AppColors.dark?#00000026:#2d436e14;
     if !root.flat&&(!root.active||root.solid):ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:root.solid?AppColors.surface:AppColors.surface.with-alpha(AppColors.native-material?(root.strength>100?0.96:0.12+0.58*root.strength/100):(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*clamp(root.strength,0,100)/100);}
     if root.active&&!root.flat:Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.material;image-fit:fill;}
-    if !root.flat:ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:transparent;stroke-width:1px;stroke:AppColors.high-contrast?AppColors.edge:AppColors.dark?#b7cced24:#ffffffeb;}
+    if !root.flat:ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:transparent;stroke-width:1px;stroke:AppColors.high-contrast?AppColors.edge:AppColors.dark?#ffffff1c:#ffffffeb;}
     @children
 }
 export component NavButton inherits Rectangle {
@@ -53,8 +53,8 @@ export component NavButton inherits Rectangle {
     in property <bool> enabled:true;
     in property <bool> shared-selection:false;
     callback clicked();
-    preferred-height:64px;min-height:64px;vertical-stretch:0;
-    border-radius:17px;
+    preferred-height:58px;min-height:58px;vertical-stretch:0;
+    border-radius:16px;
     // Shared selections have one moving plate in the parent, including on press.
     background:root.shared-selection?transparent:touch.pressed||root.selected?AppColors.soft:transparent;
     out property <float> press-scale:AppColors.motion&&touch.pressed?0.94:1;animate press-scale {duration:AppColors.motion?(touch.pressed?90ms:280ms):0ms;easing:touch.pressed?cubic-bezier(0.16,1,0.3,1):cubic-bezier(0.2,2.4,0.4,1);}
@@ -65,7 +65,7 @@ export component NavButton inherits Rectangle {
     accessible-checkable:true;accessible-checked:root.selected;
     accessible-action-default=>{if root.enabled{root.clicked();}}
     forward-focus:keys;
-    VerticalBox {padding:6px;spacing:3px;alignment:center;
+    VerticalBox {padding:4px;spacing:2px;alignment:center;
         Image {source:root.icon;image-fit:contain;preferred-width:22px;preferred-height:22px;horizontal-stretch:0;vertical-stretch:0;colorize:!root.enabled?AppColors.muted.with-alpha(0.45):root.selected&&!AppColors.dark?AppColors.accent:Palette.foreground;}
         Text {text:root.text;color:!root.enabled?AppColors.muted.with-alpha(0.6):root.selected?AppColors.accent-ink:AppColors.muted;font-size:11px;horizontal-alignment:center;vertical-stretch:0;}
     }

@@ -326,6 +326,14 @@ pub fn run() -> Result<()> {
     ui.set_data_directory(paths.data.to_string_lossy().as_ref().into());
     let services = Services::new(paths, events, std::env::var("WCS_TERMINAL_NAMESPACE").ok())?;
     let jobs = Arc::new(Mutex::new(Vec::new()));
+    let assistant_jobs = Arc::new(Mutex::new(Vec::new()));
+    let assistant = match crate::workbench_ai::Controller::install(&ui, services.clone(), runtime.clone(), assistant_jobs.clone()) {
+        Ok(assistant) => Some(assistant),
+        Err(error) => {
+            ui.set_ai_config_error(portcanvas_core::ai::redact(&error.to_string()).into());
+            None
+        }
+    };
     let terminal = crate::workbench_terminal::Controller::install(&ui, services.clone(), runtime.clone(), jobs.clone());
     let desktop = crate::workbench_desktop::Controller::install(&ui, services.clone(), runtime.clone(), jobs.clone())?;
     let files=crate::workbench_files::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
@@ -942,6 +950,9 @@ pub fn run() -> Result<()> {
     #[cfg(windows)] let result = ui.run();
     #[cfg(target_os="macos")] let result = {ui.show()?;slint::run_event_loop_until_quit()};
     services.quitting.store(true,Ordering::SeqCst);
+    if let Some(assistant) = assistant {
+        assistant.shutdown();
+    }
     migration.shutdown();
     pending.lock().unwrap().take();
     let desktop_done=desktop.shutdown();
@@ -957,6 +968,7 @@ pub fn run() -> Result<()> {
     material.shutdown();
     if let Some(done)=desktop_done {let _=runtime.block_on(async {tokio::time::timeout(std::time::Duration::from_secs(8),done.cancelled()).await});}
     runtime.block_on(services.shutdown());
+    jobs.lock().unwrap().append(&mut assistant_jobs.lock().unwrap());
     for job in jobs.lock().unwrap().drain(..) {
         runtime.block_on(job)?;
     }

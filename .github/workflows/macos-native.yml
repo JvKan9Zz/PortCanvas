@@ -19,7 +19,7 @@ concurrency:
 jobs:
   universal:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -55,6 +55,8 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/portcanvas-target
           key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          restore-keys: |
+            macos26-${{ runner.arch }}-universal-rust190-
       - name: Test shared services and native platform contracts on the runner architecture
         run: |
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads
@@ -126,6 +128,8 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/portcanvas-target
           key: macos15-intel-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          restore-keys: |
+            macos15-intel-rust190-
       - name: Test shared and native contracts on Intel macOS 15
         run: |
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads

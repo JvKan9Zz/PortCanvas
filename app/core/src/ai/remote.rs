@@ -1,0 +1,137 @@
+use super::{redact, Approval, Permission, ToolRequest};
+use crate::session::DeviceManager;
+use anyhow::{ensure, Context, Result};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+pub struct RemoteFolder {
+    generation: u64,
+    root: String,
+}
+
+impl RemoteFolder {
+    pub fn new(generation: u64, root: &str) -> Option<Self> {
+        let root = root.trim_end_matches('/');
+        (root.starts_with('/') && allowed_parts(&root[1..])).then(|| Self {
+            generation,
+            root: root.to_owned(),
+        })
+    }
+
+    pub async fn execute(
+        &self,
+        devices: &DeviceManager,
+        request: &ToolRequest,
+        permission: Permission,
+        approved: bool,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        ensure!(
+            approved || request.approval(permission) == Approval::Automatic,
+            "此工具须经批准后执行。"
+        );
+        let (path, range) = match request {
+            ToolRequest::ListRemoteFiles { path } => (path.as_str(), None),
+            ToolRequest::ReadRemoteFile {
+                path,
+                start_line,
+                lines,
+            } => (
+                path.as_str(),
+                Some((start_line.unwrap_or(1), lines.unwrap_or(200))),
+            ),
+            _ => anyhow::bail!("该工具不用于访问远端文件。"),
+        };
+        ensure!(
+            path.is_empty() || allowed_parts(path),
+            "请使用所选设备文件夹内的相对路径。"
+        );
+        let (generation, connection) = devices.connection_with_generation()?;
+        ensure!(
+            generation == self.generation,
+            "设备连接已变化，请重新选择设备文件夹。"
+        );
+        let target = if path.is_empty() {
+            self.root.clone()
+        } else {
+            format!("{}/{path}", self.root)
+        };
+        let read = async {
+            let session = connection.sftp().await?;
+            let result = async {
+                let canonical_root = session.canonicalize(self.root.as_str()).await?;
+                let canonical_target = session.canonicalize(target.as_str()).await?;
+                ensure!(
+                    canonical_root == self.root && canonical_target == target,
+                    "无法操作链接路径。"
+                );
+                let metadata = session.symlink_metadata(target.as_str()).await?;
+                if let Some((start, count)) = range {
+                    ensure!(metadata.file_type().is_file(), "请选择远端普通文件。");
+                    let mut bytes = Vec::new();
+                    let file = session.open(target.as_str()).await?;
+                    let mut file = BufReader::new(file).take(2 * 1024 * 1024 + 1);
+                    file.read_to_end(&mut bytes).await?;
+                    ensure!(bytes.len() <= 2 * 1024 * 1024, "远端文件超过 2 MiB。");
+                    let text =
+                        std::str::from_utf8(&bytes).context("请选择 UTF-8 编码的远端文本文件。")?;
+                    ensure!(!text.contains('\0'), "请选择远端文本文件。");
+                    Ok(redact(text)
+                        .lines()
+                        .skip(start.max(1) - 1)
+                        .take(count.clamp(1, 500))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .chars()
+                        .take(64 * 1024)
+                        .collect())
+                } else {
+                    ensure!(metadata.is_dir(), "请选择远端文件夹。");
+                    let names: Vec<_> = session
+                        .read_dir(target.as_str())
+                        .await?
+                        .filter_map(|entry| {
+                            let name = entry.file_name();
+                            (allowed_parts(&name) && !entry.file_type().is_symlink())
+                                .then_some(name)
+                        })
+                        .take(256)
+                        .collect();
+                    Ok(redact(&names.join("\n")))
+                }
+            }
+            .await;
+            let _ = session.close().await;
+            result
+        };
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
+            result = tokio::time::timeout(Duration::from_secs(15), read) => result.context("读取设备文件超时。")?,
+        }?;
+        ensure!(
+            devices.generation() == generation,
+            "设备连接已变化，请重新选择设备文件夹。"
+        );
+        Ok(result)
+    }
+}
+
+fn allowed_parts(path: &str) -> bool {
+    path.split('/').all(|part| {
+        let lower = part.to_ascii_lowercase();
+        !part.is_empty()
+            && !part.starts_with('.')
+            && !part.contains(['\0', '\\'])
+            && !matches!(
+                lower.as_str(),
+                "shadow" | "gshadow" | "passwd" | "credentials" | "secrets"
+            )
+            && !lower.starts_with("id_")
+            && ![".key", ".pem", ".pfx"]
+                .iter()
+                .any(|suffix| lower.ends_with(suffix))
+    })
+}
