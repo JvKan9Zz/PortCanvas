@@ -19,7 +19,7 @@ tar -xzf "$package/PortCanvas_0.8.0_universal.app.tar.gz" -C "$application"
 app="$application/PortCanvas.app"
 binary="$app/Contents/MacOS/PortCanvasNative"
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.8.0
-lipo -verify_arch arm64 x86_64 "$binary"
+lipo "$binary" -verify_arch arm64 x86_64
 codesign --verify --deep --strict --verbose=2 "$app"
 
 python3 - "$data" <<'PY'
