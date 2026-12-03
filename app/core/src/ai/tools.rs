@@ -3,6 +3,7 @@ use super::{
     diff::{revert_with, write_snapshot},
     redact, Attachment, Diagnostics, Permission, TurnFileTracker,
 };
+use super::{FrameSource, WorkbenchBridge, WorkbenchOutput};
 use crate::session::DeviceManager;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -11,11 +12,26 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Approval {
     Automatic,
     Required,
+}
+
+pub struct WorkbenchObservation<'a>(&'a ToolRequest);
+
+impl WorkbenchObservation<'_> {
+    pub fn request(&self) -> &ToolRequest {
+        self.0
+    }
+}
+
+fn is_match_program(path: &Path) -> bool {
+    path.to_string_lossy().split(['/', '\\']).any(|part| {
+        part.trim_end_matches([' ', '.']).eq_ignore_ascii_case("match_program")
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +104,37 @@ pub enum ToolRequest {
         #[serde(default)]
         lines: Option<usize>,
     },
+    SearchRemoteFile {
+        path: String,
+        query: String,
+    },
+    ListSavedDevices,
+    GetDiscoverySnapshot,
+    ListTerminalTabs,
+    ReadTerminalOutput {
+        terminal_tab: String,
+    },
+    ListRunLogs {
+        #[serde(default)]
+        device: String,
+        #[serde(default)]
+        project: String,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ReadRunLog {
+        id: uuid::Uuid,
+        #[serde(default)]
+        query: String,
+    },
+    GetDeviceMetrics,
+    GetDesktopStatus,
+    CaptureDesktopFrame,
+    ListInstalledPlugins,
+    GetPoseTelemetry,
+    CaptureCameraFrame {
+        source: FrameSource,
+    },
     ReadAttachment {
         attachment_id: uuid::Uuid,
         #[serde(default)]
@@ -117,7 +164,16 @@ impl ToolRequest {
     }
 
     pub fn high_risk(&self) -> bool {
-        matches!(self, Self::DeleteWorkspaceFile { .. })
+        matches!(
+            self,
+            Self::DeleteWorkspaceFile { .. }
+                | Self::CaptureDesktopFrame
+                | Self::CaptureCameraFrame { .. }
+                | Self::ReadTerminalOutput { .. }
+        ) || match self {
+            Self::WriteWorkspaceFile { path, .. } | Self::EditWorkspaceFile { path, .. } => is_match_program(path),
+            _ => false,
+        }
     }
 
     pub fn is_web(&self) -> bool {
@@ -137,11 +193,41 @@ impl ToolRequest {
     }
 
     pub fn approval(&self, permission: Permission) -> Approval {
-        match permission {
-            Permission::AskAll => Approval::Required,
-            Permission::Smart if self.high_risk() => Approval::Required,
-            _ => Approval::Automatic,
+        if permission == Permission::AskAll || self.high_risk() {
+            Approval::Required
+        } else {
+            Approval::Automatic
         }
+    }
+
+    pub async fn execute_workbench(
+        &self,
+        bridge: &dyn WorkbenchBridge,
+        permission: Permission,
+        approved: bool,
+        cancel: &CancellationToken,
+    ) -> Result<WorkbenchOutput> {
+        ensure!(self.is_workbench(), "该工具不属于工作台只读接口。");
+        ensure!(
+            approved || self.approval(permission) == Approval::Automatic,
+            "此工具须经批准后执行。"
+        );
+        let observation = WorkbenchObservation(self);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("请求已停止。"),
+            result = bridge.observe(observation, cancel) => result,
+        }
+        .map_err(|err| anyhow::anyhow!("{}", redact(&err.to_string())))
+    }
+
+    pub fn is_workbench(&self) -> bool {
+        matches!(self, Self::ListSavedDevices | Self::GetDiscoverySnapshot
+            | Self::ListTerminalTabs | Self::ReadTerminalOutput { .. }
+            | Self::ListRemoteFiles { .. } | Self::ReadRemoteFile { .. } | Self::SearchRemoteFile { .. }
+            | Self::ListRunLogs { .. } | Self::ReadRunLog { .. } | Self::GetDeviceMetrics
+            | Self::GetDesktopStatus | Self::CaptureDesktopFrame
+            | Self::ListInstalledPlugins | Self::GetPoseTelemetry | Self::CaptureCameraFrame { .. })
     }
 
     pub fn target(&self) -> String {
@@ -157,8 +243,14 @@ impl ToolRequest {
             | Self::WriteWorkspaceFile { path, .. }
             | Self::EditWorkspaceFile { path, .. }
             | Self::DeleteWorkspaceFile { path } => path.display().to_string(),
-            Self::GetRemoteDeviceStatus => String::new(),
-            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } => path.clone(),
+            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } | Self::SearchRemoteFile { path, .. } => path.clone(),
+            Self::ReadTerminalOutput { terminal_tab } => terminal_tab.clone(),
+            Self::ReadRunLog { id, .. } => id.to_string(),
+            Self::CaptureDesktopFrame => FrameSource::Desktop.label().into(),
+            Self::CaptureCameraFrame { source } => source.label().into(),
+            Self::GetRemoteDeviceStatus | Self::ListSavedDevices | Self::GetDiscoverySnapshot
+            | Self::ListTerminalTabs | Self::ListRunLogs { .. } | Self::GetDeviceMetrics
+            | Self::GetDesktopStatus | Self::ListInstalledPlugins | Self::GetPoseTelemetry => String::new(),
             Self::ReadAttachment { attachment_id, .. } => attachment_id.to_string(),
         };
         redact(&value)
@@ -358,11 +450,14 @@ impl ToolContext {
             }
             ToolRequest::WriteWorkspaceFile { path, content } => {
                 ensure!(content.len() <= 1024 * 1024, "工具单次最多可写入 1 MiB。");
-                self.apply_workspace_edit(&self.writable(path, true)?, Some(content), tracker)?;
+                let path = self.writable(path, true)?;
+                ensure!(approved || !is_match_program(&path), "比赛程序目录中的改动须经批准。");
+                self.apply_workspace_edit(&path, Some(content), tracker)?;
                 "文件已保存。".into()
             }
             ToolRequest::EditWorkspaceFile { path, old, new } => {
                 let path = self.writable(path, false)?;
+                ensure!(approved || !is_match_program(&path), "比赛程序目录中的改动须经批准。");
                 ensure!(!old.is_empty(), "请提供要替换的原文。");
                 ensure!(
                     fs::metadata(&path)?.len() <= 1024 * 1024 && new.len() <= 1024 * 1024,
@@ -432,6 +527,7 @@ impl ToolContext {
             ToolRequest::WebSearch { .. } | ToolRequest::FetchWebpage { .. } => {
                 bail!("联网工具必须通过专用执行入口。");
             }
+            _ => bail!("请通过工作台只读接口执行该工具。"),
         };
         Ok(redact(&result))
     }
@@ -444,6 +540,46 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
+    pub fn with_workbench(
+        workspace: bool,
+        connected: bool,
+        remote_files: bool,
+        references: bool,
+        web_search_enabled: bool,
+        snapshots: bool,
+    ) -> Vec<Self> {
+        let mut specs = Self::available(workspace, connected, remote_files, references, web_search_enabled);
+        let string = |key| (key, "string", false);
+        specs.extend([
+            spec("list_saved_devices", "List saved device names and IDs and the active SSH connection status.", &[]),
+            spec("get_discovery_snapshot", "Read results of the user's last LAN discovery.", &[]),
+            spec("list_terminal_tabs", "List the current workbench terminal tabs.", &[]),
+            spec("list_run_logs", "List recent program logs, optionally filtered by device and project keys.", &[string("device"), string("project"), ("limit", "integer", false)]),
+            spec("read_run_log", "Read the redacted tail of a program log by ID. Set query to return matching lines only.", &[("id", "string", true), string("query")]),
+            spec("get_desktop_status", "Get the current remote desktop status.", &[]),
+            spec("list_installed_plugins", "List installed plugins and whether they are enabled.", &[]),
+            spec("get_pose_telemetry", "Read the latest pose telemetry if already available.", &[]),
+        ]);
+        if connected {
+            specs.push(spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]));
+            if remote_files {
+                specs.push(spec("search_remote_file", "Search one UTF-8 file in the selected remote folder for a literal string. Use a relative path.", &[("path", "string", true), ("query", "string", true)]));
+            }
+            if snapshots {
+                specs.extend([
+                    spec("read_terminal_output", "Read recent visible terminal output after user confirmation.", &[("terminal_tab", "string", true)]),
+                    spec("capture_desktop_frame", "Share a frame from the active remote desktop after user confirmation.", &[]),
+                ]);
+            }
+        }
+        if snapshots {
+            let mut camera = spec("capture_camera_frame", "Share a frame from an active camera preview after user confirmation.", &[("source", "string", true)]);
+            camera.input["properties"]["source"]["enum"] = json!(["vision", "arena", "shared_camera", "video_capture"]);
+            specs.push(camera);
+        }
+        specs
+    }
+
     pub fn available(
         workspace: bool,
         connected: bool,
@@ -451,25 +587,6 @@ impl ToolSpec {
         references: bool,
         web_search_enabled: bool,
     ) -> Vec<Self> {
-        fn spec(
-            name: &'static str,
-            description: &'static str,
-            fields: &[(&str, &str, bool)],
-        ) -> ToolSpec {
-            let properties: serde_json::Map<_, _> = fields
-                .iter()
-                .map(|(key, kind, _)| ((*key).into(), json!({ "type": kind })))
-                .collect();
-            let required: Vec<_> = fields
-                .iter()
-                .filter_map(|(key, _, required)| required.then_some(*key))
-                .collect();
-            ToolSpec {
-                name,
-                description,
-                input: json!({ "type": "object", "properties": properties, "required": required }),
-            }
-        }
         let path = ("path", "string", true);
         let optional_path = ("path", "string", false);
         let start = ("start_line", "integer", false);
@@ -523,12 +640,6 @@ impl ToolSpec {
             ]);
         }
         if connected {
-            if connected && remote_files {
-                specs.extend([
-                spec("list_remote_files", "List files in the currently selected device folder in Files. Use a relative path.", &[optional_path]),
-                spec("read_remote_file", "Read redacted UTF-8 text in the selected device folder. Use a relative path.", &[path, start, lines]),
-            ]);
-            }
             specs.push(spec(
                 "get_remote_device_status",
                 "Summarize the connected device's SSH and environment status.",
@@ -549,5 +660,21 @@ impl ToolSpec {
             ));
         }
         specs
+    }
+}
+
+fn spec(name: &'static str, description: &'static str, fields: &[(&str, &str, bool)]) -> ToolSpec {
+    let properties: serde_json::Map<_, _> = fields
+        .iter()
+        .map(|(key, kind, _)| ((*key).into(), json!({ "type": kind })))
+        .collect();
+    let required: Vec<_> = fields
+        .iter()
+        .filter_map(|(key, _, required)| required.then_some(*key))
+        .collect();
+    ToolSpec {
+        name,
+        description,
+        input: json!({ "type": "object", "properties": properties, "required": required }),
     }
 }

@@ -5,6 +5,12 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
+enum RemoteRead<'a> {
+    List,
+    Lines { start: usize, count: usize },
+    Search(&'a str),
+}
+
 #[derive(Clone)]
 pub struct RemoteFolder {
     generation: u64,
@@ -32,16 +38,20 @@ impl RemoteFolder {
             approved || request.approval(permission) == Approval::Automatic,
             "此工具须经批准后执行。"
         );
-        let (path, range) = match request {
-            ToolRequest::ListRemoteFiles { path } => (path.as_str(), None),
+        let (path, operation) = match request {
+            ToolRequest::ListRemoteFiles { path } => (path.as_str(), RemoteRead::List),
             ToolRequest::ReadRemoteFile {
                 path,
                 start_line,
                 lines,
             } => (
                 path.as_str(),
-                Some((start_line.unwrap_or(1), lines.unwrap_or(200))),
+                RemoteRead::Lines { start: start_line.unwrap_or(1), count: lines.unwrap_or(200) },
             ),
+            ToolRequest::SearchRemoteFile { path, query } => {
+                ensure!(!query.is_empty() && query.len() <= 1024, "请输入 1–1024 字节的搜索词。");
+                (path.as_str(), RemoteRead::Search(query))
+            }
             _ => anyhow::bail!("该工具不用于访问远端文件。"),
         };
         ensure!(
@@ -68,7 +78,7 @@ impl RemoteFolder {
                     "无法操作链接路径。"
                 );
                 let metadata = session.symlink_metadata(target.as_str()).await?;
-                if let Some((start, count)) = range {
+                if !matches!(operation, RemoteRead::List) {
                     ensure!(metadata.file_type().is_file(), "请选择远端普通文件。");
                     let mut bytes = Vec::new();
                     let file = session.open(target.as_str()).await?;
@@ -78,15 +88,18 @@ impl RemoteFolder {
                     let text =
                         std::str::from_utf8(&bytes).context("请选择 UTF-8 编码的远端文本文件。")?;
                     ensure!(!text.contains('\0'), "请选择远端文本文件。");
-                    Ok(redact(text)
-                        .lines()
-                        .skip(start.max(1) - 1)
-                        .take(count.clamp(1, 500))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                        .chars()
-                        .take(64 * 1024)
-                        .collect())
+                    let text = redact(text);
+                    let output = match operation {
+                        RemoteRead::Lines { start, count } => text.lines()
+                            .skip(start.max(1) - 1).take(count.clamp(1, 500))
+                            .collect::<Vec<_>>().join("\n"),
+                        RemoteRead::Search(query) => text.lines().enumerate()
+                            .filter(|(_, line)| line.contains(query)).take(100)
+                            .map(|(index, line)| format!("{} | {line}", index + 1))
+                            .collect::<Vec<_>>().join("\n"),
+                        RemoteRead::List => unreachable!(),
+                    };
+                    Ok(output.chars().take(64 * 1024).collect())
                 } else {
                     ensure!(metadata.is_dir(), "请选择远端文件夹。");
                     let names: Vec<_> = session
@@ -127,11 +140,31 @@ fn allowed_parts(path: &str) -> bool {
             && !part.contains(['\0', '\\'])
             && !matches!(
                 lower.as_str(),
-                "shadow" | "gshadow" | "passwd" | "credentials" | "secrets"
+                "shadow" | "gshadow" | "passwd" | "credentials" | "secrets" | "private"
+                    | "devices.json" | "channels.json" | "password.txt"
             )
             && !lower.starts_with("id_")
-            && ![".key", ".pem", ".pfx"]
+            && ![".key", ".pem", ".pfx", ".ppk", ".p12"]
                 .iter()
                 .any(|suffix| lower.ends_with(suffix))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_remote_roots_and_relative_paths_exclude_credential_files() {
+        assert!(RemoteFolder::new(3, "/home/operator/project/").is_some());
+        assert!(allowed_parts("source/module.rs"));
+        for path in [
+            "../outside.txt", "/absolute", ".ssh/config", "private/debug.txt",
+            "keys/id_ed25519", "project/Channels.json", "project/export.P12",
+            "secrets/note.txt", "keys\\public.txt", "source//main.rs",
+        ] {
+            assert!(!allowed_parts(path), "{path}");
+        }
+        assert!(RemoteFolder::new(3, "/home/operator/.ssh").is_none());
+    }
 }

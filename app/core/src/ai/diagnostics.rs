@@ -14,6 +14,8 @@ const TEXT_LIMIT: usize = 64 * 1024;
 const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 const READ_LIMIT: usize = 64 * 1024;
 const FIELD: &str = r"password|passphrase|(?:[a-z0-9]+[_-])*api[_-]?key(?:[_-]?sealed)?|encrypted[_-]?secret|access[_-]?token|authorization|client[_-]?secret|private[_-]?key";
+static CREDENTIAL_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i)^(?:{FIELD})$")).expect("valid credential key pattern"));
 static CREDENTIAL_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"(?i)(\b(?:{FIELD})["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,}}\]]+)"#
@@ -24,10 +26,30 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:dpapi-v1:|keychain-v1:)[a-z0-9+/_=-]*|\b(?:sk-|AIza)[a-z0-9_-]{4,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)")
         .expect("valid credential token pattern")
 });
+static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)-----END [A-Z0-9 ]*PRIVATE KEY-----").expect("valid private key footer")
+});
 
 pub fn redact(text: &str) -> String {
     let fields = CREDENTIAL_FIELD.replace_all(text, "${1}\"[REDACTED]\"");
     SECRET.replace_all(&fields, "[REDACTED]").into_owned()
+}
+
+pub(crate) fn credential_field(key: &str) -> bool {
+    CREDENTIAL_KEY.is_match(key)
+}
+
+pub(crate) fn redact_log_tail(text: &str, truncated: bool) -> String {
+    if !truncated {
+        return redact(text);
+    }
+    let lines = text.split_once('\n').map(|(_, tail)| tail).unwrap_or_default();
+    let output = redact(lines);
+    // A tail can start inside a key. Complete keys have already been redacted.
+    if let Some(end) = PRIVATE_KEY_END.find_iter(&output).last() {
+        return output[end.end()..].trim_start_matches(['\r', '\n']).into();
+    }
+    output
 }
 
 #[derive(Clone, Deserialize, Serialize)]

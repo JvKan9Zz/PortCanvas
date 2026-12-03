@@ -5,9 +5,12 @@ use portcanvas_core::ai::{
     Approval, Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics,
     Exchange, FileChangeKind, Message, Permission, Protocol, ReasoningEffort, Session, Store,
     ToolContext, ToolRequest, ToolResult, ToolSpec, TurnFileTracker,
+    FrameSource, ServicesWorkbench, ToolFrame, WorkbenchBridge, WorkbenchFrame,
+    WorkbenchObservation, WorkbenchOutput,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{fs, future::Future, path::Path, pin::Pin, sync::{atomic::{AtomicUsize, Ordering}, Arc}};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -219,8 +222,26 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     let delete = ToolRequest::parse("delete_workspace_file", json!({"path":"notes.txt"}))?;
     assert_eq!(delete.approval(Permission::Smart), Approval::Required);
     assert!(context.execute(&delete, Permission::Smart, false).is_err());
-    context.execute(&delete, Permission::Full, false)?;
+    assert!(context.execute(&delete, Permission::Full, false).is_err());
+    context.execute(&delete, Permission::Full, true)?;
     assert!(!dir.path().join("notes.txt").exists());
+    let write = ToolRequest::parse(
+        "write_workspace_file",
+        json!({"path":"project/match_program/main.py","content":"pass"}),
+    )?;
+    for permission in [Permission::AskAll, Permission::Smart, Permission::Full] {
+        assert_eq!(write.approval(permission), Approval::Required);
+        assert!(context.execute(&write, permission, false).is_err());
+        assert!(!dir.path().join("project").exists());
+    }
+    context.execute(&write, Permission::Smart, true)?;
+    assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "pass");
+    let edit = ToolRequest::parse(
+        "edit_workspace_file",
+        json!({"path":"project/match_program/main.py","old":"pass","new":"# saved"}),
+    )?;
+    assert_eq!(edit.approval(Permission::Full), Approval::Required);
+    assert!(context.execute(&edit, Permission::Full, false).is_err());
     Ok(())
 }
 
@@ -1456,5 +1477,216 @@ clean
     assert!(read("write_workspace_file", json!({"path":log,"content":"overwrite"})).is_err());
     assert_eq!(fs::read_to_string(log)?, "initialized fixture
 ");
+    Ok(())
+}
+
+fn fixture_frame(source: FrameSource) -> WorkbenchFrame {
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9rkAAAAASUVORK5CYII=").unwrap();
+    WorkbenchFrame::new(source, png.into(), 1, 1, Some("fixture-frame.png".into())).unwrap()
+}
+
+#[derive(Default)]
+struct MockWorkbench(AtomicUsize);
+
+impl WorkbenchBridge for MockWorkbench {
+    fn observe<'a>(
+        &'a self,
+        observation: WorkbenchObservation<'a>,
+        _cancel: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<WorkbenchOutput>> + Send + 'a>> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(match observation.request() {
+                ToolRequest::ListSavedDevices => WorkbenchOutput::text("device"),
+                ToolRequest::ListTerminalTabs => WorkbenchOutput::text("main"),
+                ToolRequest::ReadTerminalOutput { .. } => WorkbenchOutput::text("ready\npassword=fixture-value"),
+                ToolRequest::SearchRemoteFile { .. } => WorkbenchOutput::text("4 | constant"),
+                ToolRequest::ReadRunLog { .. } => WorkbenchOutput::text("log entry"),
+                ToolRequest::GetDeviceMetrics => WorkbenchOutput::text("CPU 8%"),
+                ToolRequest::GetDesktopStatus => WorkbenchOutput::text("desktop connected"),
+                ToolRequest::CaptureDesktopFrame => WorkbenchOutput::image(fixture_frame(FrameSource::Desktop)),
+                ToolRequest::ListInstalledPlugins => WorkbenchOutput::text("vision-studio"),
+                ToolRequest::CaptureCameraFrame { source } => WorkbenchOutput::image(fixture_frame(*source)),
+                _ => anyhow::bail!("unexpected fixture request"),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_gate() -> Result<()> {
+    let all = ToolSpec::with_workbench(true, true, true, false, false, true);
+    let offline = ToolSpec::with_workbench(false, false, false, false, false, false);
+    assert_eq!(all.iter().filter(|spec| spec.name == "list_remote_files").count(), 1);
+    for name in ["search_remote_file", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
+        assert!(!offline.iter().any(|spec| spec.name == name));
+    }
+    for denied in ["run_terminal_command", "start_remote_program", "write_remote_file", "delete_remote_file",
+        "start_discovery", "call_plugin_action", "connect_device"] {
+        assert!(ToolRequest::parse(denied, json!({})).is_err());
+        assert!(!all.iter().any(|spec| spec.name == denied));
+    }
+
+    let bridge = MockWorkbench::default();
+    let cancel = CancellationToken::new();
+    for (name, args, expected, needs_confirmation) in [
+        ("list_saved_devices", json!({}), "device", false),
+        ("list_terminal_tabs", json!({}), "main", false),
+        ("read_terminal_output", json!({"terminal_tab":"main"}), "ready", true),
+        ("search_remote_file", json!({"path":"main.rs","query":"constant"}), "4 | constant", false),
+        ("read_run_log", json!({"id":uuid::Uuid::nil()}), "log entry", false),
+        ("get_device_metrics", json!({}), "CPU 8%", false),
+        ("get_desktop_status", json!({}), "desktop connected", false),
+        ("capture_desktop_frame", json!({}), "remote desktop frame", true),
+        ("list_installed_plugins", json!({}), "vision-studio", false),
+        ("capture_camera_frame", json!({"source":"vision"}), "vision studio frame", true),
+    ] {
+        assert!(all.iter().any(|spec| spec.name == name));
+        let request = ToolRequest::parse(name, args)?;
+        assert_eq!(request.approval(Permission::AskAll), Approval::Required);
+        let before = bridge.0.load(Ordering::Relaxed);
+        assert!(request.execute_workbench(&bridge, Permission::AskAll, false, &cancel).await.is_err());
+        if needs_confirmation {
+            for permission in [Permission::Smart, Permission::Full] {
+                assert_eq!(request.approval(permission), Approval::Required);
+                assert!(request.execute_workbench(&bridge, permission, false, &cancel).await.is_err());
+            }
+        }
+        assert_eq!(bridge.0.load(Ordering::Relaxed), before);
+        let result = request.execute_workbench(&bridge, Permission::Smart, needs_confirmation, &cancel).await?;
+        assert!(result.output().contains(expected));
+        assert!(!result.output().contains("fixture-value"));
+        assert_eq!(bridge.0.load(Ordering::Relaxed), before + 1);
+    }
+    assert!(ToolRequest::parse("capture_camera_frame", json!({"source":"desktop"})).is_err());
+    cancel.cancel();
+    let before = bridge.0.load(Ordering::Relaxed);
+    assert!(ToolRequest::ListSavedDevices.execute_workbench(&bridge, Permission::Full, true, &cancel).await.is_err());
+    assert_eq!(bridge.0.load(Ordering::Relaxed), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn services_workbench_reads_saved_names_and_filters_logs_without_rewriting() -> Result<()> {
+    use portcanvas_core::services::{Paths, Services};
+    let dir = test_dir();
+    let data = dir.path().join("data");
+    let services = Services::new(Paths {
+        data: data.clone(), plugins: None, documents: dir.path().join("docs"),
+        local_files: dir.path().into(), portable: true,
+    }, Arc::new(|_, _| {}), None)?;
+    portcanvas_core::profiles::atomic_json(&data.join("devices.json"), &json!({
+        "schemaVersion": 1, "devices": [{
+            "id": "fixture-board", "name": "Fixture board", "host": "controller.invalid",
+            "port": 22, "username": "test", "authMethod": "key",
+            "privateKeyPath": data.join("fixture-private-key-file"), "encryptedSecret": "dpapi-v1:bmV2ZXItcmV0dXJu"
+        }], "hostKeys": {}
+    }))?;
+    let id = uuid::Uuid::new_v4();
+    let log = services.logs.settings().root.join("project-fixture/2026-12-03").join(id.to_string());
+    fs::create_dir_all(&log)?;
+    let meta = json!({"schema":"wcs.run/1", "id":id, "device":"device-one",
+        "project":{"key":"project-one","name":"Fixture project"}, "startedAt":"2026-12-03T01:02:03Z",
+        "status":"running", "ownerPid":0, "command":"never-expose-command"});
+    let meta_path = log.join("run.json");
+    let original = serde_json::to_vec(&meta)?;
+    fs::write(&meta_path, &original)?;
+    fs::write(log.join("output.log"), "startup\nERROR api_key=fixture-secret\nok\n")?;
+
+    let bridge = ServicesWorkbench::new(services.clone());
+    let cancel = CancellationToken::new();
+    let observe = |request| async {
+        let request: ToolRequest = request;
+        let output = request.execute_workbench(&bridge, Permission::Smart, false, &cancel).await?;
+        Ok::<Value, anyhow::Error>(serde_json::from_str(output.output())?)
+    };
+    let devices = observe(ToolRequest::ListSavedDevices).await?;
+    assert_eq!(devices["devices"][0]["name"], "Fixture board");
+    assert_eq!(devices["devices"][0]["connected"], false);
+    assert!(!devices.to_string().contains("bmV2ZXItcmV0dXJu"));
+    assert!(!devices.to_string().contains("fixture-private-key-file"));
+    assert_eq!(observe(ToolRequest::GetDiscoverySnapshot).await?["status"], "idle");
+    assert_eq!(observe(ToolRequest::ListTerminalTabs).await?[0]["key"], "main");
+    assert_eq!(observe(ToolRequest::GetDesktopStatus).await?["desktop"], "disconnected");
+
+    let list = observe(ToolRequest::ListRunLogs {
+        device:"device-one".into(), project:"project-one".into(), limit:Some(1)
+    }).await?;
+    assert_eq!(list[0]["id"], json!(id));
+    assert!(!list.to_string().contains("never-expose-command"));
+    let empty = observe(ToolRequest::ListRunLogs {
+        device:"other-device".into(), project:"project-one".into(), limit:None
+    }).await?;
+    assert_eq!(empty, json!([]));
+    let detail = observe(ToolRequest::ReadRunLog { id, query: "ERROR".into() }).await?;
+    assert_eq!(detail["text"], "ERROR api_key=\"[REDACTED]\"");
+    let clipped_key =
+        format!("-----BEGIN PRIVATE KEY-----\n{}-----END PRIVATE KEY-----\nsafe\n",
+            "key-fragment\n".repeat(22_000));
+    fs::write(log.join("output.log"), clipped_key)?;
+    let tail = observe(ToolRequest::ReadRunLog { id, query: String::new() }).await?;
+    assert_eq!(tail["tailOnly"], true);
+    assert_eq!(tail["text"], "safe");
+    assert_eq!(fs::read(meta_path)?, original);
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_tool_frame_round_trips_in_all_protocols_and_retries_as_text() -> Result<()> {
+    let bridge = MockWorkbench::default();
+    let client = Client::new()?;
+    let cancel = CancellationToken::new();
+    let specs = ToolSpec::with_workbench(false, true, false, false, false, true);
+    for protocol in [Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini] {
+        let name = "capture_desktop_frame";
+        let tool = match protocol {
+            Protocol::OpenAi => format!("{}\n\ndata: [DONE]", json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-frame","function":{"name":name,"arguments":"{}"}}]},"finish_reason":"tool_calls"}]})),
+            Protocol::Anthropic => format!("{}\n\ndata: {}", json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_frame","name":name,"input":{}}}), json!({"type":"message_stop"})),
+            Protocol::Gemini => json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":name,"args":{}},"thoughtSignature":"sample"}]},"finishReason":"STOP"}]}).to_string(),
+        };
+        let (base, first) = mock("200 OK", vec![format!("data: {tool}\n\n").into_bytes()]).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = base;
+        channel.model = "fixture".into();
+        channel.protocol = protocol;
+        let response = client.stream(&channel, &[], &[], &specs, &cancel, |_| {}).await?;
+        let (_, first_body) = first.await??;
+        assert!(first_body.to_string().contains("enabled workbench tools"));
+        let call = response.tool_calls[0].clone();
+        let request = ToolRequest::parse(&call.name, call.arguments.clone())?;
+        let (output, image) = request.execute_workbench(&bridge, Permission::Smart, true, &cancel).await?.into_parts();
+        let frames = [ToolFrame { exchange_index: 0, result_index: 0, frame: image.unwrap() }];
+        let exchanges = [Exchange { response, results: vec![ToolResult { call, output, failed: false }] }];
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        channel.base_url = format!("http://{}", listener.local_addr()?);
+        let gateway = tokio::spawn(async move {
+            let (_, first) = serve(&listener, "400 Bad Request", vec![b"Model does not support image input".to_vec()]).await?;
+            let (_, retry) = serve(&listener, "200 OK", completed_sse(protocol)).await?;
+            Ok::<_, anyhow::Error>((first, retry))
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5),
+            client.stream_with_tool_frames(&channel, &[], &exchanges, &specs,
+                ReasoningEffort::Medium, &frames, true, &cancel, |_| {})).await??;
+        let (image, text) = gateway.await??;
+        let encoded = STANDARD.encode(frames[0].frame.bytes());
+        match protocol {
+            Protocol::OpenAi => {
+                assert_eq!(image["messages"][2]["role"], "tool");
+                assert_eq!(image["messages"][3]["content"][1]["image_url"]["url"], format!("data:image/png;base64,{encoded}"));
+            }
+            Protocol::Anthropic => {
+                assert_eq!(image["messages"][1]["content"][0]["type"], "tool_result");
+                assert_eq!(image["messages"][1]["content"][0]["content"][1]["source"]["data"], encoded);
+            }
+            Protocol::Gemini => {
+                assert_eq!(image["contents"][1]["parts"][0]["functionResponse"]["name"], "capture_desktop_frame");
+                assert_eq!(image["contents"][2]["parts"][1]["inlineData"]["data"], encoded);
+            }
+        }
+        let text = text.to_string();
+        assert!(!text.contains(&encoded));
+        assert!(text.contains("fixture-frame.png"));
+        assert!(text.contains("using text-only input"));
+    }
     Ok(())
 }
