@@ -349,15 +349,10 @@ impl Controller {
             let model = model.trim().to_owned();
             if !model.is_empty() {
                 let mut state = c.state.lock().unwrap();
-                if let Some(pos) = state
-                    .edit
-                    .enabled_models
-                    .iter()
-                    .position(|item| item == &model)
-                {
-                    state.edit.enabled_models.remove(pos);
-                } else {
-                    state.edit.enabled_models.push(model);
+                if let Some(default_model) = toggle_enabled_model(
+                    &mut state.edit.enabled_models, &ui.get_ai_edit_model(), model,
+                ) {
+                    ui.set_ai_edit_model(default_model.into());
                 }
             }
             c.render_models(&ui);
@@ -511,6 +506,14 @@ impl Controller {
             }
             drop(state);
             c.render(&ui, false);
+        });
+        let edit_controller = controller.clone();
+        ui.on_ai_resend_message(move |key, text| {
+            let Some(ui) = edit_controller.ui.upgrade() else { return false };
+            let result = edit_controller.resend_message(&key, &text);
+            let success = result.is_ok();
+            edit_controller.ui_action(&ui, result);
+            success
         });
         on!(on_ai_send, |c, ui| c
             .ui_action(&ui, c.send(&ui, ui.get_ai_draft().to_string())));
@@ -730,12 +733,18 @@ impl Controller {
         let mut channel = self.editor_channel(ui, &state.edit)?;
         if state.model_source.as_ref() == Some(&(channel.base_url.clone(), channel.protocol)) {
             channel.models.clone_from(&state.edit.models);
+            channel.enabled_models.clone_from(&state.edit.enabled_models);
         }
         let mut seen = HashSet::new();
         channel.enabled_models.retain(|item| {
             let trimmed = item.trim();
             !trimmed.is_empty() && seen.insert(trimmed.to_owned())
         });
+        if channel.model.is_empty() {
+            if let Some(model) = channel.enabled_models.first() {
+                channel.model.clone_from(model);
+            }
+        }
         ensure!(
             !channel.name.is_empty() && !channel.model.is_empty(),
             "请输入渠道名称和模型 ID。"
@@ -1285,13 +1294,46 @@ impl Controller {
         Ok(Some(turn))
     }
 
+    fn resend_message(&self, key: &str, text: &str) -> Result<()> {
+        let (session_id, index) = key.rsplit_once('-').context("消息已不存在。")?;
+        let id = Id::parse_str(session_id)?;
+        let index: usize = index.parse()?;
+        let mut state = self.state.lock().unwrap();
+        ensure!(state.active == Some(id), "消息已不存在。");
+        let session = state.session(id).context("对话已关闭。")?;
+        let Some(Message::User { attachments, .. }) = session.messages.get(index) else {
+            anyhow::bail!("消息已不存在。");
+        };
+        ensure!(!text.trim().is_empty() || !attachments.is_empty(), "请输入消息或添加附件。");
+        let message = QueuedMessage {
+            id: Id::new_v4(),
+            text: redact(text.trim()),
+            attachments: attachments.clone(),
+            remote: None,
+        };
+        let turn = self.prepare_turn_at(&mut state, id, &message, Some(index))?;
+        drop(state);
+        self.spawn_turn(turn);
+        Ok(())
+    }
+
     fn prepare_turn(&self, state: &mut State, id: Id, message: &QueuedMessage) -> Result<Turn> {
+        self.prepare_turn_at(state, id, message, None)
+    }
+
+    fn prepare_turn_at(&self, state: &mut State, id: Id, message: &QueuedMessage, replace: Option<usize>) -> Result<Turn> {
         ensure!(!self.cancel.is_cancelled(), "请求已停止。");
         ensure!(!state.runs.contains_key(&id), "当前对话正在生成回复。");
         let mut session = state.session(id).context("对话已关闭。")?.clone();
         let channel = session_channel(&state.config, &session).context("请先配置 API 渠道。")?;
         let client = Client::new()?;
-        let compact = message.is_compaction();
+        if let Some(index) = replace {
+            ensure!(matches!(session.messages.get(index), Some(Message::User { .. })), "消息已不存在。");
+            session.messages.truncate(index);
+            session.context_summary = None;
+            session.telemetry.context_tokens = None;
+        }
+        let compact = replace.is_none() && message.is_compaction();
         let diagnostics = if compact {
             None
         } else {
@@ -1326,7 +1368,7 @@ impl Controller {
                         .context_tokens()
                         .saturating_add(estimate_message(&user)),
                 ),
-                ..Telemetry::default()
+                ..session.telemetry.clone()
             };
             session.messages.push(user);
             self.services.ai_store.save_session(&session)?;
@@ -1537,7 +1579,11 @@ impl Controller {
                     });
                 let session = state.session_mut(id).context("对话已关闭。")?;
                 if let Some(telemetry) = telemetry {
-                    session.telemetry = telemetry;
+                    session.telemetry = Telemetry {
+                        tokens_per_second: telemetry.tokens_per_second.or(session.telemetry.tokens_per_second),
+                        cache_hit_percent: telemetry.cache_hit_percent.or(session.telemetry.cache_hit_percent),
+                        ..telemetry
+                    };
                 }
                 if let Some(Message::Assistant {
                     text, reasoning, ..
@@ -1764,7 +1810,11 @@ impl Controller {
             });
         if let Some(session) = state.session_mut(id) {
             if let Some(telemetry) = telemetry {
-                session.telemetry = telemetry;
+                session.telemetry = Telemetry {
+                        tokens_per_second: telemetry.tokens_per_second.or(session.telemetry.tokens_per_second),
+                        cache_hit_percent: telemetry.cache_hit_percent.or(session.telemetry.cache_hit_percent),
+                        ..telemetry
+                    };
             }
             if let Some(Message::Assistant {
                 text, reasoning, ..
@@ -2667,6 +2717,21 @@ fn group_timeline(
     feed
 }
 
+fn toggle_enabled_model(enabled: &mut Vec<String>, default: &str, model: String) -> Option<String> {
+    if let Some(index) = enabled.iter().position(|item| item == &model) {
+        enabled.remove(index);
+        if default == model {
+            return enabled.first().cloned();
+        }
+    } else {
+        enabled.push(model.clone());
+        if default.trim().is_empty() {
+            return Some(model);
+        }
+    }
+    None
+}
+
 fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items.into_iter().collect::<Vec<_>>()))
 }
@@ -2924,6 +2989,44 @@ mod tests {
             channels: vec![channel],
             ..Config::default()
         }
+    }
+
+    #[test]
+    fn checked_models_supply_and_replace_the_default() {
+        let mut enabled = vec![];
+        assert_eq!(toggle_enabled_model(&mut enabled, "", "first".into()).as_deref(), Some("first"));
+        assert_eq!(toggle_enabled_model(&mut enabled, "first", "second".into()), None);
+        assert_eq!(toggle_enabled_model(&mut enabled, "first", "first".into()).as_deref(), Some("second"));
+        assert_eq!(enabled, ["second"]);
+    }
+
+    #[test]
+    fn replacing_a_user_turn_persists_only_its_new_branch() -> Result<()> {
+        let config = test_channel();
+        let mut session = Session::new(&config);
+        session.messages = vec![
+            Message::User {text:"earlier".into(), attachments:vec![]},
+            assistant("kept", ""),
+            Message::User {text:"old".into(), attachments:vec![attachment("notes.txt")]},
+            assistant("discarded", ""),
+        ];
+        session.apply_compaction(2, "old summary".into());
+        session.telemetry.tokens_per_second = Some(31.0);
+        session.telemetry.cache_hit_percent = Some(24.0);
+        let id = session.id;
+        let controller = test_controller(&config, &[session])?;
+        let mut state = controller.state.lock().unwrap();
+        let turn = controller.prepare_turn_at(&mut state, id, &queued("/compact", vec![attachment("notes.txt")]), Some(2))?;
+        assert!(turn.diagnostics.is_some());
+        assert_eq!(turn.session.messages.len(), 3);
+        assert!(turn.session.context_summary.is_none());
+        assert_eq!(turn.session.telemetry.tokens_per_second, Some(31.0));
+        assert_eq!(turn.session.telemetry.cache_hit_percent, Some(24.0));
+        let saved = controller.services.ai_store.sessions()?.pop().unwrap();
+        assert!(matches!(&saved.messages[1], Message::Assistant {text, ..} if text == "kept"));
+        assert!(matches!(&saved.messages[2], Message::User {text, attachments} if text == "/compact" && attachments[0].name == "notes.txt"));
+        assert_eq!(saved.messages.len(), 3);
+        Ok(())
     }
 
     #[test]

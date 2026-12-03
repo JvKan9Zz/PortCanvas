@@ -22,11 +22,13 @@ pub enum Approval {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolRequest {
     ListAppFiles {
+        #[serde(default = "install_root")]
         root: String,
         #[serde(default)]
         path: PathBuf,
     },
     ReadAppFile {
+        #[serde(default = "install_root")]
         root: String,
         path: PathBuf,
         #[serde(default)]
@@ -36,6 +38,13 @@ pub enum ToolRequest {
     },
     SearchAppLogs {
         query: String,
+    },
+    SearchAppFiles {
+        query: String,
+        #[serde(default = "install_root")]
+        root: String,
+        #[serde(default)]
+        path: PathBuf,
     },
     ListWorkspaceFiles {
         #[serde(default)]
@@ -96,6 +105,8 @@ pub enum ToolRequest {
     },
 }
 
+fn install_root() -> String { "install".into() }
+
 impl ToolRequest {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let mut args = args.as_object().context("工具参数须为对象。")?.clone();
@@ -135,7 +146,7 @@ impl ToolRequest {
 
     pub fn target(&self) -> String {
         let value = match self {
-            Self::ListAppFiles { root, path } | Self::ReadAppFile { root, path, .. } => {
+            Self::ListAppFiles { root, path } | Self::ReadAppFile { root, path, .. } | Self::SearchAppFiles { root, path, .. } => {
                 format!("{root}/{}", path.display())
             }
             Self::SearchAppLogs { query } | Self::WebSearch { query, .. } => query.clone(),
@@ -175,6 +186,15 @@ impl ToolContext {
             path
         };
         scoped_path(root, relative, create)
+    }
+
+    fn read_workspace_path(&self, path: &Path) -> Result<PathBuf> {
+        self.diagnostics.readable_path(path).unwrap_or_else(|| self.workspace_path(path, false))
+    }
+
+    fn app_path(&self, root: &str, path: &Path) -> Result<PathBuf> {
+        self.diagnostics.readable_path(path)
+            .unwrap_or_else(|| scoped_path(self.diagnostics.root(root)?, path, false))
     }
 
     fn writable(&self, path: &Path, create: bool) -> Result<PathBuf> {
@@ -270,7 +290,7 @@ impl ToolContext {
         );
         let result = match request {
             ToolRequest::ListAppFiles { root, path } => {
-                list(&scoped_path(self.diagnostics.root(root)?, path, false)?)?
+                list(&self.app_path(root, path)?)?
             }
             ToolRequest::ReadAppFile {
                 root,
@@ -278,10 +298,11 @@ impl ToolContext {
                 start_line,
                 lines,
             } => read_lines(
-                &scoped_path(self.diagnostics.root(root)?, path, false)?,
+                &self.app_path(root, path)?,
                 start_line.unwrap_or(1),
                 lines.unwrap_or(200),
             )?,
+            ToolRequest::SearchAppFiles { root, path, query } => search(&self.app_path(root, path)?, query)?,
             ToolRequest::SearchAppLogs { query } => {
                 let mut hits = Vec::new();
                 for (label, root) in self.diagnostics.roots().filter(|(label, _)| {
@@ -289,6 +310,7 @@ impl ToolContext {
                         *label,
                         "debuglogs"
                             | "install_debuglogs"
+                            | "install_logs"
                             | "fallback_debuglogs"
                             | "logs"
                             | "data_logs"
@@ -308,7 +330,7 @@ impl ToolContext {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-            ToolRequest::ListWorkspaceFiles { path } => list(&self.workspace_path(path, false)?)?,
+            ToolRequest::ListWorkspaceFiles { path } => list(&self.read_workspace_path(path)?)?,
             ToolRequest::ReadWorkspaceFile {
                 path,
                 start_line,
@@ -317,7 +339,7 @@ impl ToolContext {
             } => {
                 let start = start_line.unwrap_or(1).max(1);
                 let text = read_lines(
-                    &self.workspace_path(path, false)?,
+                    &self.read_workspace_path(path)?,
                     start,
                     lines.unwrap_or(200),
                 )?;
@@ -332,7 +354,7 @@ impl ToolContext {
                 }
             }
             ToolRequest::SearchWorkspace { path, query } => {
-                search(&self.workspace_path(path, false)?, query)?
+                search(&self.read_workspace_path(path)?, query)?
             }
             ToolRequest::WriteWorkspaceFile { path, content } => {
                 ensure!(content.len() <= 1024 * 1024, "工具单次最多可写入 1 MiB。");
@@ -452,11 +474,12 @@ impl ToolSpec {
         let optional_path = ("path", "string", false);
         let start = ("start_line", "integer", false);
         let lines = ("lines", "integer", false);
-        let root = ("root", "string", true);
+        let root = ("root", "string", false);
         let query = ("query", "string", true);
         let mut specs = vec![
             spec("list_app_files", "List files in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, optional_path]),
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
+            spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
         ];
         if web_search_enabled {

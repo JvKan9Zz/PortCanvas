@@ -48,7 +48,9 @@ pub enum AttachmentBody {
 
 impl Attachment {
     pub fn from_file(path: &Path, diagnostics: &Diagnostics) -> Result<Self> {
+        ensure_readable(path)?;
         let path = dunce::canonicalize(path)?;
+        ensure_readable(&path)?;
         let file = File::open(&path)?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "请选择普通文件。");
@@ -133,7 +135,8 @@ impl Diagnostics {
     pub fn new(install: PathBuf, data: PathBuf, plugins: PathBuf, logs: PathBuf) -> Self {
         let debuglogs = data.join("debuglogs");
         let data_logs = data.join("logs");
-        let install_logs = install.join("debuglogs");
+        let install_debuglogs = install.join("debuglogs");
+        let install_logs = install.join("logs");
         let fallback_logs = std::env::temp_dir().join("PortCanvas/debuglogs");
         let roots = [
             ("install", install),
@@ -142,7 +145,8 @@ impl Diagnostics {
             ("logs", logs),
             ("plugins", plugins),
             ("data_logs", data_logs),
-            ("install_debuglogs", install_logs),
+            ("install_debuglogs", install_debuglogs),
+            ("install_logs", install_logs),
             ("fallback_debuglogs", fallback_logs),
         ]
         .into_iter()
@@ -165,6 +169,18 @@ impl Diagnostics {
         self.roots()
             .find_map(|(name, path)| (label == name).then_some(path))
             .context("未知的应用文件夹。")
+    }
+
+    pub(crate) fn readable_path(&self, path: &Path) -> Option<Result<PathBuf>> {
+        if !path.is_absolute() {
+            return None;
+        }
+        self.roots().find_map(|(_, root)| {
+            let canonical = dunce::canonicalize(root).ok();
+            let relative = strip_root(path, root)
+                .or_else(|| canonical.as_deref().and_then(|root| strip_root(path, root)))?;
+            Some(scoped_path(root, relative, false))
+        })
     }
 
     pub(crate) fn is_protected(&self, path: &Path) -> bool {
@@ -240,12 +256,29 @@ pub(crate) fn scoped_path(root: &Path, path: &Path, allow_missing: bool) -> Resu
     Ok(result)
 }
 
+fn sensitive(path: &Path) -> bool {
+    path.components().any(|part| {
+        let item = part.as_os_str().to_string_lossy().trim_end_matches([' ', '.']).to_ascii_lowercase();
+        matches!(item.as_str(), ".ssh" | ".gnupg" | "credentials" | "secrets" | "private" |
+            "devices.json" | "channels.json" | "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" |
+            "password.txt" | "passphrase.txt" | ".env" | "keyring") ||
+            item.starts_with(".env.") || item.starts_with("id_ed25519_") ||
+            [".key", ".pem", ".ppk", ".pfx", ".p12", ".kdbx"].iter().any(|ext| item.ends_with(ext))
+    })
+}
+
+fn ensure_readable(path: &Path) -> Result<()> {
+    ensure!(!sensitive(path), "不能读取敏感凭据文件。");
+    Ok(())
+}
+
 pub(crate) fn list(path: &Path) -> Result<String> {
+    ensure_readable(path)?;
     let mut names = Vec::new();
     for entry in fs::read_dir(path)?.take(257) {
         let entry = entry?;
         let meta = fs::symlink_metadata(entry.path())?;
-        if !is_link(&meta) {
+        if !is_link(&meta) && !sensitive(&entry.path()) {
             names.push(format!(
                 "{}{}",
                 entry.file_name().to_string_lossy(),
@@ -262,6 +295,7 @@ pub(crate) fn list(path: &Path) -> Result<String> {
 }
 
 fn file_reader(path: &Path) -> Result<BufReader<File>> {
+    ensure_readable(path)?;
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         metadata.is_file() && !is_link(&metadata),
@@ -277,6 +311,7 @@ pub(crate) fn read_lines(path: &Path, start_line: usize, lines: usize) -> Result
     let mut result = String::new();
     // Include the preceding line for fields whose value is on a separate line.
     let preceding = start.saturating_sub(1).max(1);
+    let mut private_key = false;
     for line_no in 1..start + lines.clamp(1, 500) {
         let mut raw = Vec::new();
         let read = (&mut file)
@@ -286,6 +321,19 @@ pub(crate) fn read_lines(path: &Path, start_line: usize, lines: usize) -> Result
             break;
         }
         ensure!(read <= READ_LIMIT, "文件中有单行内容超出读取上限。");
+        let boundary = raw.windows(11).any(|part| part.eq_ignore_ascii_case(b"PRIVATE KEY"));
+        if boundary && raw.starts_with(b"-----BEGIN ") {
+            private_key = true;
+        }
+        if private_key {
+            if line_no >= preceding {
+                result.push_str("[REDACTED]\n");
+            }
+            if boundary && raw.starts_with(b"-----END ") {
+                private_key = false;
+            }
+            continue;
+        }
         if line_no >= preceding {
             let line = std::str::from_utf8(&raw).context("请选择 UTF-8 编码的文本文件。")?;
             ensure!(!line.contains('\0'), "请选择文本文件。");
@@ -312,6 +360,7 @@ pub(crate) fn search(root: &Path, needle: &str) -> Result<String> {
     ensure!(!needle.is_empty(), "请输入搜索词。");
     const MAX_SEARCH_BYTES: usize = 16 * 1024 * 1024;
     const MAX_TOTAL_SEARCH_BYTES: usize = 64 * 1024 * 1024;
+    ensure_readable(root)?;
     let mut pending = vec![root.to_path_buf()];
     let mut files = Vec::new();
     let mut visited = 0;
@@ -321,7 +370,7 @@ pub(crate) fn search(root: &Path, needle: &str) -> Result<String> {
             break;
         }
         let meta = fs::symlink_metadata(&path)?;
-        if is_link(&meta) {
+        if is_link(&meta) || sensitive(&path) {
             continue;
         }
         if meta.is_dir() {
