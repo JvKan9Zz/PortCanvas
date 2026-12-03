@@ -1334,7 +1334,7 @@
   "文件已还原，会话记录未保存。": "Files were restored, but the conversation could not be saved.",
   "已选": "Selected",
   "清空已选": "Clear selected",
-  "仅勾选的模型（以及默认模型）会显示在聊天栏模型列表中": "Only checked models (plus the default model) appear in the chat model picker",
+  "首个勾选的模型作为默认模型": "The first selected model becomes the default.",
   "切换当前对话的模型？": "Switch model for this conversation?",
   "当前模型": "Current model",
   "切换为": "Switch to",

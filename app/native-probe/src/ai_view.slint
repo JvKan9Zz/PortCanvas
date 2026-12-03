@@ -128,7 +128,6 @@ component AiChannelForm inherits VerticalBox {
     callback set-default-channel(string);
     callback clear-key();
     callback fetch-models();
-    callback pick-fetched-model(string);
     callback toggle-fetched-model(string);
     callback clear-visible-models();
     callback model-filter-changed(string);
@@ -413,7 +412,6 @@ component AiChannelForm inherits VerticalBox {
                     text <=> root.edit-model;
                     enabled: root.enabled && root.enabled-model-count == 0;
                     label: root.tr("模型 ID (Model)", root.english);
-                    placeholder-text: "deepseek-chat";
                 }
                 ActionButton {
                     height: 42px;
@@ -464,7 +462,7 @@ component AiChannelForm inherits VerticalBox {
                 }
             }
             Text {
-                text: root.tr("仅勾选的模型（以及默认模型）会显示在聊天栏模型列表中", root.english);
+                text: root.tr("首个勾选的模型作为默认模型", root.english);
                 font-size: 11px;
                 color: AppColors.muted;
                 wrap: word-wrap;
@@ -538,32 +536,6 @@ component AiChannelForm inherits VerticalBox {
                                 AiPill {
                                     text: root.tr("默认", root.english);
                                     tone: AppColors.accent;
-                                }
-                            }
-                            if !item.is-default: VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Rectangle {
-                                    preferred-width: def-lbl.preferred-width + 12px;
-                                    height: 22px;
-                                    border-radius: 6px;
-                                    border-width: 1px;
-                                    border-color: def-touch.has-hover ? AppColors.accent.with-alpha(0.4) : AppColors.edge;
-                                    background: def-touch.has-hover ? AppColors.soft : AppColors.field;
-                                    animate background, border-color { duration: AppColors.motion ? 120ms : 0ms; }
-                                    def-lbl:= Text {
-                                        x: 6px;
-                                        width: parent.width - 12px;
-                                        height: parent.height;
-                                        text: root.tr("设为默认", root.english);
-                                        font-size: 10.5px;
-                                        color: def-touch.has-hover ? AppColors.accent-ink : AppColors.muted;
-                                        vertical-alignment: center;
-                                    }
-                                    def-touch:= TouchArea {
-                                        enabled: root.enabled;
-                                        clicked => { root.pick-fetched-model(item.id); }
-                                    }
                                 }
                             }
                         }
@@ -2586,7 +2558,6 @@ export component AiView inherits Rectangle {
     callback set-default-channel(string);
     callback clear-key();
     callback fetch-models();
-    callback pick-fetched-model(string);
     callback toggle-fetched-model(string);
     callback clear-visible-models();
     callback model-filter-changed(string);
@@ -2753,7 +2724,6 @@ export component AiView inherits Rectangle {
                             set-default-channel(id) => { root.set-default-channel(id); }
                             clear-key => { root.clear-key(); }
                             fetch-models => { root.fetch-models(); }
-                            pick-fetched-model(m) => { root.pick-fetched-model(m); }
                             toggle-fetched-model(m) => { root.toggle-fetched-model(m); }
                             clear-visible-models => { root.clear-visible-models(); }
                             model-filter-changed(f) => { root.model-filter-changed(f); }
@@ -3934,7 +3904,6 @@ export component AiConfigModalBody inherits VerticalBox {
     callback set-default-channel(string);
     callback clear-key();
     callback fetch-models();
-    callback pick-fetched-model(string);
     callback toggle-fetched-model(string);
     callback clear-visible-models();
     callback model-filter-changed(string);
@@ -4058,7 +4027,6 @@ export component AiConfigModalBody inherits VerticalBox {
                 set-default-channel(id) => { root.set-default-channel(id); }
                 clear-key => { root.clear-key(); }
                 fetch-models => { root.fetch-models(); }
-                pick-fetched-model(m) => { root.pick-fetched-model(m); }
                 toggle-fetched-model(m) => { root.toggle-fetched-model(m); }
                 clear-visible-models => { root.clear-visible-models(); }
                 model-filter-changed(f) => { root.model-filter-changed(f); }

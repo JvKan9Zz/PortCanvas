@@ -420,17 +420,6 @@ impl Controller {
             c.config_action(&ui, result);
         });
         on!(on_ai_fetch_models, |c, ui| c.fetch_models(&ui));
-        on!(on_ai_pick_fetched_model, |c, ui, model| {
-            let picked = model.trim().to_owned();
-            if !picked.is_empty() {
-                let mut state = c.state.lock().unwrap();
-                if !state.edit.enabled_models.iter().any(|item| item == &picked) {
-                    state.edit.enabled_models.push(picked);
-                }
-                ui.set_ai_edit_model(state.edit.enabled_models[0].as_str().into());
-            }
-            c.render(&ui, false);
-        });
         on!(on_ai_toggle_fetched_model, |c, ui, model| {
             let model = model.trim().to_owned();
             if !model.is_empty() {
@@ -3134,8 +3123,9 @@ mod tests {
         assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "first");
         assert_eq!(toggle_enabled_model(&mut enabled, "first".into()), "second");
         assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "");
+        assert!(enabled.is_empty());
         assert_eq!(toggle_enabled_model(&mut enabled, "third".into()), "third");
-        assert_eq!(enabled, ["second"]);
+        assert_eq!(enabled, ["third"]);
     }
 
     #[test]

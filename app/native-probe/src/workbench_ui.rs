@@ -260,7 +260,7 @@ slint::slint! {
         in property <bool> ai-compacting:false;
         callback ai-sync();callback ai-preset-changed(int);callback ai-protocol-changed(int);
         callback ai-select-channel(string);callback ai-new-channel();callback ai-delete-channel(string);callback ai-set-default-channel(string);
-        callback ai-clear-key();callback ai-fetch-models();callback ai-pick-fetched-model(string);callback ai-toggle-fetched-model(string);callback ai-clear-visible-models();callback ai-model-filter-changed(string);
+        callback ai-clear-key();callback ai-fetch-models();callback ai-toggle-fetched-model(string);callback ai-clear-visible-models();callback ai-model-filter-changed(string);
         callback ai-pick-default-workspace();callback ai-save-config(bool);
         callback ai-new-session();callback ai-select-session(string);callback ai-rename-session(string,string);callback ai-delete-session(string);
         callback ai-terminal-preview(string,string,string)->string;
@@ -660,7 +660,7 @@ slint::slint! {
                 select-channel(id)=>{root.ai-select-channel(id);}new-channel=>{root.ai-new-channel();}
                 delete-channel(id)=>{root.ai-delete-channel(id);}set-default-channel(id)=>{root.ai-set-default-channel(id);}
                 clear-key=>{root.ai-clear-key();}fetch-models=>{root.ai-fetch-models();}
-                pick-fetched-model(m)=>{root.ai-pick-fetched-model(m);}toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
+                toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
                 pick-default-workspace=>{root.ai-pick-default-workspace();}save-config(enter)=>{root.ai-save-config(enter);}
                 new-session=>{root.ai-new-session();}select-session(id)=>{root.ai-select-session(id);}delete-session(id)=>{root.ai-delete-session(id);}request-rename-session(id,title)=>{root.ai-rename-session-id=id;root.ai-rename-session-title=title;}request-delete-session(id,title)=>{root.ai-delete-session-id=id;root.ai-delete-session-title=title;}
                 toggle-pin-session(id)=>{root.ai-toggle-pin-session(id);}refresh-session-times=>{root.ai-refresh-session-times();}
@@ -796,7 +796,7 @@ slint::slint! {
                         select-channel(id)=>{root.ai-select-channel(id);}new-channel=>{root.ai-new-channel();}
                         delete-channel(id)=>{root.ai-delete-channel(id);}set-default-channel(id)=>{root.ai-set-default-channel(id);}
                         clear-key=>{root.ai-clear-key();}fetch-models=>{root.ai-fetch-models();}
-                        pick-fetched-model(m)=>{root.ai-pick-fetched-model(m);}toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
+                        toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
                         pick-default-workspace=>{root.ai-pick-default-workspace();}pick-session-workspace=>{root.ai-pick-session-workspace();}reset-session-workspace=>{root.ai-reset-session-workspace();}
                         save-config(enter)=>{root.ai-save-config(enter);}
                     }
