@@ -324,7 +324,17 @@ pub fn run() -> Result<()> {
     portcanvas_native_probe::legacy_cleanup::finish_update(&paths.data);
     let legacy_logs = paths.documents.join("Wheel Combat Studio/Logs");
     ui.set_data_directory(paths.data.to_string_lossy().as_ref().into());
-    let services = Services::new(paths, events, std::env::var("WCS_TERMINAL_NAMESPACE").ok())?;
+    let log_root = if cfg!(windows) {
+        std::env::current_exe()?
+            .parent()
+            .context("无法确定安装目录。")?
+            .join("logs")
+    } else {
+        paths.data.join("logs")
+    };
+    let services = Services::with_v081_log_root(
+        paths, events, std::env::var("WCS_TERMINAL_NAMESPACE").ok(), log_root,
+    )?;
     let jobs = Arc::new(Mutex::new(Vec::new()));
     let assistant_jobs = Arc::new(Mutex::new(Vec::new()));
     let assistant = match crate::workbench_ai::Controller::install(&ui, services.clone(), runtime.clone(), assistant_jobs.clone()) {

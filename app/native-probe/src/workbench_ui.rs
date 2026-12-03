@@ -270,7 +270,7 @@ slint::slint! {
         callback ai-attach-files();callback ai-remove-attachment(string);
         callback ai-send();callback ai-send-quick-prompt(string);callback ai-stop();
         callback ai-steer-queued(string);callback ai-edit-queued(string);callback ai-delete-queued(string);
-        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-respond-approval(string,bool);callback ai-compact();
+        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-compact();
         in-out property <int> plugin-filter:0;in property <bool> plugin-loading:false;
         in property <string> plugin-status;in property <string> plugin-error;
         in property <[PluginCard]> plugin-items;
@@ -667,7 +667,7 @@ slint::slint! {
                 attach-files=>{root.ai-attach-files();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
                 send=>{root.ai-send();}send-quick-prompt(p)=>{root.ai-send-quick-prompt(p);}stop=>{root.ai-stop();}
                 steer-queued(id)=>{root.ai-steer-queued(id);}edit-queued(id)=>{root.ai-edit-queued(id);}delete-queued(id)=>{root.ai-delete-queued(id);}
-                toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}compact-context=>{root.ai-compact();}
+                toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}resend-message(id,t)=>{return root.ai-resend-message(id,t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}compact-context=>{root.ai-compact();}
             }
             if root.page==9&&root.plugin-active-id=="":PluginsView {
                 english:root.english;compact:root.compact-content;enabled:root.can-interact;loading:root.plugin-loading;

@@ -1347,5 +1347,10 @@
   "未找到 GitHub 插件库目录（HTTP 404），请稍后重试或检查客户端更新。": "GitHub plugin catalog not found (HTTP 404). Try again later or check for app updates.",
   "GitHub 插件库访问受限（HTTP {code}），请稍后重试或切换网络。": "GitHub plugin catalog access was restricted (HTTP {code}). Try again later or switch networks.",
   "拉取 GitHub 插件库失败（HTTP {code}），请稍后点击“刷新目录”重试。": "Failed to fetch the GitHub plugin catalog (HTTP {code}). Click Refresh catalog to try again later.",
-  "拉取 GitHub 插件库信息失败，请检查网络连接或代理设置后点击“刷新目录”重试。": "Failed to fetch GitHub plugin catalog information. Check your network or proxy settings, then click Refresh catalog."
+  "拉取 GitHub 插件库信息失败，请检查网络连接或代理设置后点击“刷新目录”重试。": "Failed to fetch GitHub plugin catalog information. Check your network or proxy settings, then click Refresh catalog.",
+  "修改消息": "Edit message",
+  "保存并重新发送": "Save and resend",
+  "请等待回复结束后再修改消息": "Wait for the response to finish before editing",
+  "消息已不存在。": "This message no longer exists.",
+  "不能读取敏感凭据文件。": "Credential files are private."
 }

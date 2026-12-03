@@ -258,9 +258,17 @@ impl Capture {
 }
 impl LogService {
     pub fn new(devices: DeviceManager, file: PathBuf, default_root: PathBuf) -> Result<Self> {
+        Self::open(devices, file, default_root, false)
+    }
+
+    pub(crate) fn with_v081_log_root(devices: DeviceManager, file: PathBuf, default_root: PathBuf) -> Result<Self> {
+        Self::open(devices, file, default_root, true)
+    }
+
+    fn open(devices: DeviceManager, file: PathBuf, default_root: PathBuf, migrate: bool) -> Result<Self> {
         let mut invalid = false;
         let mut message = "连接终端后自动记录，日志保存在电脑本地。".to_string();
-        let settings = if file.exists() {
+        let mut settings = if file.exists() {
             match fs::metadata(&file)
                 .map_err(anyhow::Error::from)
                 .and_then(|meta| {
@@ -278,7 +286,7 @@ impl LogService {
                     invalid = true;
                     message = "日志设置读取失败，当前使用默认目录；原文件保留。".into();
                     Settings {
-                        root: default_root,
+                        root: default_root.clone(),
                         projects: BTreeMap::new(),
                         max_bytes: None,
                     }
@@ -286,11 +294,25 @@ impl LogService {
             }
         } else {
             Settings {
-                root: default_root,
+                root: default_root.clone(),
                 projects: BTreeMap::new(),
                 max_bytes: Some(DEFAULT_MAX_BYTES),
             }
         };
+        if migrate && !invalid {
+            let mut persisted = if file.exists() {
+                serde_json::from_slice::<Value>(&fs::read(&file)?)?
+            } else {
+                serde_json::to_value(&settings)?
+            };
+            if persisted["log_root_migrated_v081"].as_bool() != Some(true) {
+                fs::create_dir_all(&default_root)?;
+                settings.root = default_root;
+                persisted["root"] = serde_json::to_value(&settings.root)?;
+                persisted["log_root_migrated_v081"] = Value::Bool(true);
+                atomic_json(&file, &persisted)?;
+            }
+        }
         let store = Arc::new(Mutex::new(Self::configured_store(&settings)?));
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -807,4 +829,31 @@ mod retention_tests {
         assert_eq!(saved.max_bytes, Some(16 * 1024 * 1024));
         assert_eq!(saved.root, dunce::canonicalize(target).unwrap());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn v081_logs_reset_once_preserving_previous_files_and_later_choices() -> Result<()> {
+    let root = PathBuf::from(std::env::var_os("WCS_TEST_ROOT").unwrap()).join(uuid::Uuid::new_v4().to_string());
+    let old = root.join("old");
+    let install = root.join("install/logs");
+    let custom = root.join("custom");
+    let file = root.join("log-settings.json");
+    fs::create_dir_all(&old)?;
+    fs::write(old.join("keep.log"), "previous history")?;
+    atomic_json(&file, &json!({"root":old,"opaque":{"keep":true}}))?;
+    let devices = DeviceManager::new(Arc::new(|_, _| {}));
+    let service = LogService::with_v081_log_root(devices.clone(),file.clone(),install.clone())?;
+    assert_eq!(service.settings().root,install);
+    assert!(install.is_dir());
+    let mut settings = service.settings();
+    settings.root = custom.clone();
+    crate::config_json::write(&file,&settings)?;
+    let reopened = LogService::with_v081_log_root(devices,file.clone(),install)?;
+    assert_eq!(reopened.settings().root,custom);
+    let saved: Value = serde_json::from_slice(&fs::read(file)?)?;
+    assert_eq!(saved["log_root_migrated_v081"], true);
+    assert_eq!(saved["opaque"]["keep"],true);
+    assert_eq!(fs::read_to_string(old.join("keep.log"))?,"previous history");
+    Ok(())
 }

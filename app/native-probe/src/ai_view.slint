@@ -424,7 +424,8 @@ component AiChannelForm inherits VerticalBox {
         }
     }
 
-    if root.total-fetched-model-count > 0 || root.fetched-models.length > 0 || root.model-filter != "": Rectangle {
+    Rectangle {
+        visible: root.total-fetched-model-count > 0 || root.fetched-models.length > 0 || root.model-filter != "";
         vertical-stretch: 0;
         border-radius: 12px;
         border-width: 1px;
@@ -636,7 +637,7 @@ component AiChannelForm inherits VerticalBox {
         ActionButton {
             text: root.manage-mode ? root.tr("保存渠道配置", root.english) : root.tr("保存并进入助手", root.english);
             primary: true;
-            enabled: root.enabled && root.edit-base-url != "" && root.edit-model != "" && (root.manage-mode || root.default-workspace != "");
+            enabled: root.enabled && root.edit-base-url != "" && root.edit-model != "";
             clicked => { root.save-config(!root.manage-mode); }
         }
     }
@@ -651,6 +652,8 @@ component AiFeedCard inherits VerticalBox {
     pure callback tr(string, bool) -> string;
     callback toggle(string);
     callback copy(string);
+    callback resend(string, string) -> bool;
+    in property <bool> streaming;
     callback respond-approval(string, bool);
     callback open-diff(string, string);
     callback revert-turn(string);
@@ -666,30 +669,95 @@ component AiFeedCard inherits VerticalBox {
         padding: 0px;
         spacing: 0px;
         Rectangle { background: transparent; horizontal-stretch: 1; min-width: 60px; }
-        Rectangle {
+        user-hover := TouchArea {
             horizontal-stretch: 0;
+            preferred-width: user-content.preferred-width;
             max-width: root.max-bubble-width;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: AppColors.accent.with-alpha(0.26);
-            background: AppColors.soft;
-            VerticalBox {
-                padding-left: 14px;
-                padding-right: 14px;
-                padding-top: 10px;
-                padding-bottom: 10px;
-                spacing: 6px;
-                if root.item.subtitle != "": Text {
-                    text: root.item.subtitle;
-                    font-size: 11px;
-                    color: AppColors.accent-ink;
-                    wrap: word-wrap;
+            preferred-height: user-content.preferred-height;
+            property <bool> editing: false;
+            property <string> draft;
+            user-content := VerticalBox {
+                padding: 0px;
+                spacing: 2px;
+                Rectangle {
+                    min-width: user-hover.editing ? min(330px, root.max-bubble-width) : 0px;
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: AppColors.accent.with-alpha(0.26);
+                    background: AppColors.soft;
+                    VerticalBox {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 6px;
+                        if root.item.subtitle != "": Text {
+                            text: root.item.subtitle;
+                            font-size: 11px;
+                            color: AppColors.accent-ink;
+                            wrap: word-wrap;
+                        }
+                        if !user-hover.editing: SelectableText {
+                            text: root.item.body;
+                            font-size: 13px;
+                            text-color: AppColors.ink;
+                            wrap: word-wrap;
+                        }
+                        message-editor := TextInput {
+                            visible: user-hover.editing;
+                            height: user-hover.editing ? 106px : 0px;
+                            enabled: user-hover.editing && !root.streaming;
+                            single-line: false;
+                            wrap: word-wrap;
+                            text <=> user-hover.draft;
+                            font-size: 13px;
+                            color: AppColors.ink;
+                            selection-background-color: AppColors.accent.with-alpha(0.32);
+                            selection-foreground-color: AppColors.ink;
+                            accessible-label: root.tr("修改消息", root.english);
+                        }
+                    }
                 }
-                SelectableText {
-                    text: root.item.body;
-                    font-size: 13px;
-                    text-color: AppColors.ink;
-                    wrap: word-wrap;
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 4px;
+                    height: 30px;
+                    Rectangle { horizontal-stretch: 1; }
+                    if !user-hover.editing: HorizontalBox {
+                        padding: 0px;
+                        spacing: 3px;
+                        opacity: user-hover.has-hover ? 1.0 : 0.0;
+                        animate opacity { duration: AppColors.motion ? 120ms : 0ms; }
+                        copy-user := DesktopTool {
+                            width: 26px; height: 26px;
+                            label: root.tr("复制", root.english);
+                            icon: @image-url("icons/copy.svg"); show-text: false;
+                            enabled: root.interactive && root.item.body != "";
+                            clicked => { root.copy(root.item.body); }
+                        }
+                        edit-user := DesktopTool {
+                            width: 26px; height: 26px;
+                            label: root.tr(root.streaming ? "请等待回复结束后再修改消息" : "修改消息", root.english);
+                            icon: @image-url("icons/edit.svg"); show-text: false;
+                            enabled: root.interactive && !root.streaming;
+                            clicked => {
+                                user-hover.draft = root.item.body;
+                                user-hover.editing = true;
+                                message-editor.focus();
+                            }
+                        }
+                    }
+                    if user-hover.editing: ActionButton {
+                        text: root.tr("取消", root.english);
+                        clicked => { user-hover.editing = false; }
+                    }
+                    if user-hover.editing: ActionButton {
+                        text: root.tr("保存并重新发送", root.english);
+                        enabled: root.interactive && !root.streaming && (user-hover.draft != "" || root.item.subtitle != "");
+                        clicked => {
+                            if root.resend(root.item.id, user-hover.draft) { user-hover.editing = false; }
+                        }
+                    }
                 }
             }
         }
@@ -1748,6 +1816,7 @@ component AiFeedScrollView inherits Rectangle {
     callback send-quick-prompt(string);
     callback toggle-item(string);
     callback copy-text(string);
+    callback resend-message(string, string) -> bool;
     callback respond-approval(string, bool);
     callback open-diff(string, string);
     callback revert-turn(string);
@@ -1918,10 +1987,12 @@ component AiFeedScrollView inherits Rectangle {
                 file-changes: root.file-changes;
                 english: root.english;
                 interactive: root.enabled;
+                streaming: root.streaming;
                 max-bubble-width: max(240px, min(620px, root.width * 0.82));
                 tr(s, e) => { return root.tr(s, e); }
                 toggle(id) => { root.toggle-item(id); }
                 copy(text) => { root.copy-text(text); }
+                resend(id, text) => { return root.resend-message(id, text); }
                 respond-approval(id, ok) => { root.respond-approval(id, ok); }
                 open-diff(tid, path) => { root.open-diff(tid, path); }
                 revert-turn(tid) => { root.revert-turn(tid); }
@@ -2530,6 +2601,7 @@ export component AiView inherits Rectangle {
     callback delete-queued(string);
     callback toggle-item(string);
     callback copy-text(string);
+    callback resend-message(string, string) -> bool;
     callback respond-approval(string, bool);
     callback compact-context();
 
@@ -2546,14 +2618,12 @@ export component AiView inherits Rectangle {
         : AppColors.accent;
     property <int> force-scroll-ticket: 0;
     property <length> chat-avail: max(0px, root.width - (root.sidebar-open ? (root.compact ? 206px : 238px) : 0px));
-    property <length> bar-reserve: root.streaming ? 86px : 0px;
-    property <bool> show-cache: root.chat-avail >= 860px + root.bar-reserve;
-    property <bool> show-tps: root.chat-avail >= 780px + root.bar-reserve;
-    property <bool> show-full-auto-pill: root.permission-mode == 2 && root.chat-avail >= 700px + root.bar-reserve;
-    property <bool> tight-bar: root.chat-avail < 630px + root.bar-reserve;
-    property <bool> ultra-tight-bar: root.chat-avail < 490px + root.bar-reserve;
-    property <bool> show-ctx-percent: root.chat-avail >= 435px + (root.streaming ? 42px : 0px);
-    property <bool> show-ctx-ring: root.chat-avail >= 330px + (root.streaming ? 38px : 0px);
+    property <bool> show-telemetry: root.chat-avail >= 720px;
+    property <bool> show-full-auto-pill: root.permission-mode == 2 && root.chat-avail >= 900px;
+    property <bool> tight-bar: root.chat-avail < 850px;
+    property <bool> ultra-tight-bar: root.chat-avail < 650px;
+    property <bool> roomy-compact-bar: root.chat-avail >= 520px;
+    property <bool> show-web-label: root.chat-avail >= 780px;
 
     background: transparent;
     vertical-stretch: 1;
@@ -3081,6 +3151,7 @@ export component AiView inherits Rectangle {
                 send-quick-prompt(p) => { root.force-scroll-ticket += 1; root.send-quick-prompt(p); }
                 toggle-item(id) => { root.toggle-item(id); }
                 copy-text(t) => { root.copy-text(t); }
+                resend-message(id, t) => { return root.resend-message(id, t); }
                 respond-approval(id, ok) => { root.respond-approval(id, ok); }
                 open-diff(tid, path) => { root.open-diff(tid, path); }
                 revert-turn(tid) => { root.revert-turn(tid); }
@@ -3443,7 +3514,7 @@ export component AiView inherits Rectangle {
                         AiModelEffortPicker {
                             english: root.english;
                             enabled: root.enabled && !root.streaming && root.model-options.length > 0;
-                            width: root.ultra-tight-bar ? clamp(root.chat-avail - 280px, 72px, 124px) : root.tight-bar ? 136px : 200px;
+                            width: root.ultra-tight-bar ? (root.roomy-compact-bar ? 144px : 94px) : root.tight-bar ? 166px : 200px;
                             model-options: root.model-options;
                             current-index: root.model-option-index;
                             reasoning-effort <=> root.reasoning-effort;
@@ -3455,7 +3526,7 @@ export component AiView inherits Rectangle {
                         SelectBox {
                             compact: true;
                             controlled: true;
-                            width: root.ultra-tight-bar ? 78px : root.tight-bar ? 90px : 108px;
+                            width: root.roomy-compact-bar ? 108px : 78px;
                             horizontal-stretch: 0;
                             model: [
                                 root.tr("逐项审批", root.english),
@@ -3480,7 +3551,7 @@ export component AiView inherits Rectangle {
                             alignment: center;
                             horizontal-stretch: 0;
                             web-toggle:= Rectangle {
-                                preferred-width: root.tight-bar ? 30px : web-row.preferred-width + 14px;
+                                preferred-width: root.show-web-label ? web-row.preferred-width + 14px : 30px;
                                 height: 30px;
                                 horizontal-stretch: 0;
                                 border-radius: 9px;
@@ -3495,8 +3566,8 @@ export component AiView inherits Rectangle {
                                 property <bool> hint-shown: false;
                                 property <int> hint-ticket: -1;
                                 web-row:= HorizontalBox {
-                                    x: root.tight-bar ? 8px : 7px;
-                                    width: parent.width - (root.tight-bar ? 16px : 14px);
+                                    x: root.show-web-label ? 7px : 8px;
+                                    width: parent.width - (root.show-web-label ? 14px : 16px);
                                     height: parent.height;
                                     padding: 0px;
                                     spacing: 5px;
@@ -3510,7 +3581,7 @@ export component AiView inherits Rectangle {
                                             colorize: root.web-search-enabled ? AppColors.accent-ink : AppColors.muted;
                                         }
                                     }
-                                    if !root.tight-bar: Text {
+                                    if root.show-web-label: Text {
                                         text: root.tr("联网", root.english);
                                         font-size: 11.5px;
                                         font-weight: root.web-search-enabled ? AppColors.bold-weight : 400;
@@ -3564,15 +3635,15 @@ export component AiView inherits Rectangle {
 
                         Rectangle { background: transparent; horizontal-stretch: 1; }
 
-                        // Telemetry strip: "93.5 tok/s · 缓存 98.5% · ⭕ 90%" (single baseline, mathematically budgeted for all terminal widths)
-                        if (root.show-tps && root.tps-text != "") || (root.show-cache && root.cache-hit-text != "") || (root.show-ctx-ring && (root.context-percent-text != "" || root.compacting)): HorizontalBox {
+                        // Hide the metrics together when the composer controls need the space.
+                        if root.show-telemetry && (root.tps-text != "" || root.cache-hit-text != "" || root.context-percent-text != "" || root.compacting): HorizontalBox {
                             height: 32px;
                             padding: 0px;
-                            spacing: 7px;
+                            spacing: 5px;
                             horizontal-stretch: 0;
                             vertical-stretch: 0;
 
-                            if root.show-tps && root.tps-text != "": HorizontalBox {
+                            if root.tps-text != "": HorizontalBox {
                                 height: 32px;
                                 padding: 0px;
                                 spacing: 3px;
@@ -3594,7 +3665,7 @@ export component AiView inherits Rectangle {
                                 }
                             }
 
-                            if root.show-tps && root.tps-text != "" && ((root.show-cache && root.cache-hit-text != "") || (root.show-ctx-ring && (root.context-percent-text != "" || root.compacting))): Text {
+                            if root.tps-text != "" && ((root.cache-hit-text != "") || ((root.context-percent-text != "" || root.compacting))): Text {
                                 height: 32px;
                                 text: "·";
                                 font-size: 11px;
@@ -3602,7 +3673,7 @@ export component AiView inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
-                            if root.show-cache && root.cache-hit-text != "": HorizontalBox {
+                            if root.cache-hit-text != "": HorizontalBox {
                                 height: 32px;
                                 padding: 0px;
                                 spacing: 3px;
@@ -3624,7 +3695,7 @@ export component AiView inherits Rectangle {
                                 }
                             }
 
-                            if root.show-cache && root.cache-hit-text != "" && root.show-ctx-ring && (root.context-percent-text != "" || root.compacting): Text {
+                            if root.cache-hit-text != "" && (root.context-percent-text != "" || root.compacting): Text {
                                 height: 32px;
                                 text: "·";
                                 font-size: 11px;
@@ -3632,7 +3703,7 @@ export component AiView inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
-                            if root.show-ctx-ring && (root.context-percent-text != "" || root.compacting): ctx-pill:= Rectangle {
+                            if (root.context-percent-text != "" || root.compacting): ctx-pill:= Rectangle {
                                 preferred-width: ctx-row.preferred-width + 4px;
                                 height: 32px;
                                 horizontal-stretch: 0;
@@ -3684,7 +3755,7 @@ export component AiView inherits Rectangle {
                                             }
                                         }
                                     }
-                                    if root.show-ctx-percent || (root.compacting && root.chat-avail >= 435px): Text {
+                                    if root.context-percent-text != "" || root.compacting: Text {
                                         height: 32px;
                                         text: root.compacting ? root.tr("压缩中…", root.english) : root.context-percent-text;
                                         font-size: 11.5px;
@@ -3800,6 +3871,7 @@ export component AiView inherits Rectangle {
                             clicked => { root.stop(); }
                         }
                     }
+
                 }
             }
         }

@@ -47,6 +47,15 @@ pub struct Services {
 }
 impl Services {
     pub fn new(paths: Paths, notify: EventSink, namespace: Option<String>) -> Result<Arc<Self>> {
+        Self::open(paths, notify, namespace, None)
+    }
+
+    pub fn with_v081_log_root(paths: Paths, notify: EventSink, namespace: Option<String>, root: PathBuf) -> Result<Arc<Self>> {
+        anyhow::ensure!(root.is_absolute(), "日志根目录须为电脑本地绝对路径。");
+        Self::open(paths, notify, namespace, Some(root))
+    }
+
+    fn open(paths: Paths, notify: EventSink, namespace: Option<String>, log_root: Option<PathBuf>) -> Result<Arc<Self>> {
         if !paths.data.is_absolute() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -106,14 +115,18 @@ impl Services {
         let pose = crate::arena_pose::PoseService::new(devices.clone(), events, plugins.clone());
         let files = FileService::new(devices.clone(), paths.local_files);
         let legacy = paths.documents.join("Wheel Combat Studio/Logs");
-        let default_log_root = if paths.portable || cfg!(target_os = "macos") {
+        let migrate_logs = log_root.is_some();
+        let default_log_root = if let Some(root) = log_root {
+            root
+        } else if paths.portable || cfg!(target_os = "macos") {
             paths.data.join("logs")
         } else if legacy.is_dir() {
             legacy
         } else {
             paths.documents.join("PortCanvas/Logs")
         };
-        let logs = LogService::new(
+        let open_logs = if migrate_logs { LogService::with_v081_log_root } else { LogService::new };
+        let logs = open_logs(
             devices.clone(),
             paths.data.join("log-settings.json"),
             default_log_root.clone(),

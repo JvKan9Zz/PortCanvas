@@ -1,7 +1,7 @@
 fn main() {
-    // Preserve the Windows debug constructor's stack reservation.
+    // The generated Windows workbench constructor uses a larger stack in debug builds.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("windows") {
-        println!("cargo:rustc-link-arg-bin=PortCanvasNative=/STACK:8388608");
+        println!("cargo:rustc-link-arg-bin=PortCanvasNative=/STACK:16777216");
     }
     println!("cargo:rerun-if-changed=native/macos/media.m");
     println!("cargo:rerun-if-changed=native/macos/window.m");

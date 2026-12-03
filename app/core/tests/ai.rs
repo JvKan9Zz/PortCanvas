@@ -1427,3 +1427,34 @@ fn missing_snapshot_and_protected_paths_block_undo() -> Result<()> {
     assert_eq!(fs::read_to_string(workspace.join("large.txt"))?, "small\n");
     Ok(())
 }
+
+#[test]
+fn installation_diagnostics_cover_absolute_paths_and_exclude_credentials() -> Result<()> {
+    let (dir, context) = tracked_workspace()?;
+    let install = dir.path().join("install");
+    let logs = install.join("logs/nested");
+    fs::create_dir_all(&logs)?;
+    fs::create_dir_all(install.join("debuglogs"))?;
+    let log = logs.join("program.log");
+    fs::write(&log, "initialized fixture
+")?;
+    fs::write(install.join("id_ed25519"), "sensitive_fixture_value")?;
+    let pem = install.join("debuglogs/combined.log");
+    fs::write(&pem, "-----BEGIN PRIVATE KEY-----
+private_fixture_body
+-----END PRIVATE KEY-----
+clean
+")?;
+    let read = |name, args| context.execute(&ToolRequest::parse(name, args)?, Permission::Full, false);
+    assert!(read("read_workspace_file", json!({"path":log}))?.contains("initialized"));
+    assert!(read("list_app_files", json!({"path":logs}))?.contains("program.log"));
+    assert!(read("search_app_files", json!({"query":"initialized"}))?.contains("program.log"));
+    assert!(!read("list_app_files", json!({}))?.contains("id_ed25519"));
+    assert!(read("read_app_file", json!({"path":install.join("id_ed25519")})).is_err());
+    assert!(read("search_app_files", json!({"query":"sensitive_fixture_value"}))?.is_empty());
+    assert!(!read("read_app_file", json!({"path":pem,"start_line":2,"lines":1}))?.contains("private_fixture_body"));
+    assert!(read("write_workspace_file", json!({"path":log,"content":"overwrite"})).is_err());
+    assert_eq!(fs::read_to_string(log)?, "initialized fixture
+");
+    Ok(())
+}
