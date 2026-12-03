@@ -568,12 +568,12 @@ impl ToolSpec {
             if snapshots {
                 specs.extend([
                     spec("read_terminal_output", "Read recent visible terminal output after user confirmation.", &[("terminal_tab", "string", true)]),
-                    spec("capture_desktop_frame", "Share a frame from the active remote desktop after user confirmation.", &[]),
+                    spec("capture_desktop_frame", "Share the latest displayed remote desktop preview after user confirmation.", &[]),
                 ]);
             }
         }
         if snapshots {
-            let mut camera = spec("capture_camera_frame", "Share a frame from an active camera preview after user confirmation.", &[("source", "string", true)]);
+            let mut camera = spec("capture_camera_frame", "Share the latest displayed camera preview after user confirmation.", &[("source", "string", true)]);
             camera.input["properties"]["source"]["enum"] = json!(["vision", "arena", "shared_camera", "video_capture"]);
             specs.push(camera);
         }

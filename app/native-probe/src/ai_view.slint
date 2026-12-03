@@ -47,6 +47,8 @@ export struct AiFeedItem {
     status: int,
     risk-level: int,
     approval-id: string,
+    has-thumbnail: bool,
+    thumbnail: image,
 }
 
 export struct AiFileChangeItem {
@@ -409,7 +411,7 @@ component AiChannelForm inherits VerticalBox {
                 FormInput {
                     horizontal-stretch: 1;
                     text <=> root.edit-model;
-                    enabled: root.enabled;
+                    enabled: root.enabled && root.enabled-model-count == 0;
                     label: root.tr("模型 ID (Model)", root.english);
                     placeholder-text: "deepseek-chat";
                 }
@@ -690,18 +692,22 @@ component AiFeedCard inherits VerticalBox {
                         padding-right: 14px;
                         padding-top: 10px;
                         padding-bottom: 10px;
-                        spacing: 6px;
+                        spacing: 0px;
                         if root.item.subtitle != "": Text {
                             text: root.item.subtitle;
                             font-size: 11px;
                             color: AppColors.accent-ink;
                             wrap: word-wrap;
                         }
-                        if !user-hover.editing: SelectableText {
+                        if root.item.subtitle != "" && (user-hover.editing || root.item.body != ""): Rectangle {
+                            height: 6px;
+                        }
+                        if !user-hover.editing && root.item.body != "": SelectableText {
                             text: root.item.body;
                             font-size: 13px;
                             text-color: AppColors.ink;
                             wrap: word-wrap;
+                            vertical-alignment: center;
                         }
                         message-editor := TextInput {
                             visible: user-hover.editing;
@@ -721,7 +727,7 @@ component AiFeedCard inherits VerticalBox {
                 HorizontalBox {
                     padding: 0px;
                     spacing: 4px;
-                    height: 30px;
+                    height: user-hover.editing ? 30px : 24px;
                     Rectangle { horizontal-stretch: 1; }
                     if !user-hover.editing: HorizontalBox {
                         padding: 0px;
@@ -729,14 +735,14 @@ component AiFeedCard inherits VerticalBox {
                         opacity: user-hover.has-hover ? 1.0 : 0.0;
                         animate opacity { duration: AppColors.motion ? 120ms : 0ms; }
                         copy-user := DesktopTool {
-                            width: 26px; height: 26px;
+                            min-width: 22px; max-width: 22px; height: 22px; icon-size: 14px;
                             label: root.tr("复制", root.english);
                             icon: @image-url("icons/copy.svg"); show-text: false;
                             enabled: root.interactive && root.item.body != "";
                             clicked => { root.copy(root.item.body); }
                         }
                         edit-user := DesktopTool {
-                            width: 26px; height: 26px;
+                            min-width: 22px; max-width: 22px; height: 22px; icon-size: 14px;
                             label: root.tr(root.streaming ? "请等待回复结束后再修改消息" : "修改消息", root.english);
                             icon: @image-url("icons/edit.svg"); show-text: false;
                             enabled: root.interactive && !root.streaming;
@@ -1079,6 +1085,12 @@ component AiFeedCard inherits VerticalBox {
                 background: AppColors.inset;
                 VerticalBox {
                     padding: 8px;
+                    if root.item.has-thumbnail: Image {
+                        source: root.item.thumbnail;
+                        horizontal-alignment: left;
+                        height: min(160px, max(48px, 252px * self.source.height / max(1, self.source.width)));
+                        image-fit: contain;
+                    }
                     SelectableText {
                         text: root.item.body;
                         font-family: AppColors.macos ? "Menlo" : "Consolas";
@@ -2074,6 +2086,7 @@ component AiModelEffortPicker inherits Rectangle {
     in property <bool> enabled: true;
     in property <[string]> model-options;
     in property <int> current-index: 0;
+    in property <bool> confirmation-open;
     in-out property <int> reasoning-effort: 1;
     pure callback tr(string, bool) -> string;
     callback select-model(int);
@@ -2092,6 +2105,12 @@ component AiModelEffortPicker inherits Rectangle {
         : root.tr("极高", root.english);
     property <length> list-height: min(176px, max(36px, root.model-options.length * 32px + 8px));
     property <length> popup-height: root.list-height + 1px + 84px + 12px;
+    changed confirmation-open => {
+        if root.confirmation-open && root.popup-open {
+            root.popup-open = false;
+            model-popup.close();
+        }
+    }
 
     height: 32px;
     horizontal-stretch: 0;
@@ -2235,8 +2254,6 @@ component AiModelEffortPicker inherits Rectangle {
                             accessible-enabled: root.enabled;
                             accessible-action-default => {
                                 root.select-model(idx);
-                                root.popup-open = false;
-                                model-popup.close();
                             }
                             HorizontalBox {
                                 padding-left: 10px;
@@ -2268,8 +2285,6 @@ component AiModelEffortPicker inherits Rectangle {
                                 enabled: root.enabled;
                                 clicked => {
                                     root.select-model(idx);
-                                    root.popup-open = false;
-                                    model-popup.close();
                                 }
                             }
                         }
@@ -2540,6 +2555,8 @@ export component AiView inherits Rectangle {
     in property <string> install-dir-summary;
     in property <[string]> model-options;
     in-out property <int> model-option-index: 0;
+    in property <bool> model-confirmation-open;
+    property <int> composer-focus-ticket;
     in-out property <int> reasoning-effort: 1;
     in-out property <int> permission-mode: 1;
     in-out property <bool> web-search-enabled: true;
@@ -2788,7 +2805,7 @@ export component AiView inherits Rectangle {
                     accessible-role: button;
                     accessible-label: root.tr("新建对话", root.english);
                     accessible-enabled: root.enabled;
-                    accessible-action-default => { if root.enabled { root.new-session(); } }
+                    accessible-action-default => { if root.enabled { root.new-session(); root.composer-focus-ticket += 1; } }
                     HorizontalBox {
                         padding: 0px;
                         spacing: 6px;
@@ -2813,7 +2830,7 @@ export component AiView inherits Rectangle {
                     }
                     new-chat-touch:= TouchArea {
                         enabled: root.enabled;
-                        clicked => { root.new-session(); }
+                        clicked => { root.new-session(); root.composer-focus-ticket += 1; }
                     }
                 }
 
@@ -3456,6 +3473,8 @@ export component AiView inherits Rectangle {
                                     }
                                 }
                                 composer-input:= TextInput {
+                                    property <int> focus-ticket: root.composer-focus-ticket;
+                                    changed focus-ticket => { self.focus(); }
                                     x: 0px;
                                     y: 4px;
                                     width: parent.width;
@@ -3517,6 +3536,7 @@ export component AiView inherits Rectangle {
                             width: root.ultra-tight-bar ? (root.roomy-compact-bar ? 144px : 94px) : root.tight-bar ? 166px : 200px;
                             model-options: root.model-options;
                             current-index: root.model-option-index;
+                            confirmation-open: root.model-confirmation-open;
                             reasoning-effort <=> root.reasoning-effort;
                             tr(s, e) => { return root.tr(s, e); }
                             select-model(idx) => { root.select-model-option(idx); }

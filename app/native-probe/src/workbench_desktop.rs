@@ -63,6 +63,7 @@ pub struct Controller {
     composing: Cell<bool>,
     buttons: Cell<u8>,
     size: Cell<(u16, u16)>,
+    assistant_frame: RefCell<Option<(u64, slint::Image)>>,
     clip: RefCell<Option<String>>,
     timer: slint::Timer,
     pending_draw: Arc<AtomicU64>,
@@ -106,6 +107,7 @@ impl Controller {
             composing: Cell::new(false),
             buttons: Cell::new(0),
             size: Cell::new((0, 0)),
+            assistant_frame: RefCell::new(None),
             clip: RefCell::new(None),
             timer: slint::Timer::default(),
             pending_draw,
@@ -649,11 +651,13 @@ impl Controller {
                 (pixels, cursor)
             };
             if changed {
-                ui.set_desktop_frame(image(
+                let presented = image(
                     frame.width.into(),
                     frame.height.into(),
                     &frame.pixels,
-                ));
+                );
+                *self.assistant_frame.borrow_mut() = Some((self.services.devices.generation(), presented.clone()));
+                ui.set_desktop_frame(presented);
                 self.size.set((frame.width, frame.height));
                 ui.set_desktop_source_width(frame.width.into());
                 ui.set_desktop_source_height(frame.height.into());
@@ -845,6 +849,11 @@ impl Controller {
         if std::env::var_os("PORTCANVAS_WORKBENCH_REPORT").is_some() {
             self.visibility.borrow_mut().push(serde_json::json!({"hidden":hidden,"uploads":self.uploads.get(),"starts":self.starts.get(),"at":chrono::Utc::now().to_rfc3339()}));
         }
+    }
+    pub fn assistant_preview(&self, generation: u64) -> slint::Image {
+        self.assistant_frame.borrow().as_ref()
+            .filter(|(current, _)| *current == generation)
+            .map(|(_, image)| image.clone()).unwrap_or_default()
     }
     pub fn shutdown(&self) -> Option<CancellationToken> {
         self.wanted.set(false);

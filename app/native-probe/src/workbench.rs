@@ -388,6 +388,25 @@ pub fn run() -> Result<()> {
     let plugins=crate::workbench_plugins::Controller::install(&ui,services.plugins.clone(),runtime.clone(),jobs.clone());
     let declarative=crate::workbench_declarative::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
     {
+        let terminal = Rc::downgrade(&terminal);
+        ui.on_ai_terminal_preview(move |generation, tab, id| {
+            terminal.upgrade()
+                .zip(generation.parse().ok().zip(id.parse().ok()))
+                .map(|(terminal, (generation, id))| terminal.assistant_preview(generation, &tab, id).into())
+                .unwrap_or_default()
+        });
+        let desktop = Rc::downgrade(&desktop);
+        let declarative = Rc::downgrade(&declarative);
+        ui.on_ai_frame_preview(move |generation, source| {
+            let Ok(generation) = generation.parse() else { return slint::Image::default(); };
+            if source == "desktop" {
+                desktop.upgrade().map(|desktop| desktop.assistant_preview(generation)).unwrap_or_default()
+            } else {
+                declarative.upgrade().map(|plugin| plugin.assistant_preview(generation, &source)).unwrap_or_default()
+            }
+        });
+    }
+    {
         let p = plugins.clone();
         let d = declarative.clone();
         declarative.set_badge_listener(std::rc::Rc::new(move || {

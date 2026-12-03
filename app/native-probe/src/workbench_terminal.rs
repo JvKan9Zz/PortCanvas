@@ -48,6 +48,16 @@ pub struct Controller {
     edit_revision: Cell<i32>,
 }
 impl Controller {
+    pub fn assistant_preview(&self, generation: u64, tab: &str, terminal_id: u64) -> String {
+        if self.services.devices.generation() != generation {
+            return String::new();
+        }
+        self.state.borrow().panes.get(tab)
+            .filter(|pane| pane.id == terminal_id && pane.stream == terminal_id && pane.phase == "connected")
+            .map(|pane| pane.terminal.text())
+            .unwrap_or_default()
+    }
+
     fn job(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|j| !j.is_finished());

@@ -25,7 +25,7 @@ export component DesktopTool inherits Rectangle {
     min-width:30px;preferred-height:30px;vertical-stretch:0;horizontal-stretch:0;
     preferred-width:(root.has-icon?20px:0px)+(root.show-text?caption.preferred-width:0px)+(root.has-icon&&root.show-text?6px:0px)+20px;
     property <bool> caption-close-active:root.caption-button&&root.danger&&(touch.has-hover||touch.pressed);
-    property <length> icon-size:root.caption-button?14px:20px;
+    in property <length> icon-size:root.caption-button?14px:20px;
     border-radius:9px;border-width:root.surfaced?1px:0px;
     border-color:AppColors.edge;
     background:root.caption-close-active?(AppColors.high-contrast?Palette.accent-background:touch.pressed?#a62f37:#bd3e48):root.checked||(root.enabled&&touch.pressed)?AppColors.soft:root.surfaced?(root.enabled&&touch.has-hover?AppColors.soft:AppColors.surface):root.enabled&&touch.has-hover?AppColors.field:transparent;

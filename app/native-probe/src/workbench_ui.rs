@@ -263,6 +263,8 @@ slint::slint! {
         callback ai-clear-key();callback ai-fetch-models();callback ai-pick-fetched-model(string);callback ai-toggle-fetched-model(string);callback ai-clear-visible-models();callback ai-model-filter-changed(string);
         callback ai-pick-default-workspace();callback ai-save-config(bool);
         callback ai-new-session();callback ai-select-session(string);callback ai-rename-session(string,string);callback ai-delete-session(string);
+        callback ai-terminal-preview(string,string,string)->string;
+        callback ai-frame-preview(string,string)->image;
         callback ai-toggle-pin-session(string);callback ai-refresh-session-times();
         callback ai-pick-session-workspace();callback ai-open-session-workspace();callback ai-reset-session-workspace();
         callback ai-select-model-option(int);callback ai-confirm-model-switch(int);callback ai-set-reasoning-effort(int);callback ai-set-permission-mode(int);callback ai-set-web-search(bool);
@@ -647,6 +649,7 @@ slint::slint! {
                 session-workspace:root.ai-session-workspace;session-workspace-name:root.ai-session-workspace-name;
                 install-dir-summary:root.ai-install-dir-summary;
                 model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;web-search-enabled<=>root.ai-web-search-enabled;
+                model-confirmation-open:root.ai-switch-model-open;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;

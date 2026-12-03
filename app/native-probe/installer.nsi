@@ -10,10 +10,10 @@ Unicode true
   !define REGKEY "PortCanvas"
 !endif
 !ifndef VERSION
-  !define VERSION "0.8.1"
+  !define VERSION "0.8.2"
 !endif
 !ifndef VERSION_QUAD
-  !define VERSION_QUAD "0.8.1.0"
+  !define VERSION_QUAD "0.8.2.0"
 !endif
 !ifndef LEGACY_LOCAL_DATA
   !define LEGACY_LOCAL_DATA "$LOCALAPPDATA"

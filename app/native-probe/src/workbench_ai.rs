@@ -7,8 +7,9 @@ use portcanvas_core::{
     ai::{
         context_window, estimate_message, estimate_text, redact, Approval, Attachment,
         AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange, FileChange,
-        FileChangeKind, Message, Protocol, ReasoningEffort, RemoteFolder, Session, Telemetry,
-        ToolCall, ToolContext, ToolRequest, ToolResult, ToolSpec, TurnFileTracker, Usage,
+        FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
+        ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
+        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchFrame, WorkbenchOutput, WorkbenchSnapshots,
         AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
     services::Services,
@@ -18,7 +19,8 @@ use portcanvas_native_probe::ai_model::{
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -33,6 +35,71 @@ type Id = uuid::Uuid;
 type Jobs = Arc<Mutex<Vec<JoinHandle<()>>>>;
 const CUSTOM_PRESET: usize = PRESETS.len() - 1;
 const MAX_ATTACHMENTS: usize = 8;
+const MAX_TOOL_PREVIEWS: usize = 24;
+
+struct NativeSnapshots {
+    ui: slint::Weak<Workbench>,
+    directory: PathBuf,
+    files: Mutex<VecDeque<tempfile::NamedTempFile>>,
+}
+
+impl NativeSnapshots {
+    fn read<T: Send + 'static>(
+        &self,
+        read_ui: impl FnOnce(Workbench) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        self.ui.upgrade_in_event_loop(move |ui| {
+            let _ = send.send(read_ui(ui));
+        }).context("工作台已关闭。")?;
+        tokio::task::block_in_place(|| reply.recv_timeout(Duration::from_secs(3)))
+            .context("无法及时取得工作台预览。")
+    }
+}
+
+impl WorkbenchSnapshots for NativeSnapshots {
+    fn terminal_output(&self, generation: u64, tab: &str, id: u64) -> Result<String> {
+        let tab = tab.to_owned();
+        let text = self.read(move |ui| {
+            ui.invoke_ai_terminal_preview(generation.to_string().into(), tab.into(), id.to_string().into()).to_string()
+        })?;
+        ensure!(!text.is_empty(), "当前终端还没有可分享的输出。");
+        Ok(text)
+    }
+
+    fn frame(&self, generation: u64, source: FrameSource) -> Result<WorkbenchFrame> {
+        let (width, height, pixels) = self.read(move |ui| {
+            let source = match source {
+                FrameSource::Desktop => "desktop",
+                FrameSource::Vision => "vision",
+                FrameSource::Arena => "arena",
+                FrameSource::SharedCamera => "shared-camera",
+                FrameSource::VideoCapture => "video-capture",
+            };
+            let image = ui.invoke_ai_frame_preview(generation.to_string().into(), source.into());
+            let size = image.size();
+            if u64::from(size.width) * u64::from(size.height) > 16_777_216 {
+                return None;
+            }
+            image.to_rgba8().map(|buffer| (buffer.width(), buffer.height(), buffer.as_bytes().to_vec()))
+        })?.context("没有可分享的画面，请先打开相应预览。")?;
+        let image = image::RgbaImage::from_raw(width, height, pixels).context("无法读取画面像素。")?;
+        let thumb = image::DynamicImage::ImageRgba8(image).thumbnail(960, 720).to_rgb8();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&thumb)?;
+        std::fs::create_dir_all(&self.directory)?;
+        let mut file = tempfile::Builder::new().prefix("tool-frame-").suffix(".jpg").tempfile_in(&self.directory)?;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        let frame = WorkbenchFrame::new(source, bytes.into(), thumb.width(), thumb.height(), Some(file.path().into()))?;
+        let mut files = self.files.lock().unwrap();
+        files.push_back(file);
+        if files.len() > MAX_TOOL_PREVIEWS {
+            files.pop_front();
+        }
+        Ok(frame)
+    }
+}
 
 #[derive(Default)]
 struct Composer {
@@ -214,6 +281,7 @@ struct State {
     runs: HashMap<Id, Run>,
     toggled: HashSet<String>,
     web_search_cancel: CancellationToken,
+    tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
 
 impl State {
@@ -241,6 +309,7 @@ impl State {
             runs: HashMap::new(),
             toggled: HashSet::new(),
             web_search_cancel: CancellationToken::new(),
+            tool_previews: VecDeque::new(),
         })
     }
 
@@ -254,6 +323,16 @@ impl State {
 
     fn active(&self) -> Option<&Session> {
         self.active.and_then(|id| self.session(id))
+    }
+
+    fn reusable_empty_session(&self) -> Option<Id> {
+        let available = |session: &&Session| {
+            !session_has_history(session) && !self.runs.contains_key(&session.id)
+        };
+        self.active()
+            .filter(available)
+            .or_else(|| self.sessions.iter().filter(available).min_by(|a, b| a.list_order(b)))
+            .map(|session| session.id)
     }
 }
 
@@ -269,6 +348,7 @@ pub struct Controller {
     stream_pending: Arc<AtomicBool>,
     stream_render_at: Arc<Mutex<Option<Instant>>>,
     workspace_edits: Arc<Mutex<()>>,
+    snapshots: Arc<NativeSnapshots>,
 }
 
 impl Controller {
@@ -279,6 +359,11 @@ impl Controller {
         jobs: Jobs,
     ) -> Result<Self> {
         let state = State::load(&services)?;
+        let snapshots = Arc::new(NativeSnapshots {
+            ui: ui.as_weak(),
+            directory: services.profiles.lock().unwrap().directory.join("ai/tool-frames"),
+            files: Mutex::default(),
+        });
         let controller = Self {
             ui: ui.as_weak(),
             services,
@@ -290,6 +375,7 @@ impl Controller {
             stream_pending: Arc::new(AtomicBool::new(false)),
             stream_render_at: Arc::new(Mutex::new(None)),
             workspace_edits: Arc::default(),
+            snapshots,
         };
         macro_rules! on {
             ($method:ident, |$c:ident, $ui:ident $(, $arg:ident)*| $body:expr) => {{
@@ -336,12 +422,12 @@ impl Controller {
         on!(on_ai_fetch_models, |c, ui| c.fetch_models(&ui));
         on!(on_ai_pick_fetched_model, |c, ui, model| {
             let picked = model.trim().to_owned();
-            ui.set_ai_edit_model(model);
             if !picked.is_empty() {
                 let mut state = c.state.lock().unwrap();
                 if !state.edit.enabled_models.iter().any(|item| item == &picked) {
                     state.edit.enabled_models.push(picked);
                 }
+                ui.set_ai_edit_model(state.edit.enabled_models[0].as_str().into());
             }
             c.render(&ui, false);
         });
@@ -349,16 +435,13 @@ impl Controller {
             let model = model.trim().to_owned();
             if !model.is_empty() {
                 let mut state = c.state.lock().unwrap();
-                if let Some(default_model) = toggle_enabled_model(
-                    &mut state.edit.enabled_models, &ui.get_ai_edit_model(), model,
-                ) {
-                    ui.set_ai_edit_model(default_model.into());
-                }
+                ui.set_ai_edit_model(toggle_enabled_model(&mut state.edit.enabled_models, model).into());
             }
             c.render_models(&ui);
         });
         on!(on_ai_clear_visible_models, |c, ui| {
             c.state.lock().unwrap().edit.enabled_models.clear();
+            ui.set_ai_edit_model("".into());
             c.render_models(&ui);
         });
         on!(on_ai_model_filter_changed, |c, ui, _filter| c
@@ -740,10 +823,8 @@ impl Controller {
             let trimmed = item.trim();
             !trimmed.is_empty() && seen.insert(trimmed.to_owned())
         });
-        if channel.model.is_empty() {
-            if let Some(model) = channel.enabled_models.first() {
-                channel.model.clone_from(model);
-            }
+        if let Some(model) = channel.enabled_models.first() {
+            channel.model.clone_from(model);
         }
         ensure!(
             !channel.name.is_empty() && !channel.model.is_empty(),
@@ -875,7 +956,10 @@ impl Controller {
                     match result {
                         Ok(models) => {
                             state.model_source = Some((channel.base_url, channel.protocol));
-                            state.edit.enabled_models.retain(|item| models.contains(item));
+                            if !state.edit.enabled_models.is_empty() {
+                                state.edit.enabled_models.retain(|item| models.contains(item));
+                                ui.set_ai_edit_model(state.edit.enabled_models.first().map_or("", String::as_str).into());
+                            }
                             state.edit.models = models;
                         }
                         Err(error) => ui.set_ai_config_error(redact(&error.to_string()).into()),
@@ -889,6 +973,11 @@ impl Controller {
 
     fn new_session(&self, ui: &Workbench) -> Result<()> {
         let mut state = self.state.lock().unwrap();
+        if let Some(id) = state.reusable_empty_session() {
+            drop(state);
+            self.change_active(ui, id);
+            return Ok(());
+        }
         let session = Session::new(&state.config);
         self.services.ai_store.save_session(&session)?;
         let id = session.id;
@@ -1089,6 +1178,7 @@ impl Controller {
         }
         state.sessions.retain(|session| session.id != id);
         state.composers.remove(&id);
+        state.tool_previews.retain(|(session, _, _)| *session != id);
         if state.active == Some(id) {
             ui.set_ai_diff_open(false);
             if state.sessions.is_empty() {
@@ -1373,6 +1463,9 @@ impl Controller {
             session.messages.push(user);
             self.services.ai_store.save_session(&session)?;
             *state.session_mut(id).unwrap() = session.clone();
+            if let Some(index) = replace {
+                state.tool_previews.retain(|(owner, message, _)| *owner != id || *message < index);
+            }
         }
         let mut run = Run::new(self.cancel.child_token(), !compact);
         run.file_workspace = resolved_workspace(session.workspace.as_deref())
@@ -1529,6 +1622,7 @@ impl Controller {
         step_cancel: &CancellationToken,
     ) -> Result<()> {
         let mut exchanges = Vec::new();
+        let mut frames = Vec::new();
         let mut compacted = false;
         for _ in 0..8 {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
@@ -1548,21 +1642,24 @@ impl Controller {
                     Some(RoundMeter::new(prompt));
                 (history, state.config.web_search_enabled, effort)
             };
-            let specs = ToolSpec::available(
+            let specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
                 self.services.devices.connection_with_generation().is_ok(),
                 remote.is_some(),
                 !context.references.is_empty(),
                 web_search_enabled,
+                true,
             );
             self.append(id, Message::assistant("", ""))?;
             let response = client
-                .stream_with_effort(
+                .stream_with_tool_frames(
                     channel,
                     &history,
                     &exchanges,
                     &specs,
                     effort,
+                    &frames,
+                    true,
                     step_cancel,
                     |event| self.delta(id, event),
                 )
@@ -1623,8 +1720,11 @@ impl Controller {
                     "请求已停止。"
                 );
                 let failed = result.is_err();
-                let output = redact(&result.unwrap_or_else(|error| error.to_string()));
-                self.append(
+                let (output, frame) = match result {
+                    Ok(result) => result.into_parts(),
+                    Err(error) => (redact(&error.to_string()), None),
+                };
+                self.append_with_preview(
                     id,
                     Message::Tool {
                         name: redact(&call.name),
@@ -1633,8 +1733,12 @@ impl Controller {
                         failed,
                         high_risk,
                     },
+                    frame.as_ref().and_then(WorkbenchFrame::saved_path),
                 )?;
                 ensure!(!step_cancel.is_cancelled(), "请求已停止。");
+                if let Some(frame) = frame {
+                    frames.push(ToolFrame { exchange_index: exchanges.len(), result_index: results.len(), frame });
+                }
                 results.push(ToolResult {
                     call: call.clone(),
                     output,
@@ -1654,7 +1758,7 @@ impl Controller {
         specs: &[ToolSpec],
         cancel: &CancellationToken,
         call: &ToolCall,
-    ) -> (String, bool, Result<String>) {
+    ) -> (String, bool, Result<WorkbenchOutput>) {
         let request = specs
             .iter()
             .any(|spec| spec.name == call.name)
@@ -1682,7 +1786,8 @@ impl Controller {
         name: &str,
         request: &ToolRequest,
         target: &str,
-    ) -> Result<String> {
+    ) -> Result<WorkbenchOutput> {
+        let generation = self.services.devices.generation();
         let (permission, decision, web_cancel, file_tracker) = {
             let mut state = self.state.lock().unwrap();
             let web_cancel = if request.is_web() {
@@ -1735,23 +1840,16 @@ impl Controller {
                 biased;
                 _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
                 _ = web_cancel.cancelled() => anyhow::bail!("联网搜索已关闭。"),
-                result = request.execute_web(permission, approved) => result,
+                result = request.execute_web(permission, approved) => result.map(WorkbenchOutput::text),
             };
         }
-        if matches!(
-            request,
-            ToolRequest::ReadRemoteFile { .. } | ToolRequest::ListRemoteFiles { .. }
-        ) {
-            return remote
-                .context("请先在文件页打开已连接设备的文件夹。")?
-                .execute(
-                    &self.services.devices,
-                    request,
-                    permission,
-                    approved,
-                    cancel,
-                )
-                .await;
+        if request.is_workbench() {
+            ensure!(self.services.devices.generation() == generation, "设备连接已变化，请重新请求。");
+            let mut bridge = ServicesWorkbench::new(self.services.clone()).with_snapshots(self.snapshots.clone());
+            if let Some(remote) = remote {
+                bridge = bridge.with_remote_folder(remote.clone());
+            }
+            return request.execute_workbench(&bridge, permission, approved, cancel).await;
         }
         tokio::task::block_in_place(|| {
             let mut context = context.clone();
@@ -1773,10 +1871,14 @@ impl Controller {
             } else {
                 context.execute(request, permission, approved)
             }
-        })
+        }).map(WorkbenchOutput::text)
     }
 
     fn append(&self, id: Id, message: Message) -> Result<()> {
+        self.append_with_preview(id, message, None)
+    }
+
+    fn append_with_preview(&self, id: Id, message: Message, frame: Option<&Path>) -> Result<()> {
         let completed_tool = matches!(&message, Message::Tool { .. });
         let mut state = self.state.lock().unwrap();
         let session = state.session_mut(id).context("对话已关闭。")?;
@@ -1787,7 +1889,14 @@ impl Controller {
                     .saturating_add(estimate_message(&message)),
             );
         }
+        let index = session.messages.len();
         session.messages.push(message);
+        if let Some(frame) = frame {
+            state.tool_previews.push_back((id, index, frame.to_path_buf()));
+            if state.tool_previews.len() > MAX_TOOL_PREVIEWS {
+                state.tool_previews.pop_front();
+            }
+        }
         if completed_tool {
             if let Some(run) = state.runs.get_mut(&id) {
                 run.tool = None;
@@ -2113,7 +2222,17 @@ impl Controller {
         sync_vec_model(ui.get_ai_attachments(), attachment_rows, |m| {
             ui.set_ai_attachments(m)
         });
-        let (feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        let (mut feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        if let Some(session) = active {
+            for (_, index, path) in state.tool_previews.iter().filter(|(owner, _, _)| *owner == session.id) {
+                if let Some(item) = feed.iter_mut().find(|row| !row.collapsed && row.id == format!("{}-{index}", session.id)) {
+                    if let Ok(image) = slint::Image::load_from_path(path) {
+                        item.thumbnail = image;
+                        item.has_thumbnail = true;
+                    }
+                }
+            }
+        }
         sync_vec_model(ui.get_ai_file_changes(), files, |m| {
             ui.set_ai_file_changes(m)
         });
@@ -2717,19 +2836,13 @@ fn group_timeline(
     feed
 }
 
-fn toggle_enabled_model(enabled: &mut Vec<String>, default: &str, model: String) -> Option<String> {
+fn toggle_enabled_model(enabled: &mut Vec<String>, model: String) -> &str {
     if let Some(index) = enabled.iter().position(|item| item == &model) {
         enabled.remove(index);
-        if default == model {
-            return enabled.first().cloned();
-        }
     } else {
-        enabled.push(model.clone());
-        if default.trim().is_empty() {
-            return Some(model);
-        }
+        enabled.push(model);
     }
-    None
+    enabled.first().map_or("", String::as_str)
 }
 
 fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -2968,6 +3081,10 @@ mod tests {
             services.ai_store.save_session(session)?;
         }
         let state = State::load(&services)?;
+        let snapshots = Arc::new(NativeSnapshots {
+            ui: slint::Weak::default(), directory: root.join("data/ai/tool-frames"),
+            files: Mutex::default(),
+        });
         Ok(Controller {
             ui: slint::Weak::default(),
             services,
@@ -2979,6 +3096,7 @@ mod tests {
             stream_pending: Arc::default(),
             stream_render_at: Arc::default(),
             workspace_edits: Arc::default(),
+            snapshots,
         })
     }
 
@@ -2992,11 +3110,31 @@ mod tests {
     }
 
     #[test]
+    fn new_chat_prefers_the_current_empty_session_then_reuses_another() -> Result<()> {
+        let config = test_channel();
+        let current = Session::new(&config);
+        let spare = Session::new(&config);
+        let mut summary_only = Session::new(&config);
+        summary_only.apply_compaction(0, "history".into());
+        let controller = test_controller(&config, &[current.clone(), spare.clone(), summary_only])?;
+        let mut state = controller.state.lock().unwrap();
+        state.active = Some(current.id);
+        assert_eq!(state.reusable_empty_session(), Some(current.id));
+        state.session_mut(current.id).unwrap().messages.push(Message::assistant("done", ""));
+        assert_eq!(state.reusable_empty_session(), Some(spare.id));
+        state.runs.insert(spare.id, Run::new(CancellationToken::new(), false));
+        assert_eq!(state.reusable_empty_session(), None);
+        Ok(())
+    }
+
+    #[test]
     fn checked_models_supply_and_replace_the_default() {
         let mut enabled = vec![];
-        assert_eq!(toggle_enabled_model(&mut enabled, "", "first".into()).as_deref(), Some("first"));
-        assert_eq!(toggle_enabled_model(&mut enabled, "first", "second".into()), None);
-        assert_eq!(toggle_enabled_model(&mut enabled, "first", "first".into()).as_deref(), Some("second"));
+        assert_eq!(toggle_enabled_model(&mut enabled, "first".into()), "first");
+        assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "first");
+        assert_eq!(toggle_enabled_model(&mut enabled, "first".into()), "second");
+        assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "");
+        assert_eq!(toggle_enabled_model(&mut enabled, "third".into()), "third");
         assert_eq!(enabled, ["second"]);
     }
 

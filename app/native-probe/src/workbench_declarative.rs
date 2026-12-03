@@ -116,6 +116,7 @@ pub struct Controller {
     epoch: Cell<u64>,
     primary_model: Rc<VecModel<DeclBlock>>,
     secondary_model: Rc<VecModel<DeclBlock>>,
+    assistant_frames: RefCell<BTreeMap<&'static str, (u64, slint::Image)>>,
 }
 
 impl Controller {
@@ -142,6 +143,7 @@ impl Controller {
             epoch: Cell::new(0),
             primary_model,
             secondary_model,
+            assistant_frames: RefCell::new(BTreeMap::new()),
         });
 
         ui.on_decl_sync({
@@ -203,6 +205,21 @@ impl Controller {
 
     pub fn background_badges(&self) -> BTreeMap<String, BackgroundBadge> {
         self.background_badges.lock().unwrap().clone()
+    }
+
+    pub fn assistant_preview(&self, generation: u64, source: &str) -> slint::Image {
+        let plugin = match source {
+            "vision" | "shared-camera" => "vision-studio",
+            "arena" => "arena-monitor",
+            "video-capture" => "video-capture",
+            _ => return slint::Image::default(),
+        };
+        if self.services.plugins.active_manifest(plugin).is_err() {
+            return slint::Image::default();
+        }
+        self.assistant_frames.borrow().get(source)
+            .filter(|(captured, _)| source == "video-capture" || *captured == generation)
+            .map(|(_, frame)| frame.clone()).unwrap_or_default()
     }
 
     pub fn stop_plugin(&self, id: &str) {
@@ -1052,6 +1069,16 @@ impl Controller {
         }
         if let Some(ui) = self.ui.upgrade() {
             if let Some(img) = new_frame_for_active {
+                let source = match self.active_id.borrow().as_str() {
+                    "vision-studio" if self.services.vision.status()["telemetry"]["activeSource"] == "shared" => Some("shared-camera"),
+                    "vision-studio" => Some("vision"),
+                    "arena-monitor" => Some("arena"),
+                    "video-capture" => Some("video-capture"),
+                    _ => None,
+                };
+                if let Some(source) = source {
+                    self.assistant_frames.borrow_mut().insert(source, (self.services.devices.generation(), img.clone()));
+                }
                 ui.set_decl_video_frame(img);
                 ui.set_decl_has_video_frame(true);
             }

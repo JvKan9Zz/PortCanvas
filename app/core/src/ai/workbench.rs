@@ -85,6 +85,9 @@ impl WorkbenchFrame {
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
+    pub fn saved_path(&self) -> Option<&std::path::Path> {
+        self.saved_path.as_deref()
+    }
 
     pub(crate) fn description(&self) -> String {
         let mut description = format!(
@@ -212,11 +215,8 @@ impl ServicesWorkbench {
         if source != VideoCapture {
             self.services.devices.connection()?;
         }
-        let desktop = if source == Desktop {
-            Some(self.services.desktop.id().context("请先打开远程桌面。")?)
-        } else {
-            None
-        };
+        // The host can share the most recent displayed preview after leaving its page.
+        let desktop = self.services.desktop.id();
         let frame = self.snapshots()?.frame(generation, source)?;
         ensure!(frame.source() == source, "抓帧来源已变化。");
         ensure!(
@@ -224,7 +224,7 @@ impl ServicesWorkbench {
             "设备连接已变化。"
         );
         ensure!(
-            desktop.is_none() || self.services.desktop.id() == desktop,
+            source != Desktop || self.services.desktop.id() == desktop,
             "远程桌面连接已变化。"
         );
         Ok(WorkbenchOutput::image(frame))
