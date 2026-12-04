@@ -2,6 +2,7 @@ import {Palette} from "std-widgets.slint";
 export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <bool> english:false;in-out property <color> preferred-accent:#356ce5;
     out property <int> bold-weight:macos?600:700;
     in-out property <string> macos-cjk-font:"PingFang SC";
+    in-out property <string> windows-ui-font:"";
     in-out property <bool> high-contrast:false;
     out property <color> accent:high-contrast?Palette.accent-background:dark?(preferred-accent==#2b8169?#4ca88b:preferred-accent==#53657f?#869ab5:#5c8df2):preferred-accent;
     in-out property <bool> motion:true;

@@ -11,39 +11,70 @@ export component FormInput inherits Rectangle {
     in property <bool> enabled:true;
     in property <bool> compact:false;
     in property <bool> centered:false;
+    property <length> scroll-x:0px;
+    changed text=>{if editor.preferred-width<=clip-box.width{root.scroll-x=0px;}}
     min-width:0px;preferred-width:180px;preferred-height:root.compact?32px:42px;min-height:root.compact?32px:42px;vertical-stretch:0;
     border-radius:10px;border-width:1px;
     border-color:AppColors.edge;
     background:root.enabled?AppColors.field:AppColors.inset;
     animate border-color,background {duration:AppColors.motion?160ms:0ms;}
     forward-focus:editor;
-    Text {visible:root.text==""&&editor.preedit-text=="";x:root.compact?8px:12px;width:parent.width - (root.compact?16px:24px);height:parent.height;text:root.placeholder-text;color:AppColors.muted;font-size:root.compact?12px:14px;vertical-alignment:center;horizontal-alignment:root.centered?center:left;}
-    ContextMenuArea {
-        x:root.compact?8px:12px;width:parent.width - (root.compact?16px:24px);height:parent.height;
-        enabled:root.enabled;
-        Menu {
-            MenuItem {
-                title:AppColors.english?"Cut":"剪切";
-                enabled:root.enabled&&root.input-type!=InputType.password&&!root.text.is-empty;
-                activated=>{editor.focus();editor.cut();}
+    clip-box:=Rectangle {
+        x:root.compact?8px:12px;y:1px;width:max(0px,parent.width - (root.compact?16px:24px));height:max(0px,parent.height - 2px);
+        background:transparent;clip:true;
+        Text {visible:root.text==""&&editor.preedit-text=="";x:0px;y:0px;width:parent.width;height:parent.height;text:root.placeholder-text;color:AppColors.muted;font-size:root.compact?12px:14px;vertical-alignment:center;horizontal-alignment:root.centered?center:left;overflow:elide;}
+        ContextMenuArea {
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            enabled:root.enabled;
+            Menu {
+                MenuItem {
+                    title:AppColors.english?"Cut":"剪切";
+                    enabled:root.enabled&&root.input-type!=InputType.password&&!root.text.is-empty;
+                    activated=>{editor.focus();editor.cut();}
+                }
+                MenuItem {
+                    title:AppColors.english?"Copy":"复制";
+                    enabled:root.input-type!=InputType.password&&!root.text.is-empty;
+                    activated=>{editor.focus();editor.copy();}
+                }
+                MenuItem {
+                    title:AppColors.english?"Paste":"粘贴";
+                    enabled:root.enabled;
+                    activated=>{editor.focus();editor.paste();}
+                }
+                MenuSeparator {}
+                MenuItem {
+                    title:AppColors.english?"Select All":"全选";
+                    enabled:!root.text.is-empty;
+                    activated=>{editor.focus();editor.select-all();}
+                }
             }
-            MenuItem {
-                title:AppColors.english?"Copy":"复制";
-                enabled:root.input-type!=InputType.password&&!root.text.is-empty;
-                activated=>{editor.focus();editor.copy();}
-            }
-            MenuItem {
-                title:AppColors.english?"Paste":"粘贴";
-                enabled:root.enabled;
-                activated=>{editor.focus();editor.paste();}
-            }
-            MenuSeparator {}
-            MenuItem {
-                title:AppColors.english?"Select All":"全选";
-                enabled:!root.text.is-empty;
-                activated=>{editor.focus();editor.select-all();}
+            editor:=TextInput {
+                x:root.scroll-x;y:0px;width:max(parent.width,self.preferred-width);height:parent.height;
+                text<=>root.text;enabled:root.enabled;input-type:root.input-type;single-line:true;
+                selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:AppColors.ink;
+                changed has-focus=>{
+                    if !self.has-focus{root.scroll-x=0px;}
+                    root.focused(self.has-focus);
+                }
+                edited=>{
+                    if self.preferred-width<=clip-box.width{root.scroll-x=0px;}
+                    root.edited(self.text);
+                }
+                cursor-position-changed(pos)=>{
+                    if self.preferred-width<=clip-box.width{
+                        root.scroll-x=0px;
+                    } else if pos.x+root.scroll-x>clip-box.width - 2px {
+                        root.scroll-x=min(0px,clip-box.width - pos.x - 2px);
+                    } else if pos.x+root.scroll-x<0px {
+                        root.scroll-x=min(0px,-pos.x);
+                    }
+                }
+                key-pressed(event)=>{if event.text==Key.Return{root.accepted();return accept;}return reject;}
+                color:root.enabled?AppColors.ink:AppColors.muted;font-size:root.compact?12px:14px;
+                vertical-alignment:center;horizontal-alignment:root.centered?center:left;
+                accessible-label:root.label;
             }
         }
-        editor:=TextInput {width:parent.width;height:parent.height;text<=>root.text;enabled:root.enabled;input-type:root.input-type;single-line:true;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:AppColors.ink;changed has-focus=>{root.focused(self.has-focus);}edited=>{root.edited(self.text);}key-pressed(event)=>{if event.text==Key.Return{root.accepted();return accept;}return reject;}color:root.enabled?AppColors.ink:AppColors.muted;font-size:root.compact?12px:14px;vertical-alignment:center;horizontal-alignment:root.centered?center:left;accessible-label:root.label;}
     }
 }

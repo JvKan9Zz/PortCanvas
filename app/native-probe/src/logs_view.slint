@@ -11,6 +11,7 @@ component LogSelectionBox inherits CheckBox {
 }
 export component LogsView inherits VerticalBox {
     property <float> split:root.compact?0.32:0.44;
+    property <bool> has-filters:root.project-index>0||root.day-index>0||root.status-index>0;
     in property <bool> compact;in property <bool> english;in property <bool> enabled;in property <bool> loading;
     in property <[string]> projects;in property <[string]> days;
     in-out property <int> project-index;in-out property <int> day-index;in-out property <int> status-index;
@@ -44,15 +45,29 @@ export component LogsView inherits VerticalBox {
     if root.message!="":Text {text:root.message;color:AppColors.muted;wrap:word-wrap;vertical-stretch:0;}
     if root.error!="":Text {text:root.error;color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
     body:=Rectangle {background:transparent;min-height:180px;
-        Rectangle {x:0px;y:0px;width:root.compact?parent.width:parent.width*root.split - 7px;height:root.compact?parent.height*root.split - 7px:parent.height;background:AppColors.card;border-radius:16px;clip:true;
+        Rectangle {x:0px;y:0px;width:root.compact?parent.width:parent.width*root.split - 7px;height:root.compact?parent.height*root.split - 7px:parent.height;background:AppColors.card;border-radius:16px;border-width:1px;border-color:AppColors.edge;clip:true;
             VerticalBox {padding:0px;spacing:0px;
-                HorizontalBox {padding:12px;height:44px;vertical-stretch:0;
-                    CheckBox {width:24px;horizontal-stretch:0;visible:root.rows.length>0;accessible-label:root.tr("选择本页",root.english);checked<=>root.all-checked;indeterminate:root.checked>0&&!root.all-checked;enabled:root.enabled&&root.selectable;toggled=>{root.all(self.checked);}}
+                HorizontalBox {padding-left:14px;padding-right:14px;padding-top:0px;padding-bottom:0px;spacing:8px;height:44px;vertical-stretch:0;
+                    if root.rows.length>0:VerticalLayout {alignment:center;horizontal-stretch:0;CheckBox {width:24px;accessible-label:root.tr("选择本页",root.english);checked<=>root.all-checked;indeterminate:root.checked>0&&!root.all-checked;enabled:root.enabled&&root.selectable;toggled=>{root.all(self.checked);}}}
                     Text {min-width:0px;preferred-width:0px;horizontal-stretch:1;text:root.summary;color:AppColors.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
-                    ActivityIndicator {active:root.loading;}
+                    if root.loading:VerticalLayout {alignment:center;horizontal-stretch:0;ActivityIndicator {active:true;}}
                 }
-                if root.rows.length==0:Text {text:root.tr("暂无日志",root.english);color:AppColors.muted;horizontal-alignment:center;}
-                ListView {vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
+                if root.rows.length==0:Rectangle {vertical-stretch:1;background:transparent;
+                    VerticalBox {x:24px;y:0px;width:max(0px,parent.width - 48px);height:parent.height;padding:0px;spacing:10px;alignment:center;
+                        HorizontalBox {padding:0px;alignment:center;vertical-stretch:0;
+                            Rectangle {width:48px;height:48px;border-radius:14px;background:AppColors.accent.with-alpha(0.09);border-width:1px;border-color:AppColors.accent.with-alpha(0.18);
+                                Image {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:22px;height:22px;source:@image-url("icons/logs.svg");colorize:AppColors.accent;}
+                            }
+                        }
+                        Text {text:root.tr(root.has-filters?"未找到匹配日志":"暂无日志",root.english);color:AppColors.ink;font-size:15px;font-weight:AppColors.bold-weight;horizontal-alignment:center;vertical-stretch:0;}
+                        Text {text:root.tr(root.has-filters?"当前筛选条件下没有日志记录，可调整条件或重置筛选。":"在终端或一键启动运行程序后，本机运行日志会自动记录在这里。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
+                        if root.has-filters:HorizontalBox {padding-top:4px;alignment:center;vertical-stretch:0;
+                            ActionButton {text:root.tr("重置筛选",root.english);icon:@image-url("icons/restart.svg");has-icon:true;enabled:root.enabled;clicked=>{root.project-index=0;root.day-index=0;root.status-index=0;root.filter(0,0,0);}}
+                        }
+                    }
+                }
+                if root.rows.length>0:ListView {vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                     for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
                         LogSelectionBox {x:12px;y:10px;width:24px;selected:record.checked;enabled:root.enabled&&record.removable;accessible-label:root.tr("选择日志 "+record.command,root.english);toggled=>{root.toggle(record.id,self.checked);}}
                         VerticalBox {x:42px;y:12px;width:parent.width - 58px;height:parent.height - 24px;padding:0px;spacing:6px;
@@ -76,43 +91,56 @@ export component LogsView inherits VerticalBox {
             }
         }
         SplitHandle {x:root.compact?0px:parent.width*root.split - 7px;y:root.compact?parent.height*root.split - 7px:0px;width:root.compact?parent.width:14px;height:root.compact?14px:parent.height;vertical:root.compact;span:root.compact?parent.height:parent.width;fraction<=>root.split;label:root.english?"Resize log list and details":"调整日志列表与详情大小";}
-        details-panel:=Rectangle {x:root.compact?0px:parent.width*root.split+7px;y:root.compact?parent.height*root.split+7px:0px;width:root.compact?parent.width:parent.width*(1-root.split) - 7px;height:root.compact?parent.height*(1-root.split) - 7px:parent.height;background:AppColors.card;border-radius:16px;
-            VerticalBox {padding:18px;spacing:12px;
-                HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
-                    Text {text:root.tr("运行详情",root.english);font-size:16px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
+        details-panel:=Rectangle {x:root.compact?0px:parent.width*root.split+7px;y:root.compact?parent.height*root.split+7px:0px;width:root.compact?parent.width:parent.width*(1-root.split) - 7px;height:root.compact?parent.height*(1-root.split) - 7px:parent.height;background:AppColors.card;border-radius:16px;border-width:1px;border-color:AppColors.edge;clip:true;
+            VerticalBox {padding:0px;spacing:0px;
+                HorizontalBox {padding-left:16px;padding-right:16px;padding-top:0px;padding-bottom:0px;spacing:8px;height:44px;vertical-stretch:0;
+                    Text {text:root.tr("运行详情",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
                     Rectangle {background:transparent;horizontal-stretch:1;}
-                    ActionButton {visible:root.selected;text:root.tr("打开所在目录",root.english);enabled:root.enabled&&root.selected;clicked=>{root.open();}}
-                    ActivityIndicator {active:root.reading&&root.output=="";}
+                    if root.selected:VerticalLayout {alignment:center;horizontal-stretch:0;ActionButton {text:root.tr("打开所在目录",root.english);enabled:root.enabled&&root.selected;clicked=>{root.open();}}}
+                    if root.reading&&root.output=="":VerticalLayout {alignment:center;horizontal-stretch:0;ActivityIndicator {active:true;}}
                 }
-                if !root.selected:Text {text:root.tr("选择一份日志查看详情",root.english);color:AppColors.muted;vertical-stretch:0;}
-                if root.selected:ScrollView {viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;min-height:0px;
-                detail-content:=VerticalBox {x:0px;y:0px;width:parent.width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
-                    Rectangle {height:42px;vertical-stretch:0;border-radius:10px;background:AppColors.inset;
-                        Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
-                    }
-                    if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
-                    Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 150px);vertical-stretch:0;
-                        output-scroll:=ScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                            ContextMenuArea {
-                                width:output-scroll.viewport-width;height:output-scroll.viewport-height;
-                                Menu {
-                                    MenuItem {title:AppColors.english?"Copy":"复制";enabled:!root.output.is-empty;activated=>{if raw.cursor-position_byte-offset==raw.anchor-position-byte-offset{raw.select-all();raw.copy();raw.clear-selection();}else{raw.copy();}}}
-                                    MenuItem {title:AppColors.english?"Select All":"全选";enabled:!root.output.is-empty;activated=>{raw.focus();raw.select-all();}}
-                                }
-                                raw:=TextInput {width:parent.width;height:parent.height;text:root.output;read-only:true;single-line:false;wrap:no-wrap;color:#e6e8ec;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:#e6e8ec;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);}
+                Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
+                if !root.selected:Rectangle {vertical-stretch:1;background:transparent;
+                    VerticalBox {x:24px;y:0px;width:max(0px,parent.width - 48px);height:parent.height;padding:0px;spacing:10px;alignment:center;
+                        HorizontalBox {padding:0px;alignment:center;vertical-stretch:0;
+                            Rectangle {width:48px;height:48px;border-radius:14px;background:AppColors.inset;border-width:1px;border-color:AppColors.edge;
+                                Image {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:22px;height:22px;source:@image-url("icons/file.svg");colorize:AppColors.muted;}
                             }
                         }
+                        Text {text:root.tr(root.rows.length==0?"暂无可查看的运行详情":"选择一份日志查看详情",root.english);color:AppColors.ink;font-size:15px;font-weight:AppColors.bold-weight;horizontal-alignment:center;vertical-stretch:0;}
+                        Text {text:root.tr(root.rows.length==0?"产生运行日志后，点击左侧记录即可在此查看命令输出与执行结果。":"从左侧列表点击任意日志记录，即可查看完整输出、耗时与文件路径。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
                     }
-                    HorizontalBox {padding:0px;spacing:14px;vertical-stretch:0;
-                        VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
-                            for fact in root.left-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
-                        }
-                        VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
-                            for fact in root.right-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
-                        }
-                    }
-                    Text {text:root.file;color:AppColors.muted;font-size:10px;overflow:elide;vertical-stretch:0;}
                 }
+                if root.selected:Rectangle {vertical-stretch:1;background:transparent;
+                    ScrollView {x:16px;y:14px;width:max(0px,parent.width - 32px);height:max(0px,parent.height - 28px);viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                    detail-content:=VerticalBox {x:0px;y:0px;width:parent.width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
+                        Rectangle {height:42px;vertical-stretch:0;border-radius:10px;background:AppColors.inset;
+                            Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
+                        }
+                        if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
+                        Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 170px);vertical-stretch:0;
+                            output-scroll:=ScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                                ContextMenuArea {
+                                    width:output-scroll.viewport-width;height:output-scroll.viewport-height;
+                                    Menu {
+                                        MenuItem {title:AppColors.english?"Copy":"复制";enabled:!root.output.is-empty;activated=>{if raw.cursor-position_byte-offset==raw.anchor-position-byte-offset{raw.select-all();raw.copy();raw.clear-selection();}else{raw.copy();}}}
+                                        MenuItem {title:AppColors.english?"Select All":"全选";enabled:!root.output.is-empty;activated=>{raw.focus();raw.select-all();}}
+                                    }
+                                    raw:=TextInput {width:parent.width;height:parent.height;text:root.output;read-only:true;single-line:false;wrap:no-wrap;color:#e6e8ec;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:#e6e8ec;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);}
+                                }
+                            }
+                        }
+                        HorizontalBox {padding:0px;spacing:14px;vertical-stretch:0;
+                            VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
+                                for fact in root.left-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
+                            }
+                            VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
+                                for fact in root.right-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
+                            }
+                        }
+                        Text {text:root.file;color:AppColors.muted;font-size:10px;overflow:elide;vertical-stretch:0;}
+                    }
+                    }
                 }
             }
         }

@@ -1943,7 +1943,8 @@ impl Controller {
         let mut exchanges = Vec::new();
         let mut frames = Vec::new();
         let mut compacted = false;
-        for _ in 0..8 {
+        let mut repeated_failure: Option<(String, usize)> = None;
+        loop {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
             if !compacted && self.needs_compaction(id, channel) {
                 compacted = self
@@ -2024,11 +2025,9 @@ impl Controller {
                 }
                 return Ok(());
             }
-            ensure!(
-                response.tool_calls.len() <= 16,
-                "模型在一次回复中请求的工具过多。"
-            );
             let mut results = Vec::new();
+            let mut round_failure_sig = String::new();
+            let mut all_failed = true;
             for call in &response.tool_calls {
                 ensure!(!step_cancel.is_cancelled(), "请求已停止。");
                 let (target, high_risk, result) = self
@@ -2043,6 +2042,16 @@ impl Controller {
                     Ok(result) => result.into_parts(),
                     Err(error) => (redact(&error.to_string()), None),
                 };
+                if failed {
+                    round_failure_sig.push_str(&call.name);
+                    round_failure_sig.push(':');
+                    round_failure_sig.push_str(&call.arguments.to_string());
+                    round_failure_sig.push('=');
+                    round_failure_sig.push_str(&output);
+                    round_failure_sig.push('\n');
+                } else {
+                    all_failed = false;
+                }
                 self.append_with_preview(
                     id,
                     Message::Tool {
@@ -2064,9 +2073,20 @@ impl Controller {
                     failed,
                 });
             }
+            if all_failed && !results.is_empty() {
+                let count = match &repeated_failure {
+                    Some((prev, n)) if *prev == round_failure_sig => n + 1,
+                    _ => 1,
+                };
+                if count >= 4 {
+                    anyhow::bail!("工具连续多次返回相同错误，已自动停止重试。");
+                }
+                repeated_failure = Some((round_failure_sig, count));
+            } else {
+                repeated_failure = None;
+            }
             exchanges.push(Exchange { response, results });
         }
-        anyhow::bail!("助手已达到本次请求的工具调用轮次上限。")
     }
 
     async fn run_tool(
@@ -4521,7 +4541,7 @@ mod tests {
     #[test]
     fn session_snapshot_pruning_frees_reverted_and_older_turns_while_keeping_diffs() {
         let mut session = Session::new(&Config::default());
-        for i in 0..12 {
+        for i in 0..32 {
             session.messages.push(Message::Assistant {
                 text: format!("Turn {i}"),
                 reasoning: String::new(),
@@ -4538,7 +4558,7 @@ mod tests {
                     before: Some("old".into()),
                     after: Some("new".into()),
                     diff: "--- a/f\n+++ b/f\n-old\n+new\n".into(),
-                    reverted: i == 11,
+                    reverted: i == 31,
                 }],
                 file_change_workspace: None,
             });
@@ -4550,7 +4570,7 @@ mod tests {
             };
             let change = &file_changes[0];
             assert!(!change.diff.is_empty());
-            if i < 2 || i == 11 {
+            if i < 2 || i == 31 {
                 assert!(change.before.is_none() && change.after.is_none());
             } else {
                 assert!(change.before.is_some() && change.after.is_some());

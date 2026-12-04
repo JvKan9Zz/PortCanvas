@@ -321,7 +321,7 @@ impl Session {
     }
 
     pub fn prune_revert_snapshots(&mut self) -> bool {
-        const MAX_REVERT_SNAPSHOT_TURNS: usize = 10;
+        const MAX_REVERT_SNAPSHOT_TURNS: usize = 30;
         let mut kept_turns = 0usize;
         let mut changed = false;
         for message in self.messages.iter_mut().rev() {
@@ -346,7 +346,7 @@ impl Session {
     }
 
     fn needs_snapshot_pruning(&self) -> bool {
-        const MAX_REVERT_SNAPSHOT_TURNS: usize = 10;
+        const MAX_REVERT_SNAPSHOT_TURNS: usize = 30;
         let mut kept_turns = 0usize;
         for message in self.messages.iter().rev() {
             if let Message::Assistant { file_changes, .. } = message {

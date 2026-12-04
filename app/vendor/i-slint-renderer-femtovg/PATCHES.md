@@ -2,7 +2,7 @@
 
 Source: i-slint-renderer-femtovg 1.15.1 from crates.io, matching the locked Slint release.
 Original source and license texts are retained. Local renderer changes are in
-`itemrenderer.rs`, `images.rs` and `lib.rs`.
+`itemrenderer.rs`, `images.rs`, `lib.rs`, `macos_fonts.rs` and `windows_fonts.rs`.
 
 Backported [Slint PR #11335](https://github.com/slint-ui/slint/pull/11335),
 commit 120159a0dad0addabb2018cca68cbff7557fb53e, to the 1.15.1 glyph API.
@@ -30,4 +30,14 @@ releases also resolve `PingFang SC` to the reserved `hvgl`-only `PingFangUI.ttc`
 `PingFangSC-Regular`), validates that faces expose renderable vector outlines
 before registering them into Slint's shared `fontique` collection and CJK fallback
 maps, and enforces outline renderability in `verify_macos_cjk_glyphs`.
+On Windows, `itemrenderer.rs` rounds per-glyph horizontal positions (`glyph.x`)
+to whole physical pixels so DirectWrite grid-fitted glyph bitmaps map 1:1 to screen
+pixels without fractional horizontal blur, snaps offscreen FBO layer origins and
+translate-only layer blits (`visit_clip` rounded-rect clip layers and
+`render_and_blend_layer`) to whole physical pixels so `GL_LINEAR` compositing never
+resamples text and borders inside clipped rounded cards at fractional DPI coordinates,
+and `windows_fonts.rs` queries the active
+Windows system UI font (`NONCLIENTMETRICSW.lfMessageFont`) while registering the
+system CJK UI font into `fontique`'s `Latn`/`Zyyy`/`Hani` fallback maps so fullwidth
+CJK punctuation following ASCII text (`API Key（...）`) never renders as tofu.
 Source licenses remain under LICENSES/.

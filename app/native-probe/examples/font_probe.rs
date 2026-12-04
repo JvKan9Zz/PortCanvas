@@ -6,10 +6,12 @@ use glow::HasContext;
 slint::slint! {
     export component FontProbe inherits Window {
         title:"PortCanvas font raster probe";width:680px;height:270px;
-        background:#ffffff;default-font-family:"Microsoft YaHei UI";
+        background:#ffffff;
+        in property <string> system-font:"";
+        default-font-family:root.system-font;
         for offset[index] in [0.0,0.25,0.5,0.75]:Text {
             x:40px+offset*1phx;y:20px+index*60px;
-            width:620px;height:48px;text:"设备连接与管理 1024 MiB";
+            width:620px;height:48px;text:"设备连接与管理（API Key）1024 MiB";
             color:#182333;font-size:31phx;font-weight:700;vertical-alignment:top;
         }
     }
@@ -19,7 +21,11 @@ fn main()->Result<()> {
     let name=std::env::var("WCS_FONT_CASE").context("explicit WCS_FONT_CASE required")?;
     anyhow::ensure!(name.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'),"case name must be simple");
     slint::BackendSelector::new().backend_name("winit".into()).renderer_name("femtovg".into()).select()?;
-    let ui=FontProbe::new()?;let weak=ui.as_weak();let timer=slint::Timer::default();
+    let windows_font = i_slint_renderer_femtovg::register_windows_system_ui_font();
+    let ui=FontProbe::new()?;
+    if let Some(family) = windows_font {
+        ui.set_system_font(family.into());
+    }let weak=ui.as_weak();let timer=slint::Timer::default();
     let report_path=proof.join(format!("{name}.json"));let captured=Rc::new(Cell::new(false));
     ui.window().set_rendering_notifier(move|state,api|{
         if !matches!(state,slint::RenderingState::AfterRendering)||captured.replace(true){return;}

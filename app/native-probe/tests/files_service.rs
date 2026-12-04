@@ -401,16 +401,36 @@ async fn assistant_remote_sftp_write_edit_upload_download_delete_diff_conflict_a
         .is_err());
     assert_eq!(std::fs::read_to_string(etc_dir.join("hosts"))?, "127.0.0.1 localhost\n");
 
-    // 2. match_program & delete_remote_file always require approval even in Full mode.
+    // 2. match_program requires approval in Smart mode, auto-runs in Full mode.
     let edit_match = ToolRequest::parse(
         "edit_remote_file",
         json!({"path": "/match_program/fight.py", "old": "speed = 10", "new": "speed = 99"}),
     )?;
     assert!(edit_match
-        .execute_workbench(&bridge, Permission::Full, false, &cancel)
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
         .await
         .is_err());
     assert_eq!(std::fs::read_to_string(match_dir.join("fight.py"))?, "speed = 10\n");
+
+    // 2b. Remote read tools work directly with absolute paths & benign dotfiles without opening Files page.
+    let no_folder_bridge = ServicesWorkbench::new(Arc::clone(&services));
+    std::fs::write(selected.join(".bashrc"), "export PATH=$PATH:/opt/bin\n")?;
+    let list_abs = ToolRequest::parse("list_remote_files", json!({"path": "/project"}))?;
+    let listing = list_abs
+        .execute_workbench(&no_folder_bridge, Permission::Smart, false, &cancel)
+        .await?;
+    assert!(listing.output().contains(".bashrc") && listing.output().contains("settings.txt"));
+    let read_dot = ToolRequest::parse("read_remote_file", json!({"path": "/project/.bashrc"}))?;
+    let dot_out = read_dot
+        .execute_workbench(&no_folder_bridge, Permission::Smart, false, &cancel)
+        .await?;
+    assert!(dot_out.output().contains("export PATH"));
+    std::fs::write(selected.join(".env"), "API_KEY=secret\n")?;
+    let read_env = ToolRequest::parse("read_remote_file", json!({"path": "/project/.env"}))?;
+    assert!(read_env
+        .execute_workbench(&no_folder_bridge, Permission::Full, true, &cancel)
+        .await
+        .is_err());
 
     // 3. Normal remote edit & write succeed in Smart mode and populate TurnFileTracker.
     let edit_normal = ToolRequest::parse(
@@ -491,15 +511,15 @@ async fn assistant_remote_sftp_write_edit_upload_download_delete_diff_conflict_a
         "uploaded-payload\n"
     );
 
-    // 7. Delete remote file requires explicit approval.
+    // 7. Delete remote file requires explicit approval in Smart mode, auto-runs in Full mode.
     let delete_req = ToolRequest::parse("delete_remote_file", json!({"path": "uploaded.txt"}))?;
     assert!(delete_req
-        .execute_workbench(&bridge, Permission::Full, false, &cancel)
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
         .await
         .is_err());
     assert!(selected.join("uploaded.txt").exists());
     delete_req
-        .execute_workbench(&bridge, Permission::Full, true, &cancel)
+        .execute_workbench(&bridge, Permission::Full, false, &cancel)
         .await?;
     assert!(!selected.join("uploaded.txt").exists());
 
@@ -526,12 +546,12 @@ async fn assistant_ai_terminal_executes_in_dedicated_tab_and_stops_with_ctrl_c()
         .await
         .is_err());
     assert!(run_req
-        .execute_workbench(&bridge, Permission::Full, false, &cancel)
+        .execute_workbench(&bridge, Permission::AskAll, false, &cancel)
         .await
         .is_err());
 
     let out = run_req
-        .execute_workbench(&bridge, Permission::Smart, true, &cancel)
+        .execute_workbench(&bridge, Permission::Full, false, &cancel)
         .await?;
     let payload: Value = serde_json::from_str(out.output())?;
     assert_eq!(payload["terminalTab"], "ai");

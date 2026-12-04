@@ -30,14 +30,16 @@ export component FilePane inherits Rectangle {
     border-radius:16px;border-width:1px;border-color:AppColors.edge;background:AppColors.card;
     horizontal-stretch:1;preferred-width:0px;
     VerticalBox {padding:0px;spacing:6px;
-    HorizontalBox {height:48px;vertical-stretch:0;padding:12px;spacing:8px;
-        Image {width:17px;height:17px;horizontal-stretch:0;source:root.remote?@image-url("icons/files.svg"):@image-url("icons/desktop.svg");colorize:AppColors.accent;}
-        ActivityIndicator {active:root.loading;}
-        Text {text:root.tr(root.remote?"远端设备":"本地电脑",root.english);color:AppColors.ink;font-weight:AppColors.bold-weight;vertical-alignment:center;}
+    HorizontalBox {height:48px;vertical-stretch:0;padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:0px;spacing:8px;
+        VerticalLayout {alignment:center;horizontal-stretch:0;
+            Image {width:17px;height:17px;source:root.remote?@image-url("icons/files.svg"):@image-url("icons/desktop.svg");colorize:AppColors.accent;}
+        }
+        Text {text:root.tr(root.remote?"远端设备":"本地电脑",root.english);color:AppColors.ink;font-weight:AppColors.bold-weight;vertical-alignment:center;horizontal-stretch:0;}
+        if root.loading:VerticalLayout {alignment:center;horizontal-stretch:0;ActivityIndicator {active:true;}}
         Rectangle {horizontal-stretch:1;background:transparent;}
-        if root.remote&&!root.connected:Button {text:root.tr("连接设备",root.english);clicked=>{root.action("connect");}}
-        if root.remote&&root.connected:Button {text:root.tr("删除",root.english);icon:@image-url("icons/trash.svg");has-icon:true;danger:true;enabled:root.enabled&&root.selected-count>0;clicked=>{root.action("delete");}}
-        if !root.remote:Button {text:root.tr("选择目录",root.english);enabled:root.enabled;clicked=>{root.action("choose");}}
+        if root.remote&&!root.connected:VerticalLayout {alignment:center;horizontal-stretch:0;Button {text:root.tr("连接设备",root.english);clicked=>{root.action("connect");}}}
+        if root.remote&&root.connected:VerticalLayout {alignment:center;horizontal-stretch:0;Button {text:root.tr("删除",root.english);icon:@image-url("icons/trash.svg");has-icon:true;danger:true;enabled:root.enabled&&root.selected-count>0;clicked=>{root.action("delete");}}}
+        if !root.remote:VerticalLayout {alignment:center;horizontal-stretch:0;Button {text:root.tr("选择目录",root.english);enabled:root.enabled;clicked=>{root.action("choose");}}}
     }
     Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
     HorizontalBox {height:32px;vertical-stretch:0;padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:0px;spacing:4px;
