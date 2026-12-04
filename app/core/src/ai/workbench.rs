@@ -1,6 +1,6 @@
 use self::FrameSource::*;
 use super::{
-    redact, remote::execute_remote_control, Permission, RemoteFolder, ToolContext, ToolRequest,
+    redact, remote::execute_remote_control, RemoteFolder, ToolContext, ToolRequest,
     TurnFileTracker, WorkbenchObservation,
 };
 use crate::{
@@ -455,7 +455,7 @@ impl WorkbenchBridge for ServicesWorkbench {
                     timeout_seconds,
                 } => {
                     ensure!(
-                        observation.approved(),
+                        observation.authorized(),
                         "终端命令必须经用户明确确认后方可执行。"
                     );
                     let command_trimmed = command.trim();
@@ -514,7 +514,7 @@ impl WorkbenchBridge for ServicesWorkbench {
                     };
                     terminal.write(terminal_id, wire).await?;
 
-                    let timeout = Duration::from_secs(timeout_seconds.unwrap_or(15).clamp(1, 60));
+                    let timeout = Duration::from_secs(timeout_seconds.unwrap_or(30).clamp(1, 600));
                     let deadline = tokio::time::Instant::now() + timeout;
                     let mut raw_output: Vec<u8> = Vec::new();
                     let mut completed = false;
@@ -625,13 +625,15 @@ impl WorkbenchBridge for ServicesWorkbench {
                 | ToolRequest::ReadRemoteFile { .. }
                 | ToolRequest::SearchRemoteFile { .. }
                 | ToolRequest::PreviewRemoteEdit { .. } => {
-                    let folder = self
-                        .remote_folder
-                        .as_ref()
-                        .context("请先在文件页打开已连接设备的文件夹。")?;
-                    let text = folder
-                        .execute(&services.devices, request, Permission::AskAll, true, cancel)
-                        .await?;
+                    let text = super::remote::execute_remote_read(
+                        &services.devices,
+                        self.remote_folder.as_ref(),
+                        request,
+                        observation.permission(),
+                        observation.approved(),
+                        cancel,
+                    )
+                    .await?;
                     return Ok(WorkbenchOutput::text(text));
                 }
                 ToolRequest::WriteRemoteFile { .. }
@@ -644,7 +646,7 @@ impl WorkbenchBridge for ServicesWorkbench {
                         self.remote_folder.as_ref(),
                         self.workspace.as_ref(),
                         request,
-                        observation.approved(),
+                        observation.authorized(),
                         self.tracker.as_ref(),
                         cancel,
                     )

@@ -197,11 +197,15 @@ pub fn run() -> Result<()> {
             .build()?,
     );
     let macos_font = i_slint_renderer_femtovg::register_macos_system_cjk_fonts();
+    let windows_font = i_slint_renderer_femtovg::register_windows_system_ui_font();
     let ui = Workbench::new()?;
     #[cfg(windows)]
     crate::windows_chrome::install(&ui)?;
     if let Some(family) = macos_font {
         ui.set_macos_font_family(family.into());
+    }
+    if let Some(family) = windows_font {
+        ui.set_windows_font_family(family.into());
     }
     ui.set_native_macos(cfg!(target_os="macos"));
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -1119,4 +1123,20 @@ pub fn run() -> Result<()> {
     }
     result?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_font_tests {
+    #[test]
+    fn windows_system_ui_font_and_fallbacks_cover_mixed_ascii_and_fullwidth_cjk() {
+        let os_font = i_slint_renderer_femtovg::register_windows_system_ui_font()
+            .expect("Windows NONCLIENTMETRICSW.lfMessageFont must resolve");
+        let sample = "输入 API Key（本机 Ollama 可留空）：设备连接与管理，测试。1024 MiB";
+        i_slint_renderer_femtovg::verify_windows_ui_glyphs(&os_font, sample)
+            .expect("OS default UI font must render mixed ASCII + fullwidth CJK without tofu");
+        i_slint_renderer_femtovg::verify_windows_ui_glyphs("Segoe UI", sample)
+            .expect("Segoe UI + registered fallbacks must cover fullwidth CJK punctuation");
+        i_slint_renderer_femtovg::verify_windows_ui_glyphs("Consolas", sample)
+            .expect("Consolas + registered fallbacks must cover fullwidth CJK punctuation");
+    }
 }

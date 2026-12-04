@@ -17,9 +17,9 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
-const MAX_REMOTE_TEXT_BYTES: usize = 1024 * 1024;
+const MAX_REMOTE_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REMOTE_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
-const MAX_REMOTE_SNAPSHOT_BYTES: usize = 128 * 1024;
+const MAX_REMOTE_SNAPSHOT_BYTES: usize = 256 * 1024;
 
 pub fn is_forbidden_linux_system_path(path: &str) -> bool {
     let mut parts: Vec<&str> = Vec::new();
@@ -147,114 +147,155 @@ impl RemoteFolder {
         approved: bool,
         cancel: &CancellationToken,
     ) -> Result<String> {
+        execute_remote_read(devices, Some(self), request, permission, approved, cancel).await
+    }
+}
+
+pub(crate) async fn execute_remote_read(
+    devices: &DeviceManager,
+    folder: Option<&RemoteFolder>,
+    request: &ToolRequest,
+    permission: Permission,
+    approved: bool,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    ensure!(
+        approved || request.approval_with_remote(permission, folder) == Approval::Automatic,
+        "此工具须经批准后执行。"
+    );
+    let (path, operation) = match request {
+        ToolRequest::ListRemoteFiles { path } => (path.as_str(), RemoteRead::List),
+        ToolRequest::ReadRemoteFile {
+            path,
+            start_line,
+            lines,
+        } => (
+            path.as_str(),
+            RemoteRead::Lines { start: start_line.unwrap_or(1), count: lines.unwrap_or(200) },
+        ),
+        ToolRequest::SearchRemoteFile { path, query } => {
+            ensure!(!query.is_empty() && query.len() <= 1024, "请输入 1–1024 字节的搜索词。");
+            (path.as_str(), RemoteRead::Search(query))
+        }
+        ToolRequest::PreviewRemoteEdit { path, old, new } => {
+            ensure!(!path.is_empty() && !path.chars().any(char::is_control), "请选择有效的远端文件。");
+            ensure!(!old.is_empty(), "请提供要替换的原文。");
+            ensure!(
+                old.len() <= 512 * 1024 && new.len() <= 512 * 1024 && !old.contains('\0') && !new.contains('\0'),
+                "请选择 512 KiB 以内的文本改动。"
+            );
+            (path.as_str(), RemoteRead::Preview { old, new })
+        }
+        _ => anyhow::bail!("该工具不用于访问远端文件。"),
+    };
+    let (generation, connection) = devices.connection_with_generation()?;
+    let (check_root, resolved_target) = if path.is_empty() {
+        if let Some(folder) = folder {
+            ensure!(
+                generation == folder.generation,
+                "设备连接已变化，请重新选择设备文件夹。"
+            );
+            (Some(folder.root.clone()), Some(folder.root.clone()))
+        } else {
+            ensure!(
+                matches!(operation, RemoteRead::List),
+                "请提供远端文件路径，或先在文件页打开设备文件夹。"
+            );
+            (None, None)
+        }
+    } else if path.starts_with('/') {
+        let target = resolve_remote_path(folder, path, false)?;
+        (None, Some(target))
+    } else {
+        let folder = folder.context("请提供远端绝对路径，或先在文件页打开已连接设备的文件夹。")?;
         ensure!(
-            approved || request.approval(permission) == Approval::Automatic,
-            "此工具须经批准后执行。"
+            generation == folder.generation,
+            "设备连接已变化，请重新选择设备文件夹。"
         );
-        let (path, operation) = match request {
-            ToolRequest::ListRemoteFiles { path } => (path.as_str(), RemoteRead::List),
-            ToolRequest::ReadRemoteFile {
-                path,
-                start_line,
-                lines,
-            } => (
-                path.as_str(),
-                RemoteRead::Lines { start: start_line.unwrap_or(1), count: lines.unwrap_or(200) },
-            ),
-            ToolRequest::SearchRemoteFile { path, query } => {
-                ensure!(!query.is_empty() && query.len() <= 1024, "请输入 1–1024 字节的搜索词。");
-                (path.as_str(), RemoteRead::Search(query))
-            }
-            ToolRequest::PreviewRemoteEdit { path, old, new } => {
-                ensure!(!path.is_empty() && !path.chars().any(char::is_control), "请选择有效的远端文件。");
-                ensure!(!old.is_empty(), "请提供要替换的原文。");
-                ensure!(
-                    old.len() <= 128 * 1024 && new.len() <= 128 * 1024 && !old.contains('\0') && !new.contains('\0'),
-                    "请选择 128 KiB 以内的文本改动。"
-                );
-                (path.as_str(), RemoteRead::Preview { old, new })
-            }
-            _ => anyhow::bail!("该工具不用于访问远端文件。"),
-        };
         ensure!(
-            path.is_empty() || allowed_parts(path),
+            allowed_parts(path),
             "请使用所选设备文件夹内的相对路径。"
         );
-        let (generation, connection) = devices.connection_with_generation()?;
-        ensure!(
-            generation == self.generation,
-            "设备连接已变化，请重新选择设备文件夹。"
-        );
-        let target = if path.is_empty() {
-            self.root.clone()
-        } else {
-            format!("{}/{path}", self.root)
-        };
-        let read = async {
-            let session = connection.sftp().await?;
-            let result = async {
-                let canonical_root = session.canonicalize(self.root.as_str()).await?;
-                let canonical_target = session.canonicalize(target.as_str()).await?;
-                ensure!(
-                    canonical_root == self.root && canonical_target == target,
-                    "无法操作链接路径。"
-                );
-                let metadata = session.symlink_metadata(target.as_str()).await?;
-                if !matches!(operation, RemoteRead::List) {
-                    ensure!(metadata.file_type().is_file(), "请选择远端普通文件。");
-                    let mut bytes = Vec::new();
-                    let file = session.open(target.as_str()).await?;
-                    let mut file = BufReader::new(file).take(2 * 1024 * 1024 + 1);
-                    file.read_to_end(&mut bytes).await?;
-                    ensure!(bytes.len() <= 2 * 1024 * 1024, "远端文件超过 2 MiB。");
-                    let text =
-                        std::str::from_utf8(&bytes).context("请选择 UTF-8 编码的远端文本文件。")?;
-                    ensure!(!text.contains('\0'), "请选择远端文本文件。");
-                    if let RemoteRead::Preview { old, new } = operation {
-                        return preview_edit(path, text, old, new);
+        (Some(folder.root.clone()), Some(format!("{}/{path}", folder.root)))
+    };
+    let read = async {
+        let session = connection.sftp().await?;
+        let result = async {
+            let target = match resolved_target {
+                Some(target) => {
+                    if let Some(root) = check_root.as_deref() {
+                        let canonical_root = session.canonicalize(root).await?;
+                        ensure!(canonical_root == root, "无法操作链接路径。");
                     }
-                    let text = redact(text);
-                    let output = match operation {
-                        RemoteRead::Lines { start, count } => text.lines()
-                            .skip(start.max(1) - 1).take(count.clamp(1, 500))
-                            .collect::<Vec<_>>().join("\n"),
-                        RemoteRead::Search(query) => text.lines().enumerate()
-                            .filter(|(_, line)| line.contains(query)).take(100)
-                            .map(|(index, line)| format!("{} | {line}", index + 1))
-                            .collect::<Vec<_>>().join("\n"),
-                        RemoteRead::List | RemoteRead::Preview { .. } => unreachable!(),
-                    };
-                    Ok(output.chars().take(64 * 1024).collect())
-                } else {
-                    ensure!(metadata.is_dir(), "请选择远端文件夹。");
-                    let names: Vec<_> = session
-                        .read_dir(target.as_str())
-                        .await?
-                        .filter_map(|entry| {
-                            let name = entry.file_name();
-                            (allowed_parts(&name) && !entry.file_type().is_symlink())
-                                .then_some(name)
-                        })
-                        .take(256)
-                        .collect();
-                    Ok(redact(&names.join("\n")))
+                    let canonical_target = session.canonicalize(target.as_str()).await?;
+                    ensure!(canonical_target == target, "无法操作链接路径。");
+                    target
                 }
+                None => {
+                    let home = session.canonicalize(".").await?;
+                    let trimmed = home.trim_end_matches('/');
+                    ensure!(
+                        trimmed.starts_with('/') && (trimmed.len() == 1 || allowed_parts(&trimmed[1..])),
+                        "无法解析远端主目录。"
+                    );
+                    trimmed.to_owned()
+                }
+            };
+            let metadata = session.symlink_metadata(target.as_str()).await?;
+            if !matches!(operation, RemoteRead::List) {
+                ensure!(metadata.file_type().is_file(), "请选择远端普通文件。");
+                let mut bytes = Vec::new();
+                let file = session.open(target.as_str()).await?;
+                let mut file = BufReader::new(file).take(MAX_REMOTE_TEXT_BYTES as u64 + 1);
+                file.read_to_end(&mut bytes).await?;
+                ensure!(bytes.len() <= MAX_REMOTE_TEXT_BYTES, "远端文件超过 4 MiB。");
+                let text =
+                    std::str::from_utf8(&bytes).context("请选择 UTF-8 编码的远端文本文件。")?;
+                ensure!(!text.contains('\0'), "请选择远端文本文件。");
+                if let RemoteRead::Preview { old, new } = operation {
+                    return preview_edit(path, text, old, new);
+                }
+                let text = redact(text);
+                let output = match operation {
+                    RemoteRead::Lines { start, count } => text.lines()
+                        .skip(start.max(1) - 1).take(count.clamp(1, 2000))
+                        .collect::<Vec<_>>().join("\n"),
+                    RemoteRead::Search(query) => text.lines().enumerate()
+                        .filter(|(_, line)| line.contains(query)).take(500)
+                        .map(|(index, line)| format!("{} | {line}", index + 1))
+                        .collect::<Vec<_>>().join("\n"),
+                    RemoteRead::List | RemoteRead::Preview { .. } => unreachable!(),
+                };
+                Ok(output.chars().take(256 * 1024).collect())
+            } else {
+                ensure!(metadata.is_dir(), "请选择远端文件夹。");
+                let names: Vec<_> = session
+                    .read_dir(target.as_str())
+                    .await?
+                    .filter_map(|entry| {
+                        let name = entry.file_name();
+                        (allowed_parts(&name) && !entry.file_type().is_symlink())
+                            .then_some(name)
+                    })
+                    .take(1000)
+                    .collect();
+                Ok(redact(&names.join("\n")))
             }
-            .await;
-            let _ = session.close().await;
-            result
-        };
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-            result = tokio::time::timeout(Duration::from_secs(15), read) => result.context("读取设备文件超时。")?,
-        }?;
-        ensure!(
-            devices.generation() == generation,
-            "设备连接已变化，请重新选择设备文件夹。"
-        );
-        Ok(result)
-    }
+        }
+        .await;
+        let _ = session.close().await;
+        result
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
+        result = tokio::time::timeout(Duration::from_secs(30), read) => result.context("读取设备文件超时。")?,
+    }?;
+    ensure!(
+        devices.generation() == generation,
+        "设备连接已变化，请重新选择设备文件夹。"
+    );
+    Ok(result)
 }
 
 fn preview_edit(path: &str, before: &str, old: &str, new: &str) -> Result<String> {
@@ -266,7 +307,7 @@ fn preview_edit(path: &str, before: &str, old: &str, new: &str) -> Result<String
         return Ok("拟议内容与远端文件相同。".into());
     }
     let output = format!("远端改动预览，文件未修改。\n--- a/{path}\n+++ b/{path}\n{hunks}");
-    ensure!(output.len() <= 64 * 1024, "改动预览超过 64 KiB，请缩小改动范围。");
+    ensure!(output.len() <= 256 * 1024, "改动预览超过 256 KiB，请缩小改动范围。");
     Ok(output)
 }
 
@@ -371,7 +412,7 @@ pub(crate) async fn execute_remote_control(
                 );
                 ensure!(
                     content.len() <= MAX_REMOTE_TEXT_BYTES && !content.contains('\0'),
-                    "远端写入内容须为 1 MiB 以内的文本。"
+                    "远端写入内容须为 4 MiB 以内的文本。"
                 );
                 ensure!(
                     redact(content) == *content && !contains_private_key(content.as_bytes()),
@@ -422,7 +463,7 @@ pub(crate) async fn execute_remote_control(
                         && new.len() <= MAX_REMOTE_TEXT_BYTES
                         && !old.contains('\0')
                         && !new.contains('\0'),
-                    "远端编辑内容须为 1 MiB 以内的文本。"
+                    "远端编辑内容须为 4 MiB 以内的文本。"
                 );
                 ensure!(
                     redact(new) == *new && !contains_private_key(new.as_bytes()),
@@ -720,17 +761,21 @@ pub async fn revert_remote_changes(
 
 fn allowed_parts(path: &str) -> bool {
     path.split('/').all(|part| {
-        let lower = part.to_ascii_lowercase();
+        let lower = part.trim_end_matches([' ', '.']).to_ascii_lowercase();
         !part.is_empty()
-            && !part.starts_with('.')
+            && part != "."
+            && part != ".."
             && !part.contains(['\0', '\\'])
             && !matches!(
                 lower.as_str(),
-                "shadow" | "gshadow" | "passwd" | "credentials" | "secrets" | "private"
-                    | "devices.json" | "channels.json" | "password.txt"
+                ".ssh" | ".gnupg" | ".env" | "shadow" | "gshadow" | "passwd" | "credentials"
+                    | "secrets" | "private" | "devices.json" | "channels.json" | "password.txt"
+                    | "passphrase.txt" | "keyring" | "id_rsa" | "id_dsa" | "id_ecdsa"
+                    | "id_ed25519"
             )
+            && !lower.starts_with(".env.")
             && !lower.starts_with("id_")
-            && ![".key", ".pem", ".pfx", ".ppk", ".p12"]
+            && ![".key", ".pem", ".pfx", ".ppk", ".p12", ".kdbx"]
                 .iter()
                 .any(|suffix| lower.ends_with(suffix))
     })
@@ -744,8 +789,13 @@ mod tests {
     fn selected_remote_roots_and_relative_paths_exclude_credential_files() {
         assert!(RemoteFolder::new(3, "/home/operator/project/").is_some());
         assert!(allowed_parts("source/module.rs"));
+        assert!(allowed_parts(".bashrc"));
+        assert!(allowed_parts(".config/app/settings.toml"));
+        assert!(allowed_parts(".gitignore"));
+        assert!(allowed_parts(".ros/log.txt"));
         for path in [
-            "../outside.txt", "/absolute", ".ssh/config", "private/debug.txt",
+            "../outside.txt", "/absolute", ".ssh/config", ".gnupg/secring.gpg",
+            ".env", "project/.env.local", "private/debug.txt",
             "keys/id_ed25519", "project/Channels.json", "project/export.P12",
             "secrets/note.txt", "keys\\public.txt", "source//main.rs",
         ] {

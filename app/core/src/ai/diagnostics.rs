@@ -10,9 +10,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const TEXT_LIMIT: usize = 64 * 1024;
+const TEXT_LIMIT: usize = 256 * 1024;
 const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
-const READ_LIMIT: usize = 64 * 1024;
+const READ_LIMIT: usize = 256 * 1024;
 const FIELD: &str = r"password|passphrase|(?:[a-z0-9]+[_-])*api[_-]?key(?:[_-]?sealed)?|encrypted[_-]?secret|access[_-]?token|authorization|client[_-]?secret|private[_-]?key";
 static CREDENTIAL_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i)^(?:{FIELD})$")).expect("valid credential key pattern"));
@@ -297,7 +297,7 @@ fn ensure_readable(path: &Path) -> Result<()> {
 pub(crate) fn list(path: &Path) -> Result<String> {
     ensure_readable(path)?;
     let mut names = Vec::new();
-    for entry in fs::read_dir(path)?.take(257) {
+    for entry in fs::read_dir(path)?.take(1001) {
         let entry = entry?;
         let meta = fs::symlink_metadata(entry.path())?;
         if !is_link(&meta) && !sensitive(&entry.path()) {
@@ -309,8 +309,8 @@ pub(crate) fn list(path: &Path) -> Result<String> {
         }
     }
     names.sort_unstable();
-    if names.len() > 256 {
-        names.truncate(256);
+    if names.len() > 1000 {
+        names.truncate(1000);
         names.push("[目录列表已截断]".into());
     }
     Ok(redact(&names.join("\n")))
@@ -334,7 +334,7 @@ pub(crate) fn read_lines(path: &Path, start_line: usize, lines: usize) -> Result
     // Include the preceding line for fields whose value is on a separate line.
     let preceding = start.saturating_sub(1).max(1);
     let mut private_key = false;
-    for line_no in 1..start + lines.clamp(1, 500) {
+    for line_no in 1..start + lines.clamp(1, 2000) {
         let mut raw = Vec::new();
         let read = (&mut file)
             .take(READ_LIMIT as u64 + 1)

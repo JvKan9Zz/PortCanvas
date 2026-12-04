@@ -4,7 +4,7 @@ slint::slint! {
     export component ProbeWindow inherits Window {
         title:"PortCanvas · Native probe";
         preferred-width:1000px;preferred-height:720px;min-width:860px;min-height:600px;
-        default-font-family:"Microsoft YaHei UI";default-font-size:14px;
+        default-font-size:14px;
         background:#f3f5f8;
         init=>{Palette.color-scheme=ColorScheme.light;}
         in property <[TerminalCell]> cells;

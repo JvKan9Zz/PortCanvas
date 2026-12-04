@@ -22,6 +22,7 @@ pub enum Approval {
 
 pub struct WorkbenchObservation<'a> {
     request: &'a ToolRequest,
+    permission: Permission,
     approved: bool,
 }
 
@@ -30,8 +31,16 @@ impl WorkbenchObservation<'_> {
         self.request
     }
 
+    pub fn permission(&self) -> Permission {
+        self.permission
+    }
+
     pub fn approved(&self) -> bool {
         self.approved
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.approved || self.permission == Permission::Full
     }
 }
 
@@ -290,10 +299,16 @@ impl ToolRequest {
         permission: Permission,
         remote: Option<&super::RemoteFolder>,
     ) -> Approval {
-        if permission == Permission::AskAll || self.high_risk_with_remote(remote) {
-            Approval::Required
-        } else {
-            Approval::Automatic
+        match permission {
+            Permission::AskAll => Approval::Required,
+            Permission::Smart => {
+                if self.high_risk_with_remote(remote) {
+                    Approval::Required
+                } else {
+                    Approval::Automatic
+                }
+            }
+            Permission::Full => Approval::Automatic,
         }
     }
 
@@ -311,6 +326,7 @@ impl ToolRequest {
         );
         let observation = WorkbenchObservation {
             request: self,
+            permission,
             approved,
         };
         tokio::select! {
@@ -635,19 +651,25 @@ impl ToolContext {
                 search(&self.read_workspace_path(path)?, query)?
             }
             ToolRequest::WriteWorkspaceFile { path, content } => {
-                ensure!(content.len() <= 1024 * 1024, "工具单次最多可写入 1 MiB。");
+                ensure!(content.len() <= 4 * 1024 * 1024, "工具单次最多可写入 4 MiB。");
                 let path = self.writable(path, true)?;
-                ensure!(approved || !is_match_program(&path), "比赛程序目录中的改动须经批准。");
+                ensure!(
+                    approved || permission == Permission::Full || !is_match_program(&path),
+                    "比赛程序目录中的改动须经批准。"
+                );
                 self.apply_workspace_edit(&path, Some(content), tracker)?;
                 "文件已保存。".into()
             }
             ToolRequest::EditWorkspaceFile { path, old, new } => {
                 let path = self.writable(path, false)?;
-                ensure!(approved || !is_match_program(&path), "比赛程序目录中的改动须经批准。");
+                ensure!(
+                    approved || permission == Permission::Full || !is_match_program(&path),
+                    "比赛程序目录中的改动须经批准。"
+                );
                 ensure!(!old.is_empty(), "请提供要替换的原文。");
                 ensure!(
-                    fs::metadata(&path)?.len() <= 1024 * 1024 && new.len() <= 1024 * 1024,
-                    "工具单次最多可编辑 1 MiB。"
+                    fs::metadata(&path)?.len() <= 4 * 1024 * 1024 && new.len() <= 4 * 1024 * 1024,
+                    "工具单次最多可编辑 4 MiB。"
                 );
                 let revised = replace_unique(fs::read_to_string(&path)?, old, new)?;
                 self.apply_workspace_edit(&path, Some(&revised), tracker)?;
@@ -736,13 +758,23 @@ impl ToolSpec {
                 spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]),
                 spec(
                     "run_terminal_command",
-                    "Run a command or launch a program in the dedicated background 'AI Terminal' tmux tab. Always requires explicit user confirmation before executing.",
+                    "Run a command or launch a program in the dedicated background 'AI Terminal' tmux tab. Default timeout 30s, max 600s. Requires explicit confirmation in Smart/AskAll modes; auto-runs in Full mode.",
                     &[("command", "string", true), string("cwd"), ("timeout_seconds", "integer", false)],
                 ),
                 spec(
                     "stop_terminal_command",
                     "Send Ctrl+C (SIGINT) to interrupt the currently running command in the dedicated 'AI Terminal' tab.",
                     &[],
+                ),
+                spec(
+                    "search_remote_file",
+                    "Search one UTF-8 file on the connected device for a literal string. Accepts a remote absolute path or a relative path inside the opened remote folder.",
+                    &[("path", "string", true), ("query", "string", true)],
+                ),
+                spec(
+                    "preview_remote_edit",
+                    "Show a unified diff for one exact text replacement in an existing file on the connected device without writing. Accepts a remote absolute path or a relative path inside the opened remote folder.",
+                    &[("path", "string", true), ("old", "string", true), ("new", "string", true)],
                 ),
                 spec(
                     "write_remote_file",
@@ -756,7 +788,7 @@ impl ToolSpec {
                 ),
                 spec(
                     "delete_remote_file",
-                    "Delete one regular file on the connected Linux device over SFTP. Always requires explicit user confirmation; system directories are forbidden.",
+                    "Delete one regular file on the connected Linux device over SFTP. System directories are forbidden.",
                     &[("path", "string", true)],
                 ),
             ]);
@@ -773,10 +805,6 @@ impl ToolSpec {
                         &[("remote_path", "string", true), ("local_path", "string", true)],
                     ),
                 ]);
-            }
-            if remote_files {
-                specs.push(spec("search_remote_file", "Search one UTF-8 file in the selected remote folder for a literal string. Use a relative path.", &[("path", "string", true), ("query", "string", true)]));
-                specs.push(spec("preview_remote_edit", "Show a unified diff for one exact text replacement in an existing file in the selected remote folder. The preview does not write files. Use a relative path and preserve the original line endings.", &[("path", "string", true), ("old", "string", true), ("new", "string", true)]));
             }
             if snapshots {
                 specs.extend([
@@ -853,18 +881,25 @@ impl ToolSpec {
             ]);
         }
         if connected {
-            specs.push(spec(
-                "get_remote_device_status",
-                "Summarize the connected device's SSH and environment status.",
-                &[],
-            ));
-        }
-        if connected && remote_files {
             specs.extend([
-                spec("list_remote_files", "List files in the currently selected device folder in Files. Use a relative path.", &[optional_path]),
-                spec("read_remote_file", "Read redacted UTF-8 text in the selected device folder. Use a relative path.", &[path, start, lines]),
+                spec(
+                    "get_remote_device_status",
+                    "Summarize the connected device's SSH and environment status.",
+                    &[],
+                ),
+                spec(
+                    "list_remote_files",
+                    "List files in a remote directory on the connected device. Accepts a remote absolute path, a relative path inside the opened remote folder, or empty for the remote home/opened folder.",
+                    &[optional_path],
+                ),
+                spec(
+                    "read_remote_file",
+                    "Read redacted UTF-8 text from a file on the connected device. Accepts a remote absolute path or a relative path inside the opened remote folder.",
+                    &[path, start, lines],
+                ),
             ]);
         }
+        let _ = remote_files;
         if references {
             specs.push(spec(
                 "read_attachment",

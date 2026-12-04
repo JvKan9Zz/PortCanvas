@@ -53,6 +53,8 @@ mod images;
 mod itemrenderer;
 #[cfg(target_os = "macos")]
 mod macos_fonts;
+#[cfg(windows)]
+mod windows_fonts;
 #[cfg(feature = "opengl")]
 pub mod opengl;
 #[cfg(feature = "wgpu-28")]
@@ -68,6 +70,19 @@ pub fn register_macos_system_cjk_fonts() -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn verify_macos_cjk_glyphs(_family: &str, _sample: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub use windows_fonts::{register_windows_system_ui_font, verify_windows_ui_glyphs};
+
+#[cfg(not(windows))]
+pub fn register_windows_system_ui_font() -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn verify_windows_ui_glyphs(_family: &str, _sample: &str) -> Result<(), String> {
     Ok(())
 }
 

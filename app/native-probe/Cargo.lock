@@ -1710,8 +1710,6 @@ dependencies = [
 [[package]]
 name = "femtovg"
 version = "0.20.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35695993a8264f5dfa8facc135c003965cea40d83705b49e0f8c3a3b632a2171"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -1727,6 +1725,7 @@ dependencies = [
  "ttf-parser",
  "wasm-bindgen",
  "web-sys",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -4355,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "portcanvas-core"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4391,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "portcanvas-native-probe"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

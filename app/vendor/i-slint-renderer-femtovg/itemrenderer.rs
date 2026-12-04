@@ -985,7 +985,7 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GlyphRenderer for GLItemRendere
         let font_id = font_cache::FONT_CACHE.with(|cache| cache.borrow_mut().font(font));
 
         let glyphs_it = glyphs_it.map(|glyph| femtovg::PositionedGlyph {
-            x: glyph.x,
+            x: if cfg!(windows) { glyph.x.round() } else { glyph.x },
             y: (glyph.y + y_offset.get()).round(),
             glyph_id: glyph.id as u16,
         });

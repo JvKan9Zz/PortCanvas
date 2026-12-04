@@ -221,27 +221,31 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     }
     let delete = ToolRequest::parse("delete_workspace_file", json!({"path":"notes.txt"}))?;
     assert_eq!(delete.approval(Permission::Smart), Approval::Required);
+    assert_eq!(delete.approval(Permission::Full), Approval::Automatic);
     assert!(context.execute(&delete, Permission::Smart, false).is_err());
-    assert!(context.execute(&delete, Permission::Full, false).is_err());
-    context.execute(&delete, Permission::Full, true)?;
+    context.execute(&delete, Permission::Full, false)?;
     assert!(!dir.path().join("notes.txt").exists());
     let write = ToolRequest::parse(
         "write_workspace_file",
         json!({"path":"project/match_program/main.py","content":"pass"}),
     )?;
-    for permission in [Permission::AskAll, Permission::Smart, Permission::Full] {
+    for permission in [Permission::AskAll, Permission::Smart] {
         assert_eq!(write.approval(permission), Approval::Required);
         assert!(context.execute(&write, permission, false).is_err());
         assert!(!dir.path().join("project").exists());
     }
+    assert_eq!(write.approval(Permission::Full), Approval::Automatic);
     context.execute(&write, Permission::Smart, true)?;
     assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "pass");
     let edit = ToolRequest::parse(
         "edit_workspace_file",
         json!({"path":"project/match_program/main.py","old":"pass","new":"# saved"}),
     )?;
-    assert_eq!(edit.approval(Permission::Full), Approval::Required);
-    assert!(context.execute(&edit, Permission::Full, false).is_err());
+    assert_eq!(edit.approval(Permission::Smart), Approval::Required);
+    assert!(context.execute(&edit, Permission::Smart, false).is_err());
+    assert_eq!(edit.approval(Permission::Full), Approval::Automatic);
+    context.execute(&edit, Permission::Full, false)?;
+    assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "# saved");
     Ok(())
 }
 
@@ -267,7 +271,7 @@ fn text_image_and_large_attachments() -> Result<()> {
         matches!(Attachment::from_file(&log, &diagnostics)?.body, AttachmentBody::Text {text} if text.contains("visible") && !text.contains("synthetic-test-value"))
     );
     let large = dir.path().join("large.txt");
-    let sample = "ordinary text sample\n".repeat(4096) + "selected line\n";
+    let sample = "ordinary text sample\n".repeat(16_384) + "selected line\n";
     fs::write(&large, &sample)?;
     let attachment = Attachment::from_file(&large, &diagnostics)?;
     assert!(
@@ -276,7 +280,7 @@ fn text_image_and_large_attachments() -> Result<()> {
     );
     let read = ToolRequest::parse(
         "read_attachment",
-        json!({"attachment_id": attachment.id, "start_line": 4097, "lines": 1}),
+        json!({"attachment_id": attachment.id, "start_line": 16_385, "lines": 1}),
     )?;
     let context = ToolContext {
         diagnostics,
@@ -1525,9 +1529,13 @@ impl WorkbenchBridge for MockWorkbench {
 #[tokio::test]
 async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_gate() -> Result<()> {
     let all = ToolSpec::with_workbench(true, true, true, false, false, true);
+    let connected_only = ToolSpec::with_workbench(false, true, false, false, false, false);
     let offline = ToolSpec::with_workbench(false, false, false, false, false, false);
     assert_eq!(all.iter().filter(|spec| spec.name == "list_remote_files").count(), 1);
-    for name in ["search_remote_file", "preview_remote_edit", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
+    for name in ["list_remote_files", "read_remote_file", "search_remote_file", "preview_remote_edit"] {
+        assert!(connected_only.iter().any(|spec| spec.name == name), "{name} should be available once connected");
+    }
+    for name in ["list_remote_files", "read_remote_file", "search_remote_file", "preview_remote_edit", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
         assert!(!offline.iter().any(|spec| spec.name == name));
     }
     for denied in ["start_remote_program", "start_discovery", "call_plugin_action"] {
@@ -1717,7 +1725,7 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
 }
 
 #[tokio::test]
-async fn run_terminal_command_always_requires_approval_in_smart_and_full_modes() -> Result<()> {
+async fn run_terminal_command_requires_approval_in_smart_and_ask_all_and_auto_runs_in_full_mode() -> Result<()> {
     let bridge = MockWorkbench::default();
     let cancel = CancellationToken::new();
     let run_cmd = ToolRequest::parse(
@@ -1725,7 +1733,7 @@ async fn run_terminal_command_always_requires_approval_in_smart_and_full_modes()
         json!({"command": "python3 main.py", "cwd": "/home/bcsh/debug_program"}),
     )?;
     assert!(run_cmd.high_risk());
-    for permission in [Permission::Smart, Permission::Full, Permission::AskAll] {
+    for permission in [Permission::Smart, Permission::AskAll] {
         assert_eq!(run_cmd.approval(permission), Approval::Required);
         let before = bridge.0.load(Ordering::Relaxed);
         assert!(run_cmd
@@ -1734,6 +1742,7 @@ async fn run_terminal_command_always_requires_approval_in_smart_and_full_modes()
             .is_err());
         assert_eq!(bridge.0.load(Ordering::Relaxed), before);
     }
+    assert_eq!(run_cmd.approval(Permission::Full), Approval::Automatic);
 
     let stop_cmd = ToolRequest::parse("stop_terminal_command", json!({}))?;
     assert!(!stop_cmd.high_risk());
@@ -1744,7 +1753,7 @@ async fn run_terminal_command_always_requires_approval_in_smart_and_full_modes()
 }
 
 #[test]
-fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmation() -> Result<()> {
+fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smart_mode() -> Result<()> {
     use portcanvas_core::ai::{is_forbidden_linux_system_path, resolve_remote_path, RemoteFolder};
 
     for sys_path in [
@@ -1787,7 +1796,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmat
     );
     assert_eq!(
         rel_edit.approval_with_remote(Permission::Full, Some(&match_folder)),
-        Approval::Required
+        Approval::Automatic
     );
 
     let abs_match_write = ToolRequest::parse(
@@ -1795,7 +1804,8 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmat
         json!({"path": "/home/bcsh/match_program/fight.py", "content": "x = 1\n"}),
     )?;
     assert!(abs_match_write.high_risk());
-    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Required);
+    assert_eq!(abs_match_write.approval(Permission::Smart), Approval::Required);
+    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Automatic);
 
     let delete_remote = ToolRequest::parse(
         "delete_remote_file",
@@ -1803,7 +1813,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmat
     )?;
     assert!(delete_remote.high_risk());
     assert_eq!(delete_remote.approval(Permission::Smart), Approval::Required);
-    assert_eq!(delete_remote.approval(Permission::Full), Approval::Required);
+    assert_eq!(delete_remote.approval(Permission::Full), Approval::Automatic);
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "portcanvas-native-probe"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
@@ -83,6 +83,7 @@ codegen-units = 1
 strip = true
 
 [patch.crates-io]
+femtovg = { path = "../vendor/femtovg" }
 i-slint-backend-winit = { path = "../vendor/i-slint-backend-winit" }
 i-slint-renderer-femtovg = { path = "../vendor/i-slint-renderer-femtovg" }
 
