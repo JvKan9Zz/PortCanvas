@@ -4006,6 +4006,50 @@ mod tests {
     }
 
     #[test]
+    fn smart_observations_do_not_create_an_approval_card() -> Result<()> {
+        use portcanvas_core::ai::Permission;
+
+        let config = test_channel();
+        let session = Session::new(&config);
+        let id = session.id;
+        let controller = test_controller(&config, &[session])?;
+        let context = ToolContext {
+            diagnostics: controller.services.ai_diagnostics()?,
+            workspace: None,
+            devices: None,
+            references: vec![],
+        };
+        let cancel = CancellationToken::new();
+        {
+            let mut state = controller.state.lock().unwrap();
+            state.session_mut(id).unwrap().permission = Permission::Smart;
+            state.runs.insert(id, Run::new(cancel.clone(), true));
+        }
+        controller.runtime.block_on(async {
+            for (name, request) in [
+                ("read_terminal_output", ToolRequest::ReadTerminalOutput { terminal_tab: "main".into() }),
+                ("capture_desktop_frame", ToolRequest::CaptureDesktopFrame),
+                ("capture_camera_frame", ToolRequest::CaptureCameraFrame { source: FrameSource::Vision }),
+            ] {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target()),
+                ).await?;
+                // The isolated controller has no connected device, but it reached the observation.
+                assert!(result.is_err());
+                let state = controller.state.lock().unwrap();
+                let run = &state.runs[&id];
+                let pending = run.tool.as_ref().unwrap();
+                assert_eq!(pending.name, name);
+                assert!(pending.response.is_none());
+                assert!(!feed(state.session(id), Some(run), &HashSet::new(), true)
+                    .iter().any(|row| row.status == 4));
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn model_switch_guard_detects_history_and_formats_labels() {
         let mut config = test_channel();
         let ch = &mut config.channels[0];

@@ -1529,34 +1529,35 @@ async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_ga
 
     let bridge = MockWorkbench::default();
     let cancel = CancellationToken::new();
-    for (name, args, expected, needs_confirmation) in [
-        ("list_saved_devices", json!({}), "device", false),
-        ("list_terminal_tabs", json!({}), "main", false),
-        ("read_terminal_output", json!({"terminal_tab":"main"}), "ready", true),
-        ("search_remote_file", json!({"path":"main.rs","query":"constant"}), "4 | constant", false),
-        ("read_run_log", json!({"id":uuid::Uuid::nil()}), "log entry", false),
-        ("get_device_metrics", json!({}), "CPU 8%", false),
-        ("get_desktop_status", json!({}), "desktop connected", false),
-        ("capture_desktop_frame", json!({}), "remote desktop frame", true),
-        ("list_installed_plugins", json!({}), "vision-studio", false),
-        ("capture_camera_frame", json!({"source":"vision"}), "vision studio frame", true),
+    for (name, args, expected) in [
+        ("list_saved_devices", json!({}), "device"),
+        ("list_terminal_tabs", json!({}), "main"),
+        ("read_terminal_output", json!({"terminal_tab":"main"}), "ready"),
+        ("search_remote_file", json!({"path":"main.rs","query":"constant"}), "4 | constant"),
+        ("read_run_log", json!({"id":uuid::Uuid::nil()}), "log entry"),
+        ("get_device_metrics", json!({}), "CPU 8%"),
+        ("get_desktop_status", json!({}), "desktop connected"),
+        ("capture_desktop_frame", json!({}), "remote desktop frame"),
+        ("list_installed_plugins", json!({}), "vision-studio"),
+        ("capture_camera_frame", json!({"source":"vision"}), "vision studio frame"),
     ] {
         assert!(all.iter().any(|spec| spec.name == name));
         let request = ToolRequest::parse(name, args)?;
+        assert!(!request.high_risk());
         assert_eq!(request.approval(Permission::AskAll), Approval::Required);
         let before = bridge.0.load(Ordering::Relaxed);
         assert!(request.execute_workbench(&bridge, Permission::AskAll, false, &cancel).await.is_err());
-        if needs_confirmation {
-            for permission in [Permission::Smart, Permission::Full] {
-                assert_eq!(request.approval(permission), Approval::Required);
-                assert!(request.execute_workbench(&bridge, permission, false, &cancel).await.is_err());
-            }
-        }
         assert_eq!(bridge.0.load(Ordering::Relaxed), before);
-        let result = request.execute_workbench(&bridge, Permission::Smart, needs_confirmation, &cancel).await?;
+        for permission in [Permission::Smart, Permission::Full] {
+            assert_eq!(request.approval(permission), Approval::Automatic);
+            let result = request.execute_workbench(&bridge, permission, false, &cancel).await?;
+            assert!(result.output().contains(expected));
+            assert!(!result.output().contains("fixture-value"));
+            assert_eq!(result.frame().is_some(), name.starts_with("capture_"));
+        }
+        let result = request.execute_workbench(&bridge, Permission::AskAll, true, &cancel).await?;
         assert!(result.output().contains(expected));
-        assert!(!result.output().contains("fixture-value"));
-        assert_eq!(bridge.0.load(Ordering::Relaxed), before + 1);
+        assert_eq!(bridge.0.load(Ordering::Relaxed), before + 3);
     }
     assert!(ToolRequest::parse("capture_camera_frame", json!({"source":"desktop"})).is_err());
     cancel.cancel();
@@ -1632,7 +1633,7 @@ async fn services_workbench_reads_saved_names_and_filters_logs_without_rewriting
 }
 
 #[tokio::test]
-async fn confirmed_tool_frame_round_trips_in_all_protocols_and_retries_as_text() -> Result<()> {
+async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text() -> Result<()> {
     let bridge = MockWorkbench::default();
     let client = Client::new()?;
     let cancel = CancellationToken::new();
@@ -1654,7 +1655,7 @@ async fn confirmed_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
         assert!(first_body.to_string().contains("enabled workbench tools"));
         let call = response.tool_calls[0].clone();
         let request = ToolRequest::parse(&call.name, call.arguments.clone())?;
-        let (output, image) = request.execute_workbench(&bridge, Permission::Smart, true, &cancel).await?.into_parts();
+        let (output, image) = request.execute_workbench(&bridge, Permission::Smart, false, &cancel).await?.into_parts();
         let frames = [ToolFrame { exchange_index: 0, result_index: 0, frame: image.unwrap() }];
         let exchanges = [Exchange { response, results: vec![ToolResult { call, output, failed: false }] }];
         let listener = TcpListener::bind("127.0.0.1:0").await?;

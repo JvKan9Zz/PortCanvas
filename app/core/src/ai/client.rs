@@ -50,7 +50,7 @@ pub struct ToolResult {
     pub failed: bool,
 }
 
-/// An image from an approved workbench tool, indexed in the current exchange list.
+/// An image from an authorized workbench tool, indexed in the current exchange list.
 pub struct ToolFrame {
     pub exchange_index: usize,
     pub result_index: usize,

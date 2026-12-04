@@ -174,7 +174,7 @@ pub trait WorkbenchBridge: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<WorkbenchOutput>> + Send + 'a>>;
 }
 
-/// Host-owned previews. Return only the approved snapshot for this connection
+/// Host-owned previews. Return the latest displayed snapshot for this connection
 /// generation. These methods must not open a session or activate a device.
 pub trait WorkbenchSnapshots: Send + Sync {
     fn terminal_output(&self, generation: u64, tab: &str, terminal_id: u64) -> Result<String>;
