@@ -16,7 +16,7 @@ slint::slint! {
     import {BackgroundSettings,BackgroundCropView} from "background_view.slint";
     import {DeclarativeView,DeclBlock,DeclControl,DeclButton,DeclKpi,DeclTask,DeclTaskAction} from "declarative_view.slint";
     import {MonitorView,MonitorKpi,CoreRow,StorageRow,NetRow,FactRow} from "monitor_view.slint";
-    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
+    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
     import {PluginsView,PluginCard} from "plugins_view.slint";
     import {FilesView,FileRow,FileArea} from "files_view.slint";
     import {ActionButton,ActionButton as Button,AppColors} from "action_button.slint";
@@ -114,12 +114,15 @@ slint::slint! {
         property <bool> ai-switch-model-visible:root.page==10&&root.ai-configured&&root.ai-switch-model-open;
         property <float> ai-switch-model-progress:root.ai-switch-model-visible?1:0;
         animate ai-switch-model-progress {duration:AppColors.motion?(root.ai-switch-model-visible?220ms:160ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
+        in property <AiFeedItem> ai-high-risk-approval;
+        property <bool> ai-high-risk-visible:root.page==10&&root.ai-configured&&root.ai-high-risk-approval.approval-id!=""&&root.dialog-kind==0&&!root.settings-open&&!root.quick-open;
+        changed ai-high-risk-visible=>{if root.ai-high-risk-visible{ai-high-risk-focus.focus();}else if root.page==10&&root.dialog-kind==0&&!root.settings-open&&!root.quick-open{main-focus.focus();}}
         property <float> ai-glass-opacity:root.material-solid?1.0:clamp(root.bg-material,0,100)/100.0;
         property <bool> ai-has-wallpaper:root.bg-has-frame&&!root.bg-color-preview;
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0);
+        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion?(root.settings-open?320ms:220ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
         changed settings-progress=>{if root.settings-progress==0&&!root.settings-open{settings-entry.focus();}}
         property <bool> settings-entering:false;
@@ -479,7 +482,7 @@ slint::slint! {
         // STORY: Select a workspace, work in place, open the same terminal without leaving that page.
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
-        main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy;
+        main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy&&!root.ai-high-risk-visible;
             nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.body-top;width:84px;height:parent.height - root.body-top - 16px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
                 VerticalBox {padding-left:9px;padding-right:9px;padding-top:10px;padding-bottom:10px;spacing:12px;
                     Rectangle {height:442px;vertical-stretch:0;background:transparent;
@@ -870,6 +873,36 @@ slint::slint! {
                         tr(s,e)=>{return root.tr(s,e);}
                         cancel=>{root.ai-switch-model-open=false;root.ai-switch-model-index=-1;}
                         confirm=>{let idx=root.ai-switch-model-index;root.ai-switch-model-open=false;root.ai-switch-model-index=-1;root.ai-confirm-model-switch(idx);}
+                    }
+                }
+            }
+        }
+        Rectangle {
+            visible: root.ai-high-risk-visible;
+            background: #23345021;
+            TouchArea {}
+            MaterialPanel {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(560px, parent.width - 48px);
+                height: high-risk-card.preferred-height;
+                strength: 128;
+                solid: true;
+                ai-high-risk-focus := FocusScope {
+                    enabled: root.ai-high-risk-visible;
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, false);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    high-risk-card := AiFeedCard {
+                        item: root.ai-high-risk-approval;
+                        english: root.english;
+                        interactive: root.ai-high-risk-visible;
+                        tr(s,e) => { return root.tr(s,e); }
+                        respond-approval(id,ok) => { root.ai-respond-approval(id,ok); }
                     }
                 }
             }

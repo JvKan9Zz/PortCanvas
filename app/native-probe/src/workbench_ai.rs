@@ -2212,6 +2212,12 @@ impl Controller {
             ui.set_ai_attachments(m)
         });
         let (mut feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        let high_risk = feed
+            .iter()
+            .position(|item| item.status == 4 && item.risk_level == 1)
+            .map(|index| feed.remove(index))
+            .unwrap_or_default();
+        ui.set_ai_high_risk_approval(high_risk);
         if let Some(session) = active {
             for (_, index, path) in state.tool_previews.iter().filter(|(owner, _, _)| *owner == session.id) {
                 if let Some(item) = feed.iter_mut().find(|row| !row.collapsed && row.id == format!("{}-{index}", session.id)) {
