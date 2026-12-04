@@ -32,7 +32,11 @@ before registering them into Slint's shared `fontique` collection and CJK fallba
 maps, and enforces outline renderability in `verify_macos_cjk_glyphs`.
 On Windows, `itemrenderer.rs` rounds per-glyph horizontal positions (`glyph.x`)
 to whole physical pixels so DirectWrite grid-fitted glyph bitmaps map 1:1 to screen
-pixels without fractional horizontal blur, and `windows_fonts.rs` queries the active
+pixels without fractional horizontal blur, snaps offscreen FBO layer origins and
+translate-only layer blits (`visit_clip` rounded-rect clip layers and
+`render_and_blend_layer`) to whole physical pixels so `GL_LINEAR` compositing never
+resamples text and borders inside clipped rounded cards at fractional DPI coordinates,
+and `windows_fonts.rs` queries the active
 Windows system UI font (`NONCLIENTMETRICSW.lfMessageFont`) while registering the
 system CJK UI font into `fontique`'s `Latn`/`Zyyy`/`Hani` fallback maps so fullwidth
 CJK punctuation following ASCII text (`API Key（...）`) never renders as tofu.

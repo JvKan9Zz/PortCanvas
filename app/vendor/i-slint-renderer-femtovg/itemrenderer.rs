@@ -699,7 +699,9 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
 
                 self.canvas.borrow_mut().save_with(|canvas| {
                     canvas.translate(layer_origin.x, layer_origin.y);
-                    canvas.fill_path(&layer_path, &layer_image_paint);
+                    Self::align_canvas_during(canvas, |canvas| {
+                        canvas.fill_path(&layer_path, &layer_image_paint);
+                    });
                 });
             }
 
@@ -1100,8 +1102,12 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 super::BACKDROP_REVISION.with(|revision| revision.as_ref().get());
             }
             let bounding_rect = layer_bounding_rect_fn();
-            let origin = bounding_rect.origin * self.scale_factor;
-            let size = (bounding_rect.size * self.scale_factor).ceil().try_cast()?;
+            let raw_origin = bounding_rect.origin * self.scale_factor;
+            let origin = PhysicalPoint::new(raw_origin.x.floor(), raw_origin.y.floor());
+            let sf = self.scale_factor.get();
+            let max_x = ((bounding_rect.origin.x + bounding_rect.size.width) * sf).ceil();
+            let max_y = ((bounding_rect.origin.y + bounding_rect.size.height) * sf).ceil();
+            let size = PhysicalSize::new((max_x - origin.x).max(0.), (max_y - origin.y).max(0.)).try_cast()?;
 
             let layer_image = existing_layer_texture
                 .and_then(|layer_texture| {
@@ -1209,8 +1215,10 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
 
             self.canvas.borrow_mut().save_with(|canvas| {
                 canvas.translate(layer_origin.x, layer_origin.y);
-                layer_path.rect(0., 0., layer_size.width as _, layer_size.height as _);
-                canvas.fill_path(&layer_path, &layer_image_paint);
+                Self::align_canvas_during(canvas, |canvas| {
+                    layer_path.rect(0., 0., layer_size.width as _, layer_size.height as _);
+                    canvas.fill_path(&layer_path, &layer_image_paint);
+                });
             });
         }
         RenderingResult::ContinueRenderingWithoutChildren

@@ -17,7 +17,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FACE_TYPE, DWRITE_FONT_FILE_TYPE,
     DWRITE_FONT_SIMULATIONS_NONE, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
     DWRITE_TEXTURE_CLEARTYPE_3x1,
 };
@@ -151,10 +152,16 @@ impl DirectWriteRasterizer {
         let face = self.face_for(font_id, data, face_index)?;
 
         unsafe {
-            // NATURAL_SYMMETRIC matches Parley's natural glyph advances while enabling
-            // Microsoft's native TrueType grid-fitting/bytecode hinting vertically and
-            // symmetric 6x1 filtering horizontally.
-            let rendering_mode = DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+            // Respect Microsoft's `gasp` table design for Windows UI fonts (`Microsoft YaHei UI`,
+            // `Segoe UI`, `Consolas`): use `DWRITE_RENDERING_MODE_NATURAL` (pixel-grid vertical
+            // hinting WITHOUT vertical symmetric smoothing) at UI sizes <= 24px so both regular
+            // and bold stems snap crisply to whole pixel rows without soft top/bottom halos, and
+            // `NATURAL_SYMMETRIC` for larger display headings.
+            let rendering_mode = if font_size <= 24.0 {
+                DWRITE_RENDERING_MODE_NATURAL
+            } else {
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
+            };
 
             let advance = 0.0f32;
             let offset = DWRITE_GLYPH_OFFSET::default();
@@ -265,9 +272,9 @@ impl DirectWriteRasterizer {
 
     #[inline]
     fn apply_contrast(&self, alpha: &mut [u8]) {
-        // Apply mild Windows DirectWrite enhanced-contrast curve so hinted 1px strokes remain
-        // crisp in sRGB OpenGL blending without creating dark halos or thickening solid stems.
-        let k = (self.enhanced_contrast * 0.45).clamp(0.15, 0.35);
+        // Apply gentle Windows DirectWrite enhanced-contrast curve so hinted 1px strokes remain
+        // crisp in sRGB OpenGL blending without darkening faint anti-aliased fringes on bold stems.
+        let k = (self.enhanced_contrast * 0.25).clamp(0.0, 0.18);
         for a in alpha.iter_mut() {
             let v = *a;
             if v > 0 && v < 255 {

@@ -428,7 +428,7 @@ component DeclBlockCard inherits Rectangle {
     border-radius: 16px;
     border-width: root.block.kind == "toolbar" ? 0px : 1px;
     border-color: AppColors.edge;
-    clip: root.block.kind != "toolbar";
+    clip: root.block.kind == "video-stage";
     vertical-stretch: 0;
 
     VerticalLayout {
