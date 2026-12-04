@@ -1,9 +1,9 @@
 use super::{
     diff::{replace_unique, sha256_hex},
-    line_diff, redact, Approval, FileChange, FileChangeKind, Permission, ToolContext, ToolRequest,
-    TurnFileTracker,
+    line_diff, redact, Approval, FileChange, FileChangeKind, Permission, RemoteDeviceIdentity,
+    ToolContext, ToolRequest, TurnFileTracker,
 };
-use crate::session::DeviceManager;
+use crate::{session::DeviceManager, ssh::SshConnection};
 use anyhow::{bail, ensure, Context, Result};
 use russh_sftp::{
     client::{error::Error as SftpError, SftpSession},
@@ -320,6 +320,16 @@ async fn sftp_write_bytes(session: &SftpSession, target: &str, bytes: &[u8]) -> 
     Ok(())
 }
 
+fn verified_device_identity(connection: &SshConnection) -> Result<RemoteDeviceIdentity> {
+    let identity = RemoteDeviceIdentity {
+        address: connection.profile.address(),
+        username: connection.profile.username.clone(),
+        host_fingerprint: connection.host_fingerprint.clone(),
+    };
+    ensure!(identity.is_complete(), "当前远端连接缺少已验证的设备身份。");
+    Ok(identity)
+}
+
 pub(crate) async fn execute_remote_control(
     devices: &DeviceManager,
     folder: Option<&RemoteFolder>,
@@ -330,6 +340,7 @@ pub(crate) async fn execute_remote_control(
     cancel: &CancellationToken,
 ) -> Result<String> {
     let (generation, connection) = devices.connection_with_generation()?;
+    let device_identity = verified_device_identity(&connection)?;
     if let Some(folder) = folder {
         if !matches!(
             request,
@@ -386,10 +397,12 @@ pub(crate) async fn execute_remote_control(
                     };
                     sftp_write_bytes(&session, &target, content.as_bytes()).await?;
                     if let Some(tracker) = tracker {
-                        tracker
-                            .lock()
-                            .unwrap()
-                            .record_remote(&target, before.as_deref(), Some(content));
+                        tracker.lock().unwrap().record_remote(
+                            device_identity.clone(),
+                            &target,
+                            before.as_deref(),
+                            Some(content),
+                        );
                     }
                     Ok("远端文件已保存。".to_owned())
                 }
@@ -435,6 +448,7 @@ pub(crate) async fn execute_remote_control(
                     sftp_write_bytes(&session, &target, revised.as_bytes()).await?;
                     if let Some(tracker) = tracker {
                         tracker.lock().unwrap().record_remote(
+                            device_identity.clone(),
                             &target,
                             Some(&before),
                             Some(&revised),
@@ -474,10 +488,12 @@ pub(crate) async fn execute_remote_control(
                     };
                     session.remove_file(target.as_str()).await?;
                     if let (Some(tracker), Some(before)) = (tracker, before) {
-                        tracker
-                            .lock()
-                            .unwrap()
-                            .record_remote(&target, Some(&before), None);
+                        tracker.lock().unwrap().record_remote(
+                            device_identity.clone(),
+                            &target,
+                            Some(&before),
+                            None,
+                        );
                     }
                     Ok("远端文件已删除。".to_owned())
                 }
@@ -588,6 +604,24 @@ pub async fn revert_remote_changes(
         return Ok(());
     }
     let (generation, connection) = devices.connection_with_generation()?;
+    let current_identity = verified_device_identity(&connection)?;
+    for change in &remote_changes {
+        let Some(expected_device) = change
+            .remote_device
+            .as_ref()
+            .filter(|device| device.is_complete())
+        else {
+            bail!("远端文件 {} 缺少原设备身份记录，无法安全撤销。", change.path);
+        };
+        if expected_device != &current_identity {
+            bail!(
+                "远端文件 {} 的原设备（{}@{}）与当前连接设备不匹配，请切回原设备后再撤销。",
+                change.path,
+                expected_device.username,
+                expected_device.address
+            );
+        }
+    }
     let operation = async {
         let session = connection.sftp().await?;
         let res = async {
@@ -646,6 +680,13 @@ pub async fn revert_remote_changes(
                 }
                 plan.push((remote_path, before));
             }
+
+            let (latest_generation, latest_connection) = devices.connection_with_generation()?;
+            ensure!(
+                latest_generation == generation
+                    && verified_device_identity(&latest_connection)? == current_identity,
+                "设备连接已变化，无法安全撤销。"
+            );
 
             for (remote_path, before) in plan {
                 match before {

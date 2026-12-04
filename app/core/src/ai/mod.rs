@@ -16,7 +16,8 @@ pub use context::{
 pub use diagnostics::{redact, Attachment, AttachmentBody, Diagnostics};
 pub(crate) use diagnostics::redact_log_tail;
 pub use diff::{
-    line_diff, revert_file_changes, sha256_hex, FileChange, FileChangeKind, TurnFileTracker,
+    line_diff, revert_file_changes, sha256_hex, FileChange, FileChangeKind, RemoteDeviceIdentity,
+    TurnFileTracker,
 };
 pub use remote::{
     is_forbidden_linux_system_path, is_remote_match_program, resolve_remote_path,

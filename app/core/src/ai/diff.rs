@@ -26,12 +26,29 @@ pub enum FileChangeKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RemoteDeviceIdentity {
+    pub address: String,
+    pub username: String,
+    pub host_fingerprint: String,
+}
+
+impl RemoteDeviceIdentity {
+    pub fn is_complete(&self) -> bool {
+        !self.address.trim().is_empty()
+            && !self.username.trim().is_empty()
+            && !self.host_fingerprint.trim().is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FileChange {
     pub path: String,
     #[serde(default)]
     pub remote: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_device: Option<RemoteDeviceIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_sha256: Option<String>,
     pub kind: FileChangeKind,
@@ -107,6 +124,7 @@ struct TrackedFile {
     path: String,
     remote: bool,
     remote_path: Option<String>,
+    remote_device: Option<RemoteDeviceIdentity>,
     before: Snapshot,
     after: Snapshot,
 }
@@ -147,6 +165,7 @@ impl TurnFileTracker {
                     path: display,
                     remote: false,
                     remote_path: None,
+                    remote_device: None,
                     before,
                     after,
                 },
@@ -157,12 +176,16 @@ impl TurnFileTracker {
 
     pub fn record_remote(
         &mut self,
+        device: RemoteDeviceIdentity,
         remote_path: &str,
         before: Option<&str>,
         after: Option<&str>,
     ) {
         let display = format!("remote:{remote_path}");
-        let key = format!("remote:{remote_path}");
+        let key = format!(
+            "remote:{}:{}:{}::{remote_path}",
+            device.address, device.username, device.host_fingerprint
+        );
         let after_snap = Snapshot::replacement(after);
         if let Some(file) = self.files.get_mut(&key) {
             file.after = after_snap;
@@ -173,6 +196,7 @@ impl TurnFileTracker {
                     path: display,
                     remote: true,
                     remote_path: Some(remote_path.to_owned()),
+                    remote_device: Some(device),
                     before: Snapshot::replacement(before),
                     after: after_snap,
                 },
@@ -230,6 +254,7 @@ impl TurnFileTracker {
                     path: file.path.clone(),
                     remote: file.remote,
                     remote_path: file.remote_path.clone(),
+                    remote_device: file.remote_device.clone(),
                     after_sha256,
                     kind,
                     added,

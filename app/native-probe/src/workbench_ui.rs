@@ -64,6 +64,7 @@ slint::slint! {
         in property <[DeviceRow]> found;
         in-out property <string> selected-id;
         in-out property <string> device-name;
+        in-out property <string> connected-device-name;
         in-out property <string> host;
         in-out property <string> port:"22";
         in-out property <string> username;
@@ -554,8 +555,8 @@ slint::slint! {
             if !root.stage-expanded&&!(root.page==9&&root.plugin-active-id!=""):HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;height:(root.page==5||(root.page==8&&root.connected&&root.monitor-host-summary!=""))?60px:root.page==10?38px:42px;
                 VerticalBox {padding:0px;spacing:4px;vertical-stretch:0;alignment:center;
                     Text {text:root.tr(root.page==0?"设备连接与管理":root.page==5?"远程桌面":root.page==6?"文件管理与传输":root.page==3?"本地运行日志":root.page==8?"设备性能":root.page==10?"助手":"插件",root.english);font-size:25px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-stretch:0;}
-                    if root.page==5:Text {text:root.device-name+" · "+root.display;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
-                    if root.page==8&&root.connected&&root.monitor-host-summary!="":Text {text:root.device-name+" · "+root.monitor-host-summary;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
+                    if root.page==5:Text {text:(root.connected-device-name!=""?root.connected-device-name:root.device-name)+" · "+root.display;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
+                    if root.page==8&&root.connected&&root.monitor-host-summary!="":Text {text:(root.connected-device-name!=""?root.connected-device-name:root.device-name)+" · "+root.monitor-host-summary;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
                 }
                 if root.page==10&&root.ai-configured:VerticalLayout {alignment:center;horizontal-stretch:0;padding-left:6px;
                     DesktopTool {surfaced:true;height:30px;border-radius:9px;show-text:!root.terminal-visible||root.width>=1180px;label:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);text:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);icon:@image-url("icons/sidebar.svg");checked:root.ai-sidebar-open;enabled:root.can-interact;clicked=>{root.ai-sidebar-open=!root.ai-sidebar-open;}}
@@ -641,7 +642,7 @@ slint::slint! {
                 tr(s,e)=>{return root.tr(s,e);}plot-resized(ratio)=>{root.monitor-plot-changed(ratio);}connect-device=>{root.page=0;}
             }
             if root.page==10:AiView {
-                english:root.english;compact:root.compact-content;enabled:root.can-interact;connected:root.connected;device-name:root.device-name;
+                english:root.english;compact:root.compact-content;enabled:root.can-interact;connected:root.connected;device-name:root.connected-device-name;
                 configured:root.ai-configured;sidebar-open<=>root.ai-sidebar-open;config-open<=>root.ai-config-open;
                 streaming:root.ai-streaming;fetching-models:root.ai-fetching-models;status:root.ai-status;error:root.ai-error;
                 channels:root.ai-channels;edit-channel-id:root.ai-edit-channel-id;

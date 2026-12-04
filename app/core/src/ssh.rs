@@ -18,6 +18,7 @@ pub type HostCheck = Arc<
 pub struct ClientHandler {
     pub check: HostCheck,
     pub rejected: Arc<Mutex<Option<String>>>,
+    verified_fingerprint: Arc<Mutex<Option<String>>>,
     confirming: tokio::sync::watch::Sender<bool>,
     progress: ConnectionProgress,
 }
@@ -36,10 +37,14 @@ impl client::Handler for ClientHandler {
             .fingerprint(russh::keys::HashAlg::Sha256)
             .to_string();
         let _ = self.confirming.send(true);
-        let result = (self.check)(fingerprint).await;
+        let result = (self.check)(fingerprint.clone()).await;
         let _ = self.confirming.send(false);
         match result {
-            Ok(true) => { (self.progress)("secure"); Ok(true) },
+            Ok(true) => {
+                *self.verified_fingerprint.lock().unwrap() = Some(fingerprint);
+                (self.progress)("secure");
+                Ok(true)
+            }
             Ok(false) => {
                 *self.rejected.lock().unwrap() = Some("主机身份未确认，已停止连接。".into());
                 Ok(false)
@@ -54,6 +59,7 @@ impl client::Handler for ClientHandler {
 pub struct SshConnection {
     pub handle: Arc<client::Handle<ClientHandler>>,
     pub profile: Profile,
+    pub host_fingerprint: String,
     pub cancel: CancellationToken,
     pub(crate) auto_prepare: bool,
     pub(crate) runtime_cache: Option<std::path::PathBuf>,
@@ -100,10 +106,12 @@ impl SshConnection {
             ..Default::default()
         };
         let rejected = Arc::new(Mutex::new(None));
+        let verified_fingerprint = Arc::new(Mutex::new(None));
         let (confirming, confirmation) = tokio::sync::watch::channel(false);
         let handler = ClientHandler {
             check,
             rejected: rejected.clone(),
+            verified_fingerprint: verified_fingerprint.clone(),
             confirming,
             progress: progress.clone(),
         };
@@ -136,9 +144,16 @@ impl SshConnection {
                 handle.authenticate_publickey(&profile.username,russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key),hash)).await?.success()
             } else {handle.authenticate_password(&profile.username,secret.as_str()).await?.success()};
             if !authenticated { bail!("{}", if profile.auth_method==AuthMethod::Key {"密钥认证失败：请检查用户名、公钥授权和私钥。"}else{"认证失败：请检查用户名和密码。"}); }
+            let host_fingerprint = verified_fingerprint
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|fp| !fp.trim().is_empty())
+                .context("未能确认远端 SSH 主机指纹。")?;
             Ok(Self {
                 handle: Arc::new(handle),
                 profile,
+                host_fingerprint,
                 cancel: cancel.clone(),
                 auto_prepare: false,
                 runtime_cache: None,

@@ -141,6 +141,14 @@ fn device_state(ui: &Workbench, value: &serde_json::Value, pending: &PendingHost
     let state = value["ssh"].as_str().unwrap_or("disconnected");
     ui.set_busy(state == "connecting");
     ui.set_connected(state == "connected");
+    ui.set_connected_device_name(
+        if state == "connected" {
+            value["device"].as_str().unwrap_or("")
+        } else {
+            ""
+        }
+        .into(),
+    );
     if state == "connected" { ui.set_password("".into()); }
     if state=="error"&&ui.get_quick_candidate(){ui.set_quick_open(true);}
     ui.set_connection_status(

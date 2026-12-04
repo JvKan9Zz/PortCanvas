@@ -881,6 +881,7 @@ fn effort_and_assistant_metadata_default_for_old_json_and_persist() -> Result<()
             path: "demo.rs".into(),
             remote: false,
             remote_path: None,
+            remote_device: None,
             after_sha256: None,
             kind: FileChangeKind::Created,
             added: 1,
@@ -1420,6 +1421,7 @@ fn missing_snapshot_and_protected_paths_block_undo() -> Result<()> {
         path: "app/data.txt".into(),
         remote: false,
         remote_path: None,
+        remote_device: None,
         after_sha256: None,
         kind: FileChangeKind::Created,
         added: 1,
@@ -1807,7 +1809,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmat
 
 #[test]
 fn remote_file_change_tracks_diff_sha256_and_stays_compatible_with_old_session_json() -> Result<()> {
-    use portcanvas_core::ai::{sha256_hex, FileChange};
+    use portcanvas_core::ai::{sha256_hex, FileChange, RemoteDeviceIdentity};
 
     let legacy_json = json!({
         "path": "src/main.rs",
@@ -1822,14 +1824,36 @@ fn remote_file_change_tracks_diff_sha256_and_stays_compatible_with_old_session_j
     let legacy: FileChange = serde_json::from_value(legacy_json)?;
     assert!(!legacy.remote);
     assert!(legacy.remote_path.is_none());
+    assert!(legacy.remote_device.is_none());
     assert!(legacy.after_sha256.is_none());
+
+    let device_a = RemoteDeviceIdentity {
+        address: "192.168.1.50:22".into(),
+        username: "bcsh".into(),
+        host_fingerprint: "SHA256:device-a-fingerprint".into(),
+    };
+    let device_b = RemoteDeviceIdentity {
+        address: "192.168.1.51:22".into(),
+        username: "bcsh".into(),
+        host_fingerprint: "SHA256:device-b-fingerprint".into(),
+    };
 
     let mut tracker = TurnFileTracker::default();
     let before = "line1\nline2\nline3\nline4\nvalue=10\nline6\nline7\nline8\n";
     let mid = "line1\nline2\nline3\nline4\nvalue=20\nline6\nline7\nline8\n";
     let after = "line1\nline2\nline3\nline4\nvalue=30\nline6\nline7\nline8\n";
-    tracker.record_remote("/home/bcsh/debug_program/cfg.ini", Some(before), Some(mid));
-    tracker.record_remote("/home/bcsh/debug_program/cfg.ini", Some(mid), Some(after));
+    tracker.record_remote(
+        device_a.clone(),
+        "/home/bcsh/debug_program/cfg.ini",
+        Some(before),
+        Some(mid),
+    );
+    tracker.record_remote(
+        device_a.clone(),
+        "/home/bcsh/debug_program/cfg.ini",
+        Some(mid),
+        Some(after),
+    );
     let changes = tracker.changes();
     assert_eq!(changes.len(), 1);
     let change = &changes[0];
@@ -1839,6 +1863,7 @@ fn remote_file_change_tracks_diff_sha256_and_stays_compatible_with_old_session_j
         change.remote_path.as_deref(),
         Some("/home/bcsh/debug_program/cfg.ini")
     );
+    assert_eq!(change.remote_device.as_ref(), Some(&device_a));
     assert_eq!(change.before.as_deref(), Some(before));
     assert_eq!(change.after.as_deref(), Some(after));
     assert_eq!(
@@ -1849,6 +1874,25 @@ fn remote_file_change_tracks_diff_sha256_and_stays_compatible_with_old_session_j
     assert!(change.diff.contains("--- a/remote:/home/bcsh/debug_program/cfg.ini"));
     assert!(change.diff.contains("+++ b/remote:/home/bcsh/debug_program/cfg.ini"));
     assert!(change.diff.contains("-value=10\n+value=30\n"));
+
+    let round_trip: FileChange = serde_json::from_value(serde_json::to_value(change)?)?;
+    assert_eq!(round_trip.remote_device.as_ref(), Some(&device_a));
+
+    // Edits to the same remote path on a different device stay separate instead of overwriting snapshots.
+    tracker.record_remote(
+        device_b.clone(),
+        "/home/bcsh/debug_program/cfg.ini",
+        Some("b=1\n"),
+        Some("b=2\n"),
+    );
+    let two_devices = tracker.changes();
+    assert_eq!(two_devices.len(), 2);
+    assert!(two_devices
+        .iter()
+        .any(|item| item.remote_device.as_ref() == Some(&device_a)));
+    assert!(two_devices
+        .iter()
+        .any(|item| item.remote_device.as_ref() == Some(&device_b)));
     Ok(())
 }
 

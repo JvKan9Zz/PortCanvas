@@ -636,3 +636,122 @@ async fn assistant_connect_device_enforces_trusted_host_key_and_zero_secret_leak
     services.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn assistant_remote_undo_rejects_missing_or_mismatched_device_and_succeeds_after_returning_to_origin() -> Result<()> {
+    use portcanvas_core::ai::{
+        revert_remote_changes, Permission, RemoteFolder, ServicesWorkbench, ToolRequest,
+        TurnFileTracker,
+    };
+    use std::sync::Mutex;
+    use tokio_util::sync::CancellationToken;
+
+    let root = PathBuf::from(std::env::var_os("WCS_TEST_ROOT").unwrap())
+        .join(format!("files-device-undo-{}", uuid::Uuid::new_v4()));
+    let remote_a = root.join("remote-a");
+    let remote_b = root.join("remote-b");
+    std::fs::create_dir_all(remote_a.join("project"))?;
+    std::fs::create_dir_all(remote_b.join("project"))?;
+    std::fs::create_dir_all(root.join("local"))?;
+
+    let original_a = b"enabled=true\ninterval=30\ncolor=blue\n";
+    let edited_content = b"enabled=true\ninterval=60\ncolor=blue\n";
+    let file_a = remote_a.join("project/settings.txt");
+    let file_b = remote_b.join("project/settings.txt");
+    std::fs::write(&file_a, original_a)?;
+    // Device B intentionally has identical post-edit bytes so content hash alone could never distinguish devices.
+    std::fs::write(&file_b, edited_content)?;
+
+    let fixture_a = support::Fixture::with_files(remote_a.clone()).await?;
+    let fixture_b = support::Fixture::with_files(remote_b.clone()).await?;
+    assert_ne!(fixture_a.fingerprint, fixture_b.fingerprint);
+    assert_ne!(fixture_a.profile.address(), fixture_b.profile.address());
+
+    let services = Services::new(
+        Paths {
+            plugins: None,
+            data: root.join("data"),
+            documents: root.clone(),
+            local_files: root.join("local"),
+            portable: true,
+        },
+        Arc::new(|_, _| {}),
+        Some("files-device-undo".into()),
+    )?;
+
+    // 1. Connect to Device A and edit /project/settings.txt
+    connect(&services, &fixture_a).await?;
+    let tracker = Arc::new(Mutex::new(TurnFileTracker::default()));
+    let scope = RemoteFolder::new(services.devices.generation(), "/project").unwrap();
+    let bridge = ServicesWorkbench::new(Arc::clone(&services))
+        .with_remote_folder(scope)
+        .with_file_tracker(Arc::clone(&tracker));
+    let cancel = CancellationToken::new();
+
+    let edit = ToolRequest::parse(
+        "edit_remote_file",
+        json!({"path": "/project/settings.txt", "old": "interval=30", "new": "interval=60"}),
+    )?;
+    edit.execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await?;
+    assert_eq!(std::fs::read(&file_a)?, edited_content);
+
+    let changes = tracker.lock().unwrap().changes();
+    assert_eq!(changes.len(), 1);
+    let recorded_device = changes[0]
+        .remote_device
+        .as_ref()
+        .expect("remote change must record verified device identity");
+    assert_eq!(recorded_device.address, fixture_a.profile.address());
+    assert_eq!(recorded_device.username, fixture_a.profile.username);
+    assert_eq!(recorded_device.host_fingerprint, fixture_a.fingerprint);
+
+    let writes_a_after_edit = fixture_a.counts.files.writes.load(Ordering::SeqCst);
+
+    // 2. Missing or incomplete device identity must be rejected without touching SFTP.
+    let mut missing_identity = changes.clone();
+    missing_identity[0].remote_device = None;
+    assert!(revert_remote_changes(&services.devices, &missing_identity, &cancel)
+        .await
+        .is_err());
+    let mut empty_fp = changes.clone();
+    empty_fp[0].remote_device.as_mut().unwrap().host_fingerprint.clear();
+    assert!(revert_remote_changes(&services.devices, &empty_fp, &cancel)
+        .await
+        .is_err());
+    // Tampered fingerprint on same address/user must also be rejected.
+    let mut wrong_fp = changes.clone();
+    wrong_fp[0].remote_device.as_mut().unwrap().host_fingerprint = "SHA256:tampered-key".into();
+    assert!(revert_remote_changes(&services.devices, &wrong_fp, &cancel)
+        .await
+        .is_err());
+    assert_eq!(
+        fixture_a.counts.files.writes.load(Ordering::SeqCst),
+        writes_a_after_edit
+    );
+    assert_eq!(std::fs::read(&file_a)?, edited_content);
+
+    // 3. Switch to Device B (same path + identical bytes) -> revert MUST reject with ZERO writes on Device B.
+    services.disconnect().await;
+    connect(&services, &fixture_b).await?;
+    let err = revert_remote_changes(&services.devices, &changes, &cancel)
+        .await
+        .expect_err("revert must reject mismatched device even when file contents match")
+        .to_string();
+    assert!(err.contains("原设备"));
+    assert_eq!(fixture_b.counts.files.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read(&file_b)?, edited_content);
+    assert_eq!(std::fs::read(&file_a)?, edited_content);
+
+    // 4. Switch back to original Device A -> revert succeeds byte-for-byte.
+    services.disconnect().await;
+    connect(&services, &fixture_a).await?;
+    revert_remote_changes(&services.devices, &changes, &cancel).await?;
+    assert_eq!(std::fs::read(&file_a)?, original_a);
+    assert_eq!(fixture_b.counts.files.writes.load(Ordering::SeqCst), 0);
+
+    services.shutdown().await;
+    until("SFTP A closed", || fixture_a.counts.files.active.load(Ordering::SeqCst) == 0).await;
+    until("SFTP B closed", || fixture_b.counts.files.active.load(Ordering::SeqCst) == 0).await;
+    Ok(())
+}
