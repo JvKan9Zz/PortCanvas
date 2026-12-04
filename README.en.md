@@ -12,8 +12,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.1"><img src="https://img.shields.io/badge/Windows-v0.8.1-2563eb?style=flat-square" alt="Windows v0.8.1"></a>
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.1"><img src="https://img.shields.io/badge/macOS_13+-v0.8.1_Universal-0f172a?style=flat-square" alt="macOS v0.8.1 Universal"></a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.2"><img src="https://img.shields.io/badge/Windows-v0.8.2-2563eb?style=flat-square" alt="Windows v0.8.2"></a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.2"><img src="https://img.shields.io/badge/macOS_13+-v0.8.2_Universal-0f172a?style=flat-square" alt="macOS v0.8.2 Universal"></a>
   <img src="https://img.shields.io/badge/Built_with-Rust_%2B_Slint-ea580c?style=flat-square" alt="Rust + Slint">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" alt="MIT License"></a>
 </p>
@@ -21,8 +21,8 @@
 <p>
   <a href="README.md">简体中文</a> · <strong>English</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.1/PortCanvas_0.8.1_x64-setup.exe"><strong>Download Windows v0.8.1</strong></a>
-  · <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.1/PortCanvas_0.8.1_universal.dmg">macOS v0.8.1 DMG</a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.2/PortCanvas_0.8.2_x64-setup.exe"><strong>Download Windows v0.8.2</strong></a>
+  · <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.2/PortCanvas_0.8.2_universal.dmg">macOS v0.8.2 DMG</a>
   · <a href="docs/usage.md">Usage Guide</a>
   · <a href="docs/plugin-development.md">Plugin Dev Spec</a>
   · <a href="https://github.com/JvKan9Zz/PortCanvas/releases">Releases</a>
@@ -30,7 +30,7 @@
 
 <br>
 
-<img src="assets/preview/workbench-light.png" width="100%" alt="PortCanvas v0.8.1 Frameless Liquid Glass Workbench">
+<img src="assets/preview/workbench-light.png" width="100%" alt="PortCanvas v0.8.2 Frameless Liquid Glass Workbench">
 
 </div>
 
@@ -39,7 +39,7 @@
 ## Why PortCanvas
 
 - **100% Native Performance**: Powered by Rust, Slint (FemtoVG), native VT terminal emulation, native RFB remote desktop, and system media playback. No Electron, no WebView, and zero runtime prerequisites after installation.
-- **Native AI Workspace (Assistant)**: Multi-provider API channel management (DeepSeek, OpenAI, Anthropic Claude, Google Gemini, DashScope, and custom OpenAI-compatible endpoints) with multi-select model curation, factory-calibrated 4-level reasoning effort (`Low / Medium / High / XHigh` with automatic HTTP 400 fallback), streaming output, web search, workspace file read/search/targeted editing, read-only app diagnostics, per-turn file-change summaries, unified Diff previews, and conflict-safe one-click revert.
+- **Native AI Workspace (Assistant)**: Multi-provider API channel management (DeepSeek, OpenAI, Anthropic Claude, Google Gemini, DashScope, and custom OpenAI-compatible endpoints) with multi-select model curation, factory-calibrated 4-level reasoning effort (`Low / Medium / High / XHigh` with automatic HTTP 400 fallback), streaming output, web search, local and remote SFTP file editing with unified Diff previews and device-identity & content-conflict-safe one-click revert, on-demand device connection, a dedicated background `AI Terminal` with mandatory confirmation modals, remote desktop/camera observation, generic plugin actions, and read-only app diagnostics.
 - **Frameless Liquid Glass Design**: Windows uses a full-width floating glass header with native Win32 window chrome (drag, edge/corner resize, Snap, and auto-hide taskbar reveal), while macOS integrates native system materials and a unified traffic-light titlebar. Glass quality (Full by default) and opacity are independently configurable with color, cropped image, or video backgrounds.
 - **Dedicated Device Monitor**: Standalone Monitor page delivering 60-second CPU/memory curves, per-core load & clock speed, storage/disk usage across mount points, per-interface network rates & RTT, multi-zone thermals, and system overview.
 - **Toolbox & Declarative Native Plugin Engine**: Built on a pure Rust + Slint `declarative-v1` UI engine and `pc-worker-v1` local worker protocol (zero WebView). Brand-new tool categories can ship independently via the HTTPS + Minisign-verified catalog without updating the host binary, or be imported offline via the **Upload Plugin** dialog (which also exports the offline developer spec). Installed plugins live cleanly in `<install>/plugins/` on Windows (and `<data>/plugins/` on macOS).
@@ -56,7 +56,7 @@
 | **Files (SFTP)** | Resizable dual-pane browser, multi-select drag-and-drop, recursive transfers, overwrite confirmation, bandwidth throttling, cancellation, and single-file full-path copy |
 | **Terminals & Logs** | Scrollable multi-tab persistent `tmux` terminals, IME support, command drafts/history/completion, per-device program launch presets, and filterable local run logs with storage caps |
 | **Device Monitor** | Live 2-second telemetry (auto-stopped on leave, hide, or disconnect): 4 KPI cards, 60s dual trend chart, per-core CPU & frequency, disk storage breakdown, per-NIC throughput & RTT, thermals, and OS/kernel facts |
-| **AI Assistant** | Multi-provider streaming chat, multi-select model filtering, active-session model-switch warning, factory-calibrated 4-level reasoning effort, web search, attachments & message queue, session pinning/renaming, one-click workspace folder open, collapsible reasoning & turn duration, plus edited-files summary, Diff viewer, and safe revert |
+| **AI Assistant** | Multi-provider streaming chat, multi-select model filtering, active-session model-switch warning, factory-calibrated 4-level reasoning effort, web search, attachments & message queue, session pinning/renaming, one-click workspace folder open, local & remote SFTP editing with Diff viewer and original-device-verified safe revert, on-demand SSH connection, background `AI Terminal` with forced confirmation & stop controls, remote desktop/camera observation, and generic plugin actions |
 | **Plugins** | Pure native declarative plugin engine with concurrent Minisign-verified downloads, friendly catalog fetch error handling with one-click retry, Upload Plugin dialog (local `.pcplugin` import + offline spec download), background workers, and permission confirmation; ships with **Arena Monitor (`v0.8.1`)**, **Vision Studio (`v0.2.0`)**, **Video Capture (`v0.2.1`)**, and **128-Thread Downloader (`v0.1.0`)** |
 | **Appearance** | Instant Chinese/English switching, Light / Dark / System themes, accent palettes, custom color/image/video backgrounds, and real-time Liquid Glass tuning |
 
@@ -106,8 +106,8 @@ Open **Plugins → Available** inside PortCanvas to download signed official plu
 
 | Platform | Latest | Package | Notes |
 | --- | --- | --- | --- |
-| **Windows x64** | **v0.8.1** | [**PortCanvas_0.8.1_x64-setup.exe**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.1/PortCanvas_0.8.1_x64-setup.exe) | Stable channel with signed in-app updates; fresh installs store data in `<install>/data/`, plugins in `<install>/plugins/`, and silent 10 MiB diagnostic logs in `<install>/debuglogs/`; upgrades keep existing data |
-| **macOS 13.0+** | **v0.8.1** | [**PortCanvas_0.8.1_universal.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.1/PortCanvas_0.8.1_universal.dmg) | Apple Silicon &amp; Intel Universal build, ad-hoc signed with Minisign-verified in-app updates (see built-in SHA-256 on GitHub Releases); see [Mac guide](docs/macos.md) |
+| **Windows x64** | **v0.8.2** | [**PortCanvas_0.8.2_x64-setup.exe**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.2/PortCanvas_0.8.2_x64-setup.exe) | Stable channel with signed in-app updates; fresh installs store data in `<install>/data/`, plugins in `<install>/plugins/`, and silent 10 MiB diagnostic logs in `<install>/debuglogs/`; upgrades keep existing data |
+| **macOS 13.0+** | **v0.8.2** | [**PortCanvas_0.8.2_universal.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.2/PortCanvas_0.8.2_universal.dmg) | Apple Silicon &amp; Intel Universal build, ad-hoc signed with Minisign-verified in-app updates (see built-in SHA-256 on GitHub Releases); see [Mac guide](docs/macos.md) |
 
 <details>
 <summary><strong>Data migration, remote dependencies &amp; archive links</strong></summary>
@@ -115,7 +115,7 @@ Open **Plugins → Available** inside PortCanvas to download signed official plu
 - **Credentials & Migration**: Saved credentials (including SSH and AI channel API keys) stay encrypted on the local machine via Windows DPAPI or macOS Keychain and are never exported inside `.portcanvas` bundles. Legacy data and `.portcanvas` bundles can be previewed and imported from the Devices page with automatic backup.
 - **Updates, Diagnostics & Plugin Trust**: Both Windows and macOS stable builds support Minisign-verified in-app updates and one-click debug log export ("Report Issue") via Settings → About. Production builds enforce HTTPS and Minisign verification for the plugin catalog.
 - **Remote Linux Tools**: Reuses existing SSH, Python 3, `tmux`, SFTP, `x11vnc`, and FFmpeg/OpenCV on the target device. Optional component preparation targets Ubuntu 20.04 ARM64 controllers inside an isolated user cache without modifying system SDKs.
-- **Previous Releases**: [v0.8.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.0) · [v0.7.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.4) · [v0.7.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.3) · [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [All Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
+- **Previous Releases**: [v0.8.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.1) · [v0.8.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.0) · [v0.7.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.4) · [v0.7.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.3) · [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [All Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
 
 </details>
 
