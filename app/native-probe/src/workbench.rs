@@ -141,6 +141,14 @@ fn device_state(ui: &Workbench, value: &serde_json::Value, pending: &PendingHost
     let state = value["ssh"].as_str().unwrap_or("disconnected");
     ui.set_busy(state == "connecting");
     ui.set_connected(state == "connected");
+    ui.set_connected_device_name(
+        if state == "connected" {
+            value["device"].as_str().unwrap_or("")
+        } else {
+            ""
+        }
+        .into(),
+    );
     if state == "connected" { ui.set_password("".into()); }
     if state=="error"&&ui.get_quick_candidate(){ui.set_quick_open(true);}
     ui.set_connection_status(
@@ -387,6 +395,124 @@ pub fn run() -> Result<()> {
     let monitor=crate::workbench_monitor::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
     let plugins=crate::workbench_plugins::Controller::install(&ui,services.plugins.clone(),runtime.clone(),jobs.clone());
     let declarative=crate::workbench_declarative::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
+    {
+        let terminal_bg = Rc::downgrade(&terminal);
+        let terminal = Rc::downgrade(&terminal);
+        ui.on_ai_terminal_preview(move |generation, tab, id| {
+            terminal.upgrade()
+                .zip(generation.parse().ok().zip(id.parse().ok()))
+                .map(|(terminal, (generation, id))| terminal.assistant_preview(generation, &tab, id).into())
+                .unwrap_or_default()
+        });
+        let assistant_term = assistant.clone();
+        ui.on_ai_ensure_terminal(move |generation, ticket| {
+            let Some(waiter) = assistant_term
+                .as_ref()
+                .and_then(|c| c.take_terminal_waiter(&ticket))
+            else {
+                return;
+            };
+            let Ok(generation) = generation.parse() else {
+                let _ = waiter.send(Err(anyhow::anyhow!("设备连接代次无效。")));
+                return;
+            };
+            if let Some(terminal) = terminal_bg.upgrade() {
+                terminal.assistant_ensure_ai_started(generation, waiter);
+            } else {
+                let _ = waiter.send(Err(anyhow::anyhow!("终端控制器已关闭。")));
+            }
+        });
+        let declarative_state = Rc::downgrade(&declarative);
+        ui.on_ai_plugin_state(move |plugin_id| {
+            declarative_state
+                .upgrade()
+                .and_then(|d| d.assistant_plugin_state(&plugin_id))
+                .map(|map| serde_json::Value::Object(map).to_string().into())
+                .unwrap_or_default()
+        });
+        let declarative_invoke = Rc::downgrade(&declarative);
+        ui.on_ai_invoke_plugin(move |plugin_id, action, item_id, payload, state| {
+            let result = match declarative_invoke.upgrade() {
+                Some(d) => {
+                    let payload_val = if payload.is_empty() {
+                        None
+                    } else {
+                        serde_json::from_str::<serde_json::Value>(&payload).ok()
+                    };
+                    let state_map = if state.is_empty() {
+                        None
+                    } else {
+                        serde_json::from_str::<serde_json::Value>(&state)
+                            .ok()
+                            .and_then(|v| v.as_object().cloned())
+                    };
+                    d.assistant_invoke_action(&plugin_id, &action, &item_id, payload_val, state_map)
+                }
+                None => Err(anyhow::anyhow!("插件控制器已关闭。")),
+            };
+            match result {
+                Ok(val) => val.to_string().into(),
+                Err(err) => serde_json::json!({"error": err.to_string()}).to_string().into(),
+            }
+        });
+        if let Some(assistant) = &assistant {
+            let prompt_ui = ui.as_weak();
+            let host_pending = pending.clone();
+            let ids = request_id.clone();
+            let confirm: HostConfirmation = Arc::new(move |identity, cancel| {
+                let id = ids.fetch_add(1, Ordering::Relaxed);
+                let (send, receive) = oneshot::channel();
+                *host_pending.lock().unwrap() = Some((id, send));
+                let pending = host_pending.clone();
+                let show_pending = pending.clone();
+                let show_cancel = cancel.clone();
+                let _ = prompt_ui.upgrade_in_event_loop(move |ui| {
+                    if !show_cancel.is_cancelled()
+                        && show_pending
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|(current, _)| *current == id)
+                    {
+                        ui.set_dialog_title("首次连接设备".into());
+                        ui.set_dialog_message(
+                            format!(
+                                "{}\n{}\n{}",
+                                text("请核对目标设备的SSH身份", ui.get_english()),
+                                identity.address,
+                                identity.fingerprint
+                            )
+                            .into(),
+                        );
+                        ui.set_dialog_kind(2);
+                    }
+                });
+                Box::pin(async move {
+                    let accepted = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => false,
+                        result = receive => result.unwrap_or(false)
+                    };
+                    let mut slot = pending.lock().unwrap();
+                    if slot.as_ref().is_some_and(|(current, _)| *current == id) {
+                        slot.take();
+                    }
+                    Ok(accepted)
+                })
+            });
+            assistant.set_host_confirmation(confirm);
+        }
+        let desktop = Rc::downgrade(&desktop);
+        let declarative = Rc::downgrade(&declarative);
+        ui.on_ai_frame_preview(move |generation, source| {
+            let Ok(generation) = generation.parse() else { return slint::Image::default(); };
+            if source == "desktop" {
+                desktop.upgrade().map(|desktop| desktop.assistant_preview(generation)).unwrap_or_default()
+            } else {
+                declarative.upgrade().map(|plugin| plugin.assistant_preview(generation, &source)).unwrap_or_default()
+            }
+        });
+    }
     {
         let p = plugins.clone();
         let d = declarative.clone();

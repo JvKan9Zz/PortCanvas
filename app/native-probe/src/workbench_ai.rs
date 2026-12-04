@@ -5,12 +5,14 @@ use crate::workbench_ui::{
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
-        context_window, estimate_message, estimate_text, redact, Approval, Attachment,
-        AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange, FileChange,
-        FileChangeKind, Message, Protocol, ReasoningEffort, RemoteFolder, Session, Telemetry,
-        ToolCall, ToolContext, ToolRequest, ToolResult, ToolSpec, TurnFileTracker, Usage,
-        AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
+        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
+        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
+        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
+        ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
+        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
+        WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
+    application::{HostConfirmation, HostIdentity},
     services::Services,
 };
 use portcanvas_native_probe::ai_model::{
@@ -18,7 +20,8 @@ use portcanvas_native_probe::ai_model::{
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -33,6 +36,242 @@ type Id = uuid::Uuid;
 type Jobs = Arc<Mutex<Vec<JoinHandle<()>>>>;
 const CUSTOM_PRESET: usize = PRESETS.len() - 1;
 const MAX_ATTACHMENTS: usize = 8;
+const MAX_TOOL_PREVIEWS: usize = 24;
+
+struct NativeSnapshots {
+    ui: slint::Weak<Workbench>,
+    directory: PathBuf,
+    files: Mutex<VecDeque<tempfile::NamedTempFile>>,
+}
+
+impl NativeSnapshots {
+    fn read<T: Send + 'static>(
+        &self,
+        read_ui: impl FnOnce(Workbench) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        self.ui.upgrade_in_event_loop(move |ui| {
+            let _ = send.send(read_ui(ui));
+        }).context("工作台已关闭。")?;
+        tokio::task::block_in_place(|| reply.recv_timeout(Duration::from_secs(3)))
+            .context("无法及时取得工作台预览。")
+    }
+}
+
+impl WorkbenchSnapshots for NativeSnapshots {
+    fn terminal_output(&self, generation: u64, tab: &str, id: u64) -> Result<String> {
+        let tab = tab.to_owned();
+        let text = self.read(move |ui| {
+            ui.invoke_ai_terminal_preview(generation.to_string().into(), tab.into(), id.to_string().into()).to_string()
+        })?;
+        ensure!(!text.is_empty(), "当前终端还没有可分享的输出。");
+        Ok(text)
+    }
+
+    fn frame(&self, generation: u64, source: FrameSource) -> Result<WorkbenchFrame> {
+        let (width, height, pixels) = self.read(move |ui| {
+            let source = match source {
+                FrameSource::Desktop => "desktop",
+                FrameSource::Vision => "vision",
+                FrameSource::Arena => "arena",
+                FrameSource::SharedCamera => "shared-camera",
+                FrameSource::VideoCapture => "video-capture",
+            };
+            let image = ui.invoke_ai_frame_preview(generation.to_string().into(), source.into());
+            let size = image.size();
+            if u64::from(size.width) * u64::from(size.height) > 16_777_216 {
+                return None;
+            }
+            image.to_rgba8().map(|buffer| (buffer.width(), buffer.height(), buffer.as_bytes().to_vec()))
+        })?.context("没有可分享的画面，请先打开相应预览。")?;
+        let image = image::RgbaImage::from_raw(width, height, pixels).context("无法读取画面像素。")?;
+        let thumb = image::DynamicImage::ImageRgba8(image).thumbnail(960, 720).to_rgb8();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&thumb)?;
+        std::fs::create_dir_all(&self.directory)?;
+        let mut file = tempfile::Builder::new().prefix("tool-frame-").suffix(".jpg").tempfile_in(&self.directory)?;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        let frame = WorkbenchFrame::new(source, bytes.into(), thumb.width(), thumb.height(), Some(file.path().into()))?;
+        let mut files = self.files.lock().unwrap();
+        files.push_back(file);
+        if files.len() > MAX_TOOL_PREVIEWS {
+            files.pop_front();
+        }
+        Ok(frame)
+    }
+}
+
+struct NativeControls {
+    ui: slint::Weak<Workbench>,
+    terminal_waiters: Mutex<HashMap<String, oneshot::Sender<Result<u64>>>>,
+    host_confirm: Mutex<Option<HostConfirmation>>,
+}
+
+impl NativeControls {
+    fn new(ui: slint::Weak<Workbench>) -> Self {
+        Self {
+            ui,
+            terminal_waiters: Mutex::default(),
+            host_confirm: Mutex::default(),
+        }
+    }
+
+    fn take_terminal_waiter(&self, ticket: &str) -> Option<oneshot::Sender<Result<u64>>> {
+        self.terminal_waiters.lock().unwrap().remove(ticket)
+    }
+
+    fn set_host_confirmation(&self, confirm: HostConfirmation) {
+        *self.host_confirm.lock().unwrap() = Some(confirm);
+    }
+
+    fn read_ui<T: Send + 'static>(
+        &self,
+        read_ui: impl FnOnce(Workbench) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        self.ui
+            .upgrade_in_event_loop(move |ui| {
+                let _ = send.send(read_ui(ui));
+            })
+            .context("工作台已关闭。")?;
+        tokio::task::block_in_place(|| reply.recv_timeout(Duration::from_secs(8)))
+            .context("无法及时取得工作台响应。")
+    }
+}
+
+impl WorkbenchControls for NativeControls {
+    fn ensure_ai_terminal<'a>(
+        &'a self,
+        generation: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<u64>>> + Send + 'a>> {
+        Box::pin(async move {
+            let ticket = Id::new_v4().to_string();
+            let (tx, rx) = oneshot::channel();
+            self.terminal_waiters
+                .lock()
+                .unwrap()
+                .insert(ticket.clone(), tx);
+            let ticket_for_ui = ticket.clone();
+            let gen_str = generation.to_string();
+            if self
+                .ui
+                .upgrade_in_event_loop(move |ui| {
+                    ui.invoke_ai_ensure_terminal(gen_str.into(), ticket_for_ui.into());
+                })
+                .is_err()
+            {
+                self.terminal_waiters.lock().unwrap().remove(&ticket);
+                anyhow::bail!("工作台已关闭。");
+            }
+            match tokio::time::timeout(Duration::from_secs(15), rx).await {
+                Ok(Ok(Ok(id))) => Ok(Some(id)),
+                Ok(Ok(Err(err))) => Err(err),
+                Ok(Err(_)) => Ok(None),
+                Err(_) => {
+                    self.terminal_waiters.lock().unwrap().remove(&ticket);
+                    anyhow::bail!("启动后台 AI 终端超时。");
+                }
+            }
+        })
+    }
+
+    fn confirm_host_identity<'a>(
+        &'a self,
+        identity: HostIdentity,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
+        let confirm = self.host_confirm.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(confirm) = confirm {
+                confirm(identity, cancel).await
+            } else {
+                anyhow::bail!("设备主机指纹尚未信任，请在设备页手动首次连接并核对指纹。");
+            }
+        })
+    }
+
+    fn plugin_state(
+        &self,
+        plugin_id: &str,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let pid = plugin_id.to_owned();
+        let text = self
+            .read_ui(move |ui| ui.invoke_ai_plugin_state(pid.into()).to_string())
+            .ok()?;
+        if text.is_empty() {
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    }
+
+    fn invoke_plugin_action(
+        &self,
+        plugin_id: &str,
+        action: &str,
+        item_id: &str,
+        payload: Option<serde_json::Value>,
+        state: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<serde_json::Value> {
+        let pid = plugin_id.to_owned();
+        let act = action.to_owned();
+        let item = item_id.to_owned();
+        let payload_str = payload.map(|v| v.to_string()).unwrap_or_default();
+        let state_str = state
+            .map(|m| serde_json::Value::Object(m).to_string())
+            .unwrap_or_default();
+        let raw = self.read_ui(move |ui| {
+            ui.invoke_ai_invoke_plugin(
+                pid.into(),
+                act.into(),
+                item.into(),
+                payload_str.into(),
+                state_str.into(),
+            )
+            .to_string()
+        })?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).context("插件控制返回无效结果。")?;
+        if let Some(err) = parsed.get("error").and_then(serde_json::Value::as_str) {
+            anyhow::bail!("{err}");
+        }
+        Ok(parsed)
+    }
+}
+
+struct TerminalApprovalInfo {
+    device: String,
+    cwd: String,
+    command: String,
+}
+
+impl TerminalApprovalInfo {
+    fn format(&self, english: bool) -> String {
+        if english {
+            let cwd = if self.cwd.is_empty() {
+                "(default)"
+            } else {
+                self.cwd.as_str()
+            };
+            format!(
+                "Device: {}\nTerminal: AI Terminal\nDirectory: {}\nCommand: {}",
+                self.device, cwd, self.command
+            )
+        } else {
+            let cwd = if self.cwd.is_empty() {
+                "默认目录"
+            } else {
+                self.cwd.as_str()
+            };
+            format!(
+                "目标设备：{}\n终端标签：AI 终端\n工作目录：{}\n完整命令：{}",
+                self.device, cwd, self.command
+            )
+        }
+    }
+}
 
 #[derive(Default)]
 struct Composer {
@@ -90,6 +329,7 @@ struct Pending {
     id: Id,
     name: String,
     target: String,
+    terminal_approval: Option<TerminalApprovalInfo>,
     high_risk: bool,
     response: Option<oneshot::Sender<bool>>,
 }
@@ -214,6 +454,7 @@ struct State {
     runs: HashMap<Id, Run>,
     toggled: HashSet<String>,
     web_search_cancel: CancellationToken,
+    tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
 
 impl State {
@@ -241,6 +482,7 @@ impl State {
             runs: HashMap::new(),
             toggled: HashSet::new(),
             web_search_cancel: CancellationToken::new(),
+            tool_previews: VecDeque::new(),
         })
     }
 
@@ -254,6 +496,16 @@ impl State {
 
     fn active(&self) -> Option<&Session> {
         self.active.and_then(|id| self.session(id))
+    }
+
+    fn reusable_empty_session(&self) -> Option<Id> {
+        let available = |session: &&Session| {
+            !session_has_history(session) && !self.runs.contains_key(&session.id)
+        };
+        self.active()
+            .filter(available)
+            .or_else(|| self.sessions.iter().filter(available).min_by(|a, b| a.list_order(b)))
+            .map(|session| session.id)
     }
 }
 
@@ -269,9 +521,20 @@ pub struct Controller {
     stream_pending: Arc<AtomicBool>,
     stream_render_at: Arc<Mutex<Option<Instant>>>,
     workspace_edits: Arc<Mutex<()>>,
+    snapshots: Arc<NativeSnapshots>,
+    controls: Arc<NativeControls>,
+    reverting: Arc<Mutex<HashSet<Id>>>,
 }
 
 impl Controller {
+    pub fn set_host_confirmation(&self, confirm: HostConfirmation) {
+        self.controls.set_host_confirmation(confirm);
+    }
+
+    pub fn take_terminal_waiter(&self, ticket: &str) -> Option<oneshot::Sender<Result<u64>>> {
+        self.controls.take_terminal_waiter(ticket)
+    }
+
     pub fn install(
         ui: &Workbench,
         services: Arc<Services>,
@@ -279,6 +542,12 @@ impl Controller {
         jobs: Jobs,
     ) -> Result<Self> {
         let state = State::load(&services)?;
+        let snapshots = Arc::new(NativeSnapshots {
+            ui: ui.as_weak(),
+            directory: services.profiles.lock().unwrap().directory.join("ai/tool-frames"),
+            files: Mutex::default(),
+        });
+        let controls = Arc::new(NativeControls::new(ui.as_weak()));
         let controller = Self {
             ui: ui.as_weak(),
             services,
@@ -290,6 +559,9 @@ impl Controller {
             stream_pending: Arc::new(AtomicBool::new(false)),
             stream_render_at: Arc::new(Mutex::new(None)),
             workspace_edits: Arc::default(),
+            snapshots,
+            controls,
+            reverting: Arc::default(),
         };
         macro_rules! on {
             ($method:ident, |$c:ident, $ui:ident $(, $arg:ident)*| $body:expr) => {{
@@ -334,31 +606,17 @@ impl Controller {
             c.config_action(&ui, result);
         });
         on!(on_ai_fetch_models, |c, ui| c.fetch_models(&ui));
-        on!(on_ai_pick_fetched_model, |c, ui, model| {
-            let picked = model.trim().to_owned();
-            ui.set_ai_edit_model(model);
-            if !picked.is_empty() {
-                let mut state = c.state.lock().unwrap();
-                if !state.edit.enabled_models.iter().any(|item| item == &picked) {
-                    state.edit.enabled_models.push(picked);
-                }
-            }
-            c.render(&ui, false);
-        });
         on!(on_ai_toggle_fetched_model, |c, ui, model| {
             let model = model.trim().to_owned();
             if !model.is_empty() {
                 let mut state = c.state.lock().unwrap();
-                if let Some(default_model) = toggle_enabled_model(
-                    &mut state.edit.enabled_models, &ui.get_ai_edit_model(), model,
-                ) {
-                    ui.set_ai_edit_model(default_model.into());
-                }
+                ui.set_ai_edit_model(toggle_enabled_model(&mut state.edit.enabled_models, model).into());
             }
             c.render_models(&ui);
         });
         on!(on_ai_clear_visible_models, |c, ui| {
             c.state.lock().unwrap().edit.enabled_models.clear();
+            ui.set_ai_edit_model("".into());
             c.render_models(&ui);
         });
         on!(on_ai_model_filter_changed, |c, ui, _filter| c
@@ -475,21 +733,7 @@ impl Controller {
             }
         });
         on!(on_ai_revert_turn, |c, ui, turn| {
-            let result = c.revert_turn(&turn);
-            if ui.get_ai_diff_open() && ui.get_ai_diff_turn_id() == turn {
-                let _ = c.open_diff(&ui, &turn, &ui.get_ai_diff_selected_path());
-            }
-            match &result {
-                Ok(()) => ui.invoke_notify(
-                    crate::workbench::text("已撤销本轮文件变更。", ui.get_english()).into(),
-                ),
-                Err(error) if ui.get_ai_diff_open() => ui.invoke_notify(
-                    crate::workbench::text(&redact(&error.to_string()), ui.get_english()).into(),
-                ),
-                Err(_) => {}
-            }
-            c.show_action_error(&ui, result);
-            c.render(&ui, false);
+            c.start_revert_turn(&ui, &turn);
         });
         on!(on_ai_attach_files, |c, ui| c.attach_files(&ui));
         on!(on_ai_set_web_search, |c, ui, enabled| c
@@ -552,6 +796,29 @@ impl Controller {
         });
         on!(on_ai_respond_approval, |c, ui, id, value| c
             .respond(&ui, &id, value));
+        on!(on_ai_stop_terminal_command, |c, ui| {
+            let services = c.services.clone();
+            c.spawn(async move {
+                if let Ok(conn) = services.devices.connection() {
+                    let device = conn.profile.terminal_name();
+                    if let Ok(term) = services
+                        .terminal
+                        .get(portcanvas_core::terminal_pool::AI_TAB_KEY, Some(&device))
+                    {
+                        let snap = term.snapshot();
+                        if snap["phase"] == "connected" {
+                            if let Some(tid) = snap["id"].as_u64() {
+                                let _ = term.write(tid, "\x03".into()).await;
+                            }
+                        }
+                    }
+                }
+            });
+            ui.invoke_notify(
+                crate::workbench::text("已向 AI 终端发送停止信号 (Ctrl+C)。", ui.get_english())
+                    .into(),
+            );
+        });
         controller.fill_editor(ui);
         controller.render(ui, false);
         Ok(controller)
@@ -740,10 +1007,8 @@ impl Controller {
             let trimmed = item.trim();
             !trimmed.is_empty() && seen.insert(trimmed.to_owned())
         });
-        if channel.model.is_empty() {
-            if let Some(model) = channel.enabled_models.first() {
-                channel.model.clone_from(model);
-            }
+        if let Some(model) = channel.enabled_models.first() {
+            channel.model.clone_from(model);
         }
         ensure!(
             !channel.name.is_empty() && !channel.model.is_empty(),
@@ -875,7 +1140,10 @@ impl Controller {
                     match result {
                         Ok(models) => {
                             state.model_source = Some((channel.base_url, channel.protocol));
-                            state.edit.enabled_models.retain(|item| models.contains(item));
+                            if !state.edit.enabled_models.is_empty() {
+                                state.edit.enabled_models.retain(|item| models.contains(item));
+                                ui.set_ai_edit_model(state.edit.enabled_models.first().map_or("", String::as_str).into());
+                            }
                             state.edit.models = models;
                         }
                         Err(error) => ui.set_ai_config_error(redact(&error.to_string()).into()),
@@ -889,6 +1157,11 @@ impl Controller {
 
     fn new_session(&self, ui: &Workbench) -> Result<()> {
         let mut state = self.state.lock().unwrap();
+        if let Some(id) = state.reusable_empty_session() {
+            drop(state);
+            self.change_active(ui, id);
+            return Ok(());
+        }
         let session = Session::new(&state.config);
         self.services.ai_store.save_session(&session)?;
         let id = session.id;
@@ -988,6 +1261,140 @@ impl Controller {
         Ok(())
     }
 
+    fn start_revert_turn(&self, ui: &Workbench, turn: &str) {
+        let plan = {
+            let state = self.state.lock().unwrap();
+            let Some(session) = state.active() else {
+                self.show_action_error(ui, Err(anyhow::anyhow!("尚未选择对话。")));
+                return;
+            };
+            let id = session.id;
+            if state.runs.contains_key(&id) {
+                self.show_action_error(ui, Err(anyhow::anyhow!("当前对话正在生成回复。")));
+                return;
+            }
+            let (index, changes) = match turn_changes(session, turn) {
+                Ok(found) => found,
+                Err(error) => {
+                    self.show_action_error(ui, Err(error));
+                    return;
+                }
+            };
+            if changes.iter().all(|change| change.reverted) {
+                return;
+            }
+            let has_remote = changes.iter().any(|change| !change.reverted && change.remote);
+            (id, index, changes.to_vec(), has_remote)
+        };
+        let (id, index, changes_vec, has_remote) = plan;
+        if !has_remote {
+            let result = self.revert_turn(turn);
+            self.finish_revert_ui(ui, turn, result);
+            return;
+        }
+        {
+            let mut reverting = self.reverting.lock().unwrap();
+            if !reverting.insert(id) {
+                return;
+            }
+        }
+        let has_local = changes_vec
+            .iter()
+            .any(|change| !change.reverted && !change.remote);
+        let workspace_check = if has_local {
+            let state = self.state.lock().unwrap();
+            state
+                .session(id)
+                .context("对话已关闭。")
+                .and_then(|session| {
+                    let current = resolved_workspace(session.workspace.as_deref())?;
+                    let Message::Assistant {
+                        file_change_workspace,
+                        ..
+                    } = &session.messages[index]
+                    else {
+                        anyhow::bail!("未找到本轮文件变更。");
+                    };
+                    ensure!(
+                        current.is_some() && &current == file_change_workspace,
+                        "请切回本轮修改时使用的工作区再撤销。"
+                    );
+                    Ok(current)
+                })
+        } else {
+            Ok(None)
+        };
+        let local_workspace = match workspace_check {
+            Ok(ws) => ws,
+            Err(error) => {
+                self.reverting.lock().unwrap().remove(&id);
+                self.finish_revert_ui(ui, turn, Err(error));
+                return;
+            }
+        };
+        let controller = self.clone();
+        let turn_owned = turn.to_owned();
+        let cancel = self.cancel.child_token();
+        self.spawn(async move {
+            let result: Result<()> = async {
+                revert_remote_changes(&controller.services.devices, &changes_vec, &cancel).await?;
+                if has_local {
+                    let local_only: Vec<FileChange> = changes_vec
+                        .iter()
+                        .filter(|c| !c.reverted && !c.remote)
+                        .cloned()
+                        .collect();
+                    let context = ToolContext {
+                        diagnostics: controller.services.ai_diagnostics()?,
+                        workspace: local_workspace,
+                        devices: None,
+                        references: Vec::new(),
+                    };
+                    let _edit = controller.workspace_edits.lock().unwrap();
+                    context.revert_file_changes(&local_only)?;
+                }
+                let mut state = controller.state.lock().unwrap();
+                let session = state.session_mut(id).context("对话已关闭。")?;
+                if let Message::Assistant { file_changes, .. } = &mut session.messages[index] {
+                    for change in file_changes {
+                        change.reverted = true;
+                        change.before = None;
+                        change.after = None;
+                        change.after_sha256 = None;
+                    }
+                }
+                controller
+                    .services
+                    .ai_store
+                    .save_session(session)
+                    .context("文件已还原，会话记录未保存。")
+            }
+            .await;
+            controller.reverting.lock().unwrap().remove(&id);
+            let ui_weak = controller.ui.clone();
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                controller.finish_revert_ui(&ui, &turn_owned, result);
+            });
+        });
+    }
+
+    fn finish_revert_ui(&self, ui: &Workbench, turn: &str, result: Result<()>) {
+        if ui.get_ai_diff_open() && ui.get_ai_diff_turn_id() == turn {
+            let _ = self.open_diff(ui, turn, &ui.get_ai_diff_selected_path());
+        }
+        match &result {
+            Ok(()) => ui.invoke_notify(
+                crate::workbench::text("已撤销本轮文件变更。", ui.get_english()).into(),
+            ),
+            Err(error) if ui.get_ai_diff_open() => ui.invoke_notify(
+                crate::workbench::text(&redact(&error.to_string()), ui.get_english()).into(),
+            ),
+            Err(_) => {}
+        }
+        self.show_action_error(ui, result);
+        self.render(ui, false);
+    }
+
     fn revert_turn(&self, turn: &str) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let session = state.active().context("尚未选择对话。")?;
@@ -1023,6 +1430,7 @@ impl Controller {
                 change.reverted = true;
                 change.before = None;
                 change.after = None;
+                change.after_sha256 = None;
             }
         }
         self.services
@@ -1089,6 +1497,7 @@ impl Controller {
         }
         state.sessions.retain(|session| session.id != id);
         state.composers.remove(&id);
+        state.tool_previews.retain(|(session, _, _)| *session != id);
         if state.active == Some(id) {
             ui.set_ai_diff_open(false);
             if state.sessions.is_empty() {
@@ -1373,6 +1782,9 @@ impl Controller {
             session.messages.push(user);
             self.services.ai_store.save_session(&session)?;
             *state.session_mut(id).unwrap() = session.clone();
+            if let Some(index) = replace {
+                state.tool_previews.retain(|(owner, message, _)| *owner != id || *message < index);
+            }
         }
         let mut run = Run::new(self.cancel.child_token(), !compact);
         run.file_workspace = resolved_workspace(session.workspace.as_deref())
@@ -1529,6 +1941,7 @@ impl Controller {
         step_cancel: &CancellationToken,
     ) -> Result<()> {
         let mut exchanges = Vec::new();
+        let mut frames = Vec::new();
         let mut compacted = false;
         for _ in 0..8 {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
@@ -1548,21 +1961,24 @@ impl Controller {
                     Some(RoundMeter::new(prompt));
                 (history, state.config.web_search_enabled, effort)
             };
-            let specs = ToolSpec::available(
+            let specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
                 self.services.devices.connection_with_generation().is_ok(),
                 remote.is_some(),
                 !context.references.is_empty(),
                 web_search_enabled,
+                true,
             );
             self.append(id, Message::assistant("", ""))?;
             let response = client
-                .stream_with_effort(
+                .stream_with_tool_frames(
                     channel,
                     &history,
                     &exchanges,
                     &specs,
                     effort,
+                    &frames,
+                    true,
                     step_cancel,
                     |event| self.delta(id, event),
                 )
@@ -1623,8 +2039,11 @@ impl Controller {
                     "请求已停止。"
                 );
                 let failed = result.is_err();
-                let output = redact(&result.unwrap_or_else(|error| error.to_string()));
-                self.append(
+                let (output, frame) = match result {
+                    Ok(result) => result.into_parts(),
+                    Err(error) => (redact(&error.to_string()), None),
+                };
+                self.append_with_preview(
                     id,
                     Message::Tool {
                         name: redact(&call.name),
@@ -1633,8 +2052,12 @@ impl Controller {
                         failed,
                         high_risk,
                     },
+                    frame.as_ref().and_then(WorkbenchFrame::saved_path),
                 )?;
                 ensure!(!step_cancel.is_cancelled(), "请求已停止。");
+                if let Some(frame) = frame {
+                    frames.push(ToolFrame { exchange_index: exchanges.len(), result_index: results.len(), frame });
+                }
                 results.push(ToolResult {
                     call: call.clone(),
                     output,
@@ -1654,7 +2077,7 @@ impl Controller {
         specs: &[ToolSpec],
         cancel: &CancellationToken,
         call: &ToolCall,
-    ) -> (String, bool, Result<String>) {
+    ) -> (String, bool, Result<WorkbenchOutput>) {
         let request = specs
             .iter()
             .any(|spec| spec.name == call.name)
@@ -1665,7 +2088,7 @@ impl Controller {
             Err(error) => return (String::new(), false, Err(error)),
         };
         let target = request.target();
-        let high_risk = request.high_risk();
+        let high_risk = request.high_risk_with_remote(remote);
         let result = self
             .execute_tool(id, context, remote, cancel, &call.name, &request, &target)
             .await;
@@ -1682,7 +2105,31 @@ impl Controller {
         name: &str,
         request: &ToolRequest,
         target: &str,
-    ) -> Result<String> {
+    ) -> Result<WorkbenchOutput> {
+        let generation = self.services.devices.generation();
+        let effective_high_risk = request.high_risk_with_remote(remote);
+        let terminal_approval = match request {
+            ToolRequest::RunTerminalCommand { command, cwd, .. } => {
+                let device = self
+                    .services
+                    .devices
+                    .connection()
+                    .map(|conn| {
+                        format!(
+                            "{} ({})",
+                            redact(&conn.profile.name),
+                            redact(&conn.profile.address())
+                        )
+                    })
+                    .unwrap_or_else(|_| "未连接设备".into());
+                Some(TerminalApprovalInfo {
+                    device,
+                    cwd: redact(cwd),
+                    command: redact(command),
+                })
+            }
+            _ => None,
+        };
         let (permission, decision, web_cancel, file_tracker) = {
             let mut state = self.state.lock().unwrap();
             let web_cancel = if request.is_web() {
@@ -1694,17 +2141,19 @@ impl Controller {
             let permission = state.session(id).context("对话已关闭。")?.permission;
             let run = state.runs.get_mut(&id).context("对话已关闭。")?;
             ensure!(!cancel.is_cancelled(), "请求已停止。");
-            let (response, decision) = if request.approval(permission) == Approval::Required {
-                let (response, decision) = oneshot::channel();
-                (Some(response), Some(decision))
-            } else {
-                (None, None)
-            };
+            let (response, decision) =
+                if request.approval_with_remote(permission, remote) == Approval::Required {
+                    let (response, decision) = oneshot::channel();
+                    (Some(response), Some(decision))
+                } else {
+                    (None, None)
+                };
             run.tool = Some(Pending {
                 id: Id::new_v4(),
                 name: name.to_owned(),
                 target: target.to_owned(),
-                high_risk: request.high_risk(),
+                terminal_approval,
+                high_risk: effective_high_risk,
                 response,
             });
             (
@@ -1727,7 +2176,7 @@ impl Controller {
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
         ensure!(
-            approved || request.approval(permission) == Approval::Automatic,
+            approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
             "工具请求已拒绝。"
         );
         if let Some(web_cancel) = web_cancel {
@@ -1735,23 +2184,33 @@ impl Controller {
                 biased;
                 _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
                 _ = web_cancel.cancelled() => anyhow::bail!("联网搜索已关闭。"),
-                result = request.execute_web(permission, approved) => result,
+                result = request.execute_web(permission, approved) => result.map(WorkbenchOutput::text),
             };
         }
-        if matches!(
-            request,
-            ToolRequest::ReadRemoteFile { .. } | ToolRequest::ListRemoteFiles { .. }
-        ) {
-            return remote
-                .context("请先在文件页打开已连接设备的文件夹。")?
-                .execute(
-                    &self.services.devices,
-                    request,
-                    permission,
-                    approved,
-                    cancel,
-                )
-                .await;
+        if request.is_workbench() {
+            let mutates_connection = matches!(
+                request,
+                ToolRequest::ConnectDevice { .. } | ToolRequest::DisconnectDevice
+            );
+            if !mutates_connection {
+                ensure!(
+                    self.services.devices.generation() == generation,
+                    "设备连接已变化，请重新请求。"
+                );
+            }
+            let mut workspace_ctx = context.clone();
+            if let Ok(diag) = self.services.ai_diagnostics() {
+                workspace_ctx.diagnostics = diag;
+            }
+            let mut bridge = ServicesWorkbench::new(self.services.clone())
+                .with_snapshots(self.snapshots.clone())
+                .with_controls(self.controls.clone())
+                .with_file_tracker(Arc::clone(&file_tracker))
+                .with_workspace(workspace_ctx);
+            if let Some(remote) = remote {
+                bridge = bridge.with_remote_folder(remote.clone());
+            }
+            return request.execute_workbench(&bridge, permission, approved, cancel).await;
         }
         tokio::task::block_in_place(|| {
             let mut context = context.clone();
@@ -1773,10 +2232,14 @@ impl Controller {
             } else {
                 context.execute(request, permission, approved)
             }
-        })
+        }).map(WorkbenchOutput::text)
     }
 
     fn append(&self, id: Id, message: Message) -> Result<()> {
+        self.append_with_preview(id, message, None)
+    }
+
+    fn append_with_preview(&self, id: Id, message: Message, frame: Option<&Path>) -> Result<()> {
         let completed_tool = matches!(&message, Message::Tool { .. });
         let mut state = self.state.lock().unwrap();
         let session = state.session_mut(id).context("对话已关闭。")?;
@@ -1787,7 +2250,14 @@ impl Controller {
                     .saturating_add(estimate_message(&message)),
             );
         }
+        let index = session.messages.len();
         session.messages.push(message);
+        if let Some(frame) = frame {
+            state.tool_previews.push_back((id, index, frame.to_path_buf()));
+            if state.tool_previews.len() > MAX_TOOL_PREVIEWS {
+                state.tool_previews.pop_front();
+            }
+        }
         if completed_tool {
             if let Some(run) = state.runs.get_mut(&id) {
                 run.tool = None;
@@ -2113,7 +2583,23 @@ impl Controller {
         sync_vec_model(ui.get_ai_attachments(), attachment_rows, |m| {
             ui.set_ai_attachments(m)
         });
-        let (feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        let (mut feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        let high_risk = feed
+            .iter()
+            .position(|item| item.status == 4 && item.risk_level == 1)
+            .map(|index| feed.remove(index))
+            .unwrap_or_default();
+        ui.set_ai_high_risk_approval(high_risk);
+        if let Some(session) = active {
+            for (_, index, path) in state.tool_previews.iter().filter(|(owner, _, _)| *owner == session.id) {
+                if let Some(item) = feed.iter_mut().find(|row| !row.collapsed && row.id == format!("{}-{index}", session.id)) {
+                    if let Ok(image) = slint::Image::load_from_path(path) {
+                        item.thumbnail = image;
+                        item.has_thumbnail = true;
+                    }
+                }
+            }
+        }
         sync_vec_model(ui.get_ai_file_changes(), files, |m| {
             ui.set_ai_file_changes(m)
         });
@@ -2407,9 +2893,16 @@ fn build_feed(
                 body: if *failed
                     || matches!(
                         output.as_str(),
-                        "文件已保存。" | "文件已更新。" | "文件已删除。"
+                        "文件已保存。"
+                            | "文件已更新。"
+                            | "文件已删除。"
+                            | "远端文件已保存。"
+                            | "远端文件已更新。"
+                            | "远端文件已删除。"
                     ) {
                     crate::workbench::text(output, english).into()
+                } else if name == "preview_remote_edit" {
+                    output.replace("\r\n", "\n").into()
                 } else {
                     output.as_str().into()
                 },
@@ -2441,12 +2934,18 @@ fn build_feed(
         } else {
             format!("{}-{}", session.id, session.messages.len())
         };
+        let body = tool
+            .terminal_approval
+            .as_ref()
+            .map(|info| info.format(english))
+            .unwrap_or_default();
         feed.push(AiFeedItem {
             collapsed: !toggled.contains(&id),
             id: id.into(),
             kind: 4,
             title: tool.name.as_str().into(),
             subtitle: tool.target.as_str().into(),
+            body: body.into(),
             status: if awaiting_approval { 4 } else { 1 },
             risk_level: i32::from(tool.high_risk),
             approval_id: approval_id.into(),
@@ -2627,7 +3126,10 @@ fn diff_lines(diff: &str) -> Vec<AiDiffLineItem> {
 }
 
 fn is_timeline_step(item: &AiFeedItem) -> bool {
-    item.kind == 2 || (item.kind == 4 && item.status != 4)
+    item.kind == 2
+        || (item.kind == 4
+            && item.status != 4
+            && !(item.title == "run_terminal_command" && item.status == 1))
 }
 
 fn group_timeline(
@@ -2717,19 +3219,13 @@ fn group_timeline(
     feed
 }
 
-fn toggle_enabled_model(enabled: &mut Vec<String>, default: &str, model: String) -> Option<String> {
+fn toggle_enabled_model(enabled: &mut Vec<String>, model: String) -> &str {
     if let Some(index) = enabled.iter().position(|item| item == &model) {
         enabled.remove(index);
-        if default == model {
-            return enabled.first().cloned();
-        }
     } else {
-        enabled.push(model.clone());
-        if default.trim().is_empty() {
-            return Some(model);
-        }
+        enabled.push(model);
     }
-    None
+    enabled.first().map_or("", String::as_str)
 }
 
 fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -2968,6 +3464,11 @@ mod tests {
             services.ai_store.save_session(session)?;
         }
         let state = State::load(&services)?;
+        let snapshots = Arc::new(NativeSnapshots {
+            ui: slint::Weak::default(), directory: root.join("data/ai/tool-frames"),
+            files: Mutex::default(),
+        });
+        let controls = Arc::new(NativeControls::new(slint::Weak::default()));
         Ok(Controller {
             ui: slint::Weak::default(),
             services,
@@ -2979,6 +3480,9 @@ mod tests {
             stream_pending: Arc::default(),
             stream_render_at: Arc::default(),
             workspace_edits: Arc::default(),
+            snapshots,
+            controls,
+            reverting: Arc::default(),
         })
     }
 
@@ -2992,12 +3496,33 @@ mod tests {
     }
 
     #[test]
+    fn new_chat_prefers_the_current_empty_session_then_reuses_another() -> Result<()> {
+        let config = test_channel();
+        let current = Session::new(&config);
+        let spare = Session::new(&config);
+        let mut summary_only = Session::new(&config);
+        summary_only.apply_compaction(0, "history".into());
+        let controller = test_controller(&config, &[current.clone(), spare.clone(), summary_only])?;
+        let mut state = controller.state.lock().unwrap();
+        state.active = Some(current.id);
+        assert_eq!(state.reusable_empty_session(), Some(current.id));
+        state.session_mut(current.id).unwrap().messages.push(Message::assistant("done", ""));
+        assert_eq!(state.reusable_empty_session(), Some(spare.id));
+        state.runs.insert(spare.id, Run::new(CancellationToken::new(), false));
+        assert_eq!(state.reusable_empty_session(), None);
+        Ok(())
+    }
+
+    #[test]
     fn checked_models_supply_and_replace_the_default() {
         let mut enabled = vec![];
-        assert_eq!(toggle_enabled_model(&mut enabled, "", "first".into()).as_deref(), Some("first"));
-        assert_eq!(toggle_enabled_model(&mut enabled, "first", "second".into()), None);
-        assert_eq!(toggle_enabled_model(&mut enabled, "first", "first".into()).as_deref(), Some("second"));
-        assert_eq!(enabled, ["second"]);
+        assert_eq!(toggle_enabled_model(&mut enabled, "first".into()), "first");
+        assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "first");
+        assert_eq!(toggle_enabled_model(&mut enabled, "first".into()), "second");
+        assert_eq!(toggle_enabled_model(&mut enabled, "second".into()), "");
+        assert!(enabled.is_empty());
+        assert_eq!(toggle_enabled_model(&mut enabled, "third".into()), "third");
+        assert_eq!(enabled, ["third"]);
     }
 
     #[test]
@@ -3853,6 +4378,7 @@ mod tests {
             id,
             name: "read_app_file".into(),
             target: "notes.txt".into(),
+            terminal_approval: None,
             high_risk: false,
             response: Some(response),
         });
@@ -3875,6 +4401,68 @@ mod tests {
         assert_eq!(completed[1].id, running[1].id);
         assert_eq!(completed[0].title.as_str(), "Ran 1 tool");
         assert_eq!(completed[0].status, 2);
+    }
+
+    #[test]
+    fn remote_diff_preview_displays_crlf_without_extra_blank_lines() {
+        let mut session = Session::new(&Config::default());
+        session.messages.push(Message::Tool {
+            name: "preview_remote_edit".into(),
+            target: "settings.txt".into(),
+            output: "-interval=30\r\n+interval=60\r\n".into(),
+            failed: false,
+            high_risk: false,
+        });
+        let collapsed = feed(Some(&session), None, &HashSet::new(), true);
+        let toggled = HashSet::from([collapsed[0].id.to_string()]);
+        let expanded = feed(Some(&session), None, &toggled, true);
+        let preview = expanded.iter().find(|row| row.kind == 4).unwrap();
+        assert_eq!(preview.body.as_str(), "-interval=30\n+interval=60\n");
+        assert!(matches!(&session.messages[0], Message::Tool { output, .. } if output.contains("\r\n")));
+    }
+
+    #[test]
+    fn smart_observations_do_not_create_an_approval_card() -> Result<()> {
+        use portcanvas_core::ai::Permission;
+
+        let config = test_channel();
+        let session = Session::new(&config);
+        let id = session.id;
+        let controller = test_controller(&config, &[session])?;
+        let context = ToolContext {
+            diagnostics: controller.services.ai_diagnostics()?,
+            workspace: None,
+            devices: None,
+            references: vec![],
+        };
+        let cancel = CancellationToken::new();
+        {
+            let mut state = controller.state.lock().unwrap();
+            state.session_mut(id).unwrap().permission = Permission::Smart;
+            state.runs.insert(id, Run::new(cancel.clone(), true));
+        }
+        controller.runtime.block_on(async {
+            for (name, request) in [
+                ("read_terminal_output", ToolRequest::ReadTerminalOutput { terminal_tab: "main".into() }),
+                ("capture_desktop_frame", ToolRequest::CaptureDesktopFrame),
+                ("capture_camera_frame", ToolRequest::CaptureCameraFrame { source: FrameSource::Vision }),
+            ] {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target()),
+                ).await?;
+                // The isolated controller has no connected device, but it reached the observation.
+                assert!(result.is_err());
+                let state = controller.state.lock().unwrap();
+                let run = &state.runs[&id];
+                let pending = run.tool.as_ref().unwrap();
+                assert_eq!(pending.name, name);
+                assert!(pending.response.is_none());
+                assert!(!feed(state.session(id), Some(run), &HashSet::new(), true)
+                    .iter().any(|row| row.status == 4));
+            }
+            Ok(())
+        })
     }
 
     #[test]
@@ -3940,6 +4528,10 @@ mod tests {
                 duration_ms: Some(1200),
                 file_changes: vec![FileChange {
                     path: format!("f{i}.rs"),
+                    remote: false,
+                    remote_path: None,
+                    remote_device: None,
+                    after_sha256: None,
                     kind: FileChangeKind::Modified,
                     added: 1,
                     removed: 1,
@@ -3964,5 +4556,89 @@ mod tests {
                 assert!(change.before.is_some() && change.after.is_some());
             }
         }
+    }
+
+    #[test]
+    fn run_terminal_command_forces_full_window_confirmation_and_running_stop_card() {
+        let session = Session::new(&Config::default());
+        let (response, _decision) = oneshot::channel();
+        let id = Id::new_v4();
+        let mut run = Run::new(CancellationToken::new(), true);
+        run.tool = Some(Pending {
+            id,
+            name: "run_terminal_command".into(),
+            target: "[/home/bcsh/debug_program] python3 demo.py".into(),
+            terminal_approval: Some(TerminalApprovalInfo {
+                device: "竞赛车 (192.168.1.50:22)".into(),
+                cwd: "/home/bcsh/debug_program".into(),
+                command: "python3 demo.py".into(),
+            }),
+            high_risk: true,
+            response: Some(response),
+        });
+        let zh_rows = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        let approval = zh_rows
+            .iter()
+            .find(|item| item.status == 4 && item.risk_level == 1)
+            .expect("must route to full-window high-risk approval modal");
+        assert!(approval.body.as_str().contains("目标设备：竞赛车 (192.168.1.50:22)"));
+        assert!(approval.body.as_str().contains("终端标签：AI 终端"));
+        assert!(approval.body.as_str().contains("工作目录：/home/bcsh/debug_program"));
+        assert!(approval.body.as_str().contains("完整命令：python3 demo.py"));
+
+        let en_rows = feed(Some(&session), Some(&run), &HashSet::new(), true);
+        let en_approval = en_rows
+            .iter()
+            .find(|item| item.status == 4 && item.risk_level == 1)
+            .unwrap();
+        assert!(en_approval.body.as_str().contains("Terminal: AI Terminal"));
+
+        // Once approved and running, run_terminal_command stays ungrouped so one-click Stop (Ctrl+C) is visible.
+        run.tool.as_mut().unwrap().response = None;
+        let running = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        assert!(running
+            .iter()
+            .any(|item| item.kind == 4 && item.status == 1 && item.title.as_str() == "run_terminal_command"));
+    }
+
+    #[test]
+    fn remote_file_changes_render_in_turn_summary_without_local_workspace() -> Result<()> {
+        let mut session = Session::new(&Config::default());
+        session.workspace = None;
+        session.messages.push(Message::Assistant {
+            text: "已更新远端脚本。".into(),
+            reasoning: String::new(),
+            duration_ms: Some(420),
+            file_changes: vec![FileChange {
+                path: "remote:/home/bcsh/debug_program/main.py".into(),
+                remote: true,
+                remote_path: Some("/home/bcsh/debug_program/main.py".into()),
+                remote_device: Some(portcanvas_core::ai::RemoteDeviceIdentity {
+                    address: "192.168.1.50:22".into(),
+                    username: "bcsh".into(),
+                    host_fingerprint: "SHA256:test-fp".into(),
+                }),
+                after_sha256: Some("abc123".into()),
+                kind: FileChangeKind::Modified,
+                added: 1,
+                removed: 1,
+                before: Some("a = 1\n".into()),
+                after: Some("a = 2\n".into()),
+                diff: "--- a/remote:/home/bcsh/debug_program/main.py\n+++ b/remote:/home/bcsh/debug_program/main.py\n@@ -1,1 +1,1 @@\n-a = 1\n+a = 2\n".into(),
+                reverted: false,
+            }],
+            file_change_workspace: None,
+        });
+        let (rows, files) = build_feed(Some(&session), None, &HashSet::new(), false);
+        let summary = rows.iter().find(|row| row.kind == 13).expect("summary card");
+        assert_eq!(summary.title.as_str(), "已编辑 1 个文件");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].dir_prefix.as_str(), "remote:/home/bcsh/debug_program/");
+        assert_eq!(files[0].file_name.as_str(), "main.py");
+        let turn_id = file_turn_id(session.id, 0);
+        let (_, changes) = turn_changes(&session, &turn_id)?;
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].remote);
+        Ok(())
     }
 }

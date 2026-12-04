@@ -16,7 +16,7 @@ slint::slint! {
     import {BackgroundSettings,BackgroundCropView} from "background_view.slint";
     import {DeclarativeView,DeclBlock,DeclControl,DeclButton,DeclKpi,DeclTask,DeclTaskAction} from "declarative_view.slint";
     import {MonitorView,MonitorKpi,CoreRow,StorageRow,NetRow,FactRow} from "monitor_view.slint";
-    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
+    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
     import {PluginsView,PluginCard} from "plugins_view.slint";
     import {FilesView,FileRow,FileArea} from "files_view.slint";
     import {ActionButton,ActionButton as Button,AppColors} from "action_button.slint";
@@ -64,6 +64,7 @@ slint::slint! {
         in property <[DeviceRow]> found;
         in-out property <string> selected-id;
         in-out property <string> device-name;
+        in-out property <string> connected-device-name;
         in-out property <string> host;
         in-out property <string> port:"22";
         in-out property <string> username;
@@ -114,12 +115,15 @@ slint::slint! {
         property <bool> ai-switch-model-visible:root.page==10&&root.ai-configured&&root.ai-switch-model-open;
         property <float> ai-switch-model-progress:root.ai-switch-model-visible?1:0;
         animate ai-switch-model-progress {duration:AppColors.motion?(root.ai-switch-model-visible?220ms:160ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
+        in property <AiFeedItem> ai-high-risk-approval;
+        property <bool> ai-high-risk-visible:root.page==10&&root.ai-configured&&root.ai-high-risk-approval.approval-id!=""&&root.dialog-kind==0&&!root.settings-open&&!root.quick-open;
+        changed ai-high-risk-visible=>{if root.ai-high-risk-visible{ai-high-risk-focus.focus();}else if root.page==10&&root.dialog-kind==0&&!root.settings-open&&!root.quick-open{main-focus.focus();}}
         property <float> ai-glass-opacity:root.material-solid?1.0:clamp(root.bg-material,0,100)/100.0;
         property <bool> ai-has-wallpaper:root.bg-has-frame&&!root.bg-color-preview;
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0);
+        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion?(root.settings-open?320ms:220ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
         changed settings-progress=>{if root.settings-progress==0&&!root.settings-open{settings-entry.focus();}}
         property <bool> settings-entering:false;
@@ -260,9 +264,14 @@ slint::slint! {
         in property <bool> ai-compacting:false;
         callback ai-sync();callback ai-preset-changed(int);callback ai-protocol-changed(int);
         callback ai-select-channel(string);callback ai-new-channel();callback ai-delete-channel(string);callback ai-set-default-channel(string);
-        callback ai-clear-key();callback ai-fetch-models();callback ai-pick-fetched-model(string);callback ai-toggle-fetched-model(string);callback ai-clear-visible-models();callback ai-model-filter-changed(string);
+        callback ai-clear-key();callback ai-fetch-models();callback ai-toggle-fetched-model(string);callback ai-clear-visible-models();callback ai-model-filter-changed(string);
         callback ai-pick-default-workspace();callback ai-save-config(bool);
         callback ai-new-session();callback ai-select-session(string);callback ai-rename-session(string,string);callback ai-delete-session(string);
+        callback ai-terminal-preview(string,string,string)->string;
+        callback ai-ensure-terminal(string,string);
+        callback ai-plugin-state(string)->string;
+        callback ai-invoke-plugin(string,string,string,string,string)->string;
+        callback ai-frame-preview(string,string)->image;
         callback ai-toggle-pin-session(string);callback ai-refresh-session-times();
         callback ai-pick-session-workspace();callback ai-open-session-workspace();callback ai-reset-session-workspace();
         callback ai-select-model-option(int);callback ai-confirm-model-switch(int);callback ai-set-reasoning-effort(int);callback ai-set-permission-mode(int);callback ai-set-web-search(bool);
@@ -270,7 +279,7 @@ slint::slint! {
         callback ai-attach-files();callback ai-remove-attachment(string);
         callback ai-send();callback ai-send-quick-prompt(string);callback ai-stop();
         callback ai-steer-queued(string);callback ai-edit-queued(string);callback ai-delete-queued(string);
-        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-compact();
+        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-stop-terminal-command();callback ai-compact();
         in-out property <int> plugin-filter:0;in property <bool> plugin-loading:false;
         in property <string> plugin-status;in property <string> plugin-error;
         in property <[PluginCard]> plugin-items;
@@ -477,7 +486,7 @@ slint::slint! {
         // STORY: Select a workspace, work in place, open the same terminal without leaving that page.
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
-        main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy;
+        main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy&&!root.ai-high-risk-visible;
             nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.body-top;width:84px;height:parent.height - root.body-top - 16px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
                 VerticalBox {padding-left:9px;padding-right:9px;padding-top:10px;padding-bottom:10px;spacing:12px;
                     Rectangle {height:442px;vertical-stretch:0;background:transparent;
@@ -546,8 +555,8 @@ slint::slint! {
             if !root.stage-expanded&&!(root.page==9&&root.plugin-active-id!=""):HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;height:(root.page==5||(root.page==8&&root.connected&&root.monitor-host-summary!=""))?60px:root.page==10?38px:42px;
                 VerticalBox {padding:0px;spacing:4px;vertical-stretch:0;alignment:center;
                     Text {text:root.tr(root.page==0?"设备连接与管理":root.page==5?"远程桌面":root.page==6?"文件管理与传输":root.page==3?"本地运行日志":root.page==8?"设备性能":root.page==10?"助手":"插件",root.english);font-size:25px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-stretch:0;}
-                    if root.page==5:Text {text:root.device-name+" · "+root.display;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
-                    if root.page==8&&root.connected&&root.monitor-host-summary!="":Text {text:root.device-name+" · "+root.monitor-host-summary;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
+                    if root.page==5:Text {text:(root.connected-device-name!=""?root.connected-device-name:root.device-name)+" · "+root.display;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
+                    if root.page==8&&root.connected&&root.monitor-host-summary!="":Text {text:(root.connected-device-name!=""?root.connected-device-name:root.device-name)+" · "+root.monitor-host-summary;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
                 }
                 if root.page==10&&root.ai-configured:VerticalLayout {alignment:center;horizontal-stretch:0;padding-left:6px;
                     DesktopTool {surfaced:true;height:30px;border-radius:9px;show-text:!root.terminal-visible||root.width>=1180px;label:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);text:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);icon:@image-url("icons/sidebar.svg");checked:root.ai-sidebar-open;enabled:root.can-interact;clicked=>{root.ai-sidebar-open=!root.ai-sidebar-open;}}
@@ -633,7 +642,7 @@ slint::slint! {
                 tr(s,e)=>{return root.tr(s,e);}plot-resized(ratio)=>{root.monitor-plot-changed(ratio);}connect-device=>{root.page=0;}
             }
             if root.page==10:AiView {
-                english:root.english;compact:root.compact-content;enabled:root.can-interact;connected:root.connected;device-name:root.device-name;
+                english:root.english;compact:root.compact-content;enabled:root.can-interact;connected:root.connected;device-name:root.connected-device-name;
                 configured:root.ai-configured;sidebar-open<=>root.ai-sidebar-open;config-open<=>root.ai-config-open;
                 streaming:root.ai-streaming;fetching-models:root.ai-fetching-models;status:root.ai-status;error:root.ai-error;
                 channels:root.ai-channels;edit-channel-id:root.ai-edit-channel-id;
@@ -647,6 +656,7 @@ slint::slint! {
                 session-workspace:root.ai-session-workspace;session-workspace-name:root.ai-session-workspace-name;
                 install-dir-summary:root.ai-install-dir-summary;
                 model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;web-search-enabled<=>root.ai-web-search-enabled;
+                model-confirmation-open:root.ai-switch-model-open;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;
@@ -657,7 +667,7 @@ slint::slint! {
                 select-channel(id)=>{root.ai-select-channel(id);}new-channel=>{root.ai-new-channel();}
                 delete-channel(id)=>{root.ai-delete-channel(id);}set-default-channel(id)=>{root.ai-set-default-channel(id);}
                 clear-key=>{root.ai-clear-key();}fetch-models=>{root.ai-fetch-models();}
-                pick-fetched-model(m)=>{root.ai-pick-fetched-model(m);}toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
+                toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
                 pick-default-workspace=>{root.ai-pick-default-workspace();}save-config(enter)=>{root.ai-save-config(enter);}
                 new-session=>{root.ai-new-session();}select-session(id)=>{root.ai-select-session(id);}delete-session(id)=>{root.ai-delete-session(id);}request-rename-session(id,title)=>{root.ai-rename-session-id=id;root.ai-rename-session-title=title;}request-delete-session(id,title)=>{root.ai-delete-session-id=id;root.ai-delete-session-title=title;}
                 toggle-pin-session(id)=>{root.ai-toggle-pin-session(id);}refresh-session-times=>{root.ai-refresh-session-times();}
@@ -667,7 +677,7 @@ slint::slint! {
                 attach-files=>{root.ai-attach-files();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
                 send=>{root.ai-send();}send-quick-prompt(p)=>{root.ai-send-quick-prompt(p);}stop=>{root.ai-stop();}
                 steer-queued(id)=>{root.ai-steer-queued(id);}edit-queued(id)=>{root.ai-edit-queued(id);}delete-queued(id)=>{root.ai-delete-queued(id);}
-                toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}resend-message(id,t)=>{return root.ai-resend-message(id,t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}compact-context=>{root.ai-compact();}
+                toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}resend-message(id,t)=>{return root.ai-resend-message(id,t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}stop-terminal=>{root.ai-stop-terminal-command();}compact-context=>{root.ai-compact();}
             }
             if root.page==9&&root.plugin-active-id=="":PluginsView {
                 english:root.english;compact:root.compact-content;enabled:root.can-interact;loading:root.plugin-loading;
@@ -793,7 +803,7 @@ slint::slint! {
                         select-channel(id)=>{root.ai-select-channel(id);}new-channel=>{root.ai-new-channel();}
                         delete-channel(id)=>{root.ai-delete-channel(id);}set-default-channel(id)=>{root.ai-set-default-channel(id);}
                         clear-key=>{root.ai-clear-key();}fetch-models=>{root.ai-fetch-models();}
-                        pick-fetched-model(m)=>{root.ai-pick-fetched-model(m);}toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
+                        toggle-fetched-model(m)=>{root.ai-toggle-fetched-model(m);}clear-visible-models=>{root.ai-clear-visible-models();}model-filter-changed(f)=>{root.ai-model-filter-changed(f);}
                         pick-default-workspace=>{root.ai-pick-default-workspace();}pick-session-workspace=>{root.ai-pick-session-workspace();}reset-session-workspace=>{root.ai-reset-session-workspace();}
                         save-config(enter)=>{root.ai-save-config(enter);}
                     }
@@ -867,6 +877,36 @@ slint::slint! {
                         tr(s,e)=>{return root.tr(s,e);}
                         cancel=>{root.ai-switch-model-open=false;root.ai-switch-model-index=-1;}
                         confirm=>{let idx=root.ai-switch-model-index;root.ai-switch-model-open=false;root.ai-switch-model-index=-1;root.ai-confirm-model-switch(idx);}
+                    }
+                }
+            }
+        }
+        Rectangle {
+            visible: root.ai-high-risk-visible;
+            background: #23345021;
+            TouchArea {}
+            MaterialPanel {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(560px, parent.width - 48px);
+                height: high-risk-card.preferred-height;
+                strength: 128;
+                solid: true;
+                ai-high-risk-focus := FocusScope {
+                    enabled: root.ai-high-risk-visible;
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, false);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    high-risk-card := AiFeedCard {
+                        item: root.ai-high-risk-approval;
+                        english: root.english;
+                        interactive: root.ai-high-risk-visible;
+                        tr(s,e) => { return root.tr(s,e); }
+                        respond-approval(id,ok) => { root.ai-respond-approval(id,ok); }
                     }
                 }
             }

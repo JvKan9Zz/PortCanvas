@@ -142,6 +142,24 @@ fn read_meta(directory: &Path) -> Result<Option<Value>> {
     }
     Ok(Some(meta))
 }
+fn read_tail(file: &Path) -> Result<(String, u64, bool)> {
+    const LIMIT: u64 = 256 * 1024;
+    let size = fs::metadata(file).map(|metadata| metadata.len()).unwrap_or(0);
+    let start = size.saturating_sub(LIMIT);
+    let mut bytes = Vec::new();
+    if size > 0 {
+        let mut input = File::open(file)?;
+        input.seek(SeekFrom::Start(start))?;
+        input.take(LIMIT).read_to_end(&mut bytes)?;
+    }
+    let offset = if start > 0 {
+        bytes.iter().take_while(|byte| *byte & 0xc0 == 0x80).count()
+    } else {
+        0
+    };
+    Ok((String::from_utf8_lossy(&bytes[offset..]).into_owned(), size, start > 0))
+}
+
 struct Writer {
     meta: Value,
     directory: PathBuf,
@@ -195,6 +213,52 @@ pub struct LogStore {
     pub cleaned: u64,
 }
 impl LogStore {
+    #[cfg(feature = "downloads")]
+    pub(crate) fn ai_recent(&self, device: &str, project: &str, limit: usize) -> Result<Value> {
+        let mut newest = BTreeMap::new();
+        Self::scan(&self.root, |_, meta| {
+            if (!device.is_empty() && meta["device"] != device)
+                || (!project.is_empty() && meta["project"]["key"] != project)
+            {
+                return Ok(true);
+            }
+            let started = meta["startedAt"].as_str()
+                .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+                .map(|time| time.timestamp_millis()).unwrap_or_default();
+            let key = (started, meta["id"].as_str().unwrap_or_default().to_owned());
+            newest.insert(key, json!({
+                "id": meta["id"], "device": meta["device"], "project": meta["project"]["name"],
+                "projectKey": meta["project"]["key"], "startedAt": meta["startedAt"], "status": meta["status"],
+            }));
+            if newest.len() > limit {
+                newest.pop_first();
+            }
+            Ok(true)
+        })?;
+        Ok(json!(newest.into_values().rev().collect::<Vec<_>>()))
+    }
+
+    #[cfg(feature = "downloads")]
+    pub(crate) fn ai_read(&self, id: &str, query: &str) -> Result<Value> {
+        let mut result = None;
+        Self::scan(&self.root, |directory, meta| {
+            if meta["id"] != id {
+                return Ok(true);
+            }
+            let file = directory.join("output.log");
+            let (text, size, truncated) = read_tail(&file)?;
+            let text = crate::ai::redact_log_tail(&text, truncated);
+            let output = text.lines().rev().filter(|line| query.is_empty() || line.contains(query))
+                .take(500).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            result = Some(json!({
+                "id": id, "text": output.chars().take(64 * 1024).collect::<String>(),
+                "bytes": size, "tailOnly": truncated
+            }));
+            Ok(false)
+        })?;
+        result.context("日志不存在，请刷新列表。")
+    }
+
     pub fn new(root: PathBuf) -> Result<Self> {
         if !root.is_absolute() {
             bail!("日志根目录须为绝对路径。");
@@ -673,22 +737,9 @@ impl LogStore {
         let (directory, mut meta) = self.locate(id)?;
         self.recover_status(&directory, &mut meta);
         let file = directory.join("output.log");
-        let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let start = size.saturating_sub(256 * 1024);
-        let mut bytes = Vec::new();
-        if size > 0 {
-            let mut input = File::open(&file)?;
-            input.seek(SeekFrom::Start(start))?;
-            input.take(256 * 1024).read_to_end(&mut bytes)?;
-        }
-        let mut offset = 0;
-        if start > 0 {
-            while offset < bytes.len() && bytes[offset] & 0xc0 == 0x80 {
-                offset += 1;
-            }
-        }
-        meta["text"] = json!(String::from_utf8_lossy(&bytes[offset..]));
-        meta["truncated"] = json!(start > 0);
+        let (text, size, truncated) = read_tail(&file)?;
+        meta["text"] = json!(text);
+        meta["truncated"] = json!(truncated);
         meta["bytes"] = json!(size);
         meta["directory"] = json!(directory);
         meta["file"] = json!(file);

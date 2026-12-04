@@ -639,6 +639,14 @@ impl LogService {
     pub async fn detail(&self, id: String) -> Result<Value> {
         self.store(move |s| s.detail(&id)).await
     }
+    #[cfg(feature = "downloads")]
+    pub(crate) async fn ai_recent(&self, device: String, project: String, limit: usize) -> Result<Value> {
+        self.store(move |store| store.ai_recent(&device, &project, limit)).await
+    }
+    #[cfg(feature = "downloads")]
+    pub(crate) async fn ai_read(&self, id: String, query: String) -> Result<Value> {
+        self.store(move |store| store.ai_read(&id, &query)).await
+    }
     pub async fn removable(&self, ids: Vec<String>) -> Result<Vec<Value>> {
         self.store(move |s| s.removable(&ids)).await
     }

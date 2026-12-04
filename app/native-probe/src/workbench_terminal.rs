@@ -48,6 +48,88 @@ pub struct Controller {
     edit_revision: Cell<i32>,
 }
 impl Controller {
+    pub fn assistant_preview(&self, generation: u64, tab: &str, terminal_id: u64) -> String {
+        if self.services.devices.generation() != generation {
+            return String::new();
+        }
+        self.state.borrow().panes.get(tab)
+            .filter(|pane| pane.id == terminal_id && pane.stream == terminal_id && pane.phase == "connected")
+            .map(|pane| pane.terminal.text())
+            .unwrap_or_default()
+    }
+
+    pub fn assistant_ensure_ai_started(
+        &self,
+        generation: u64,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<u64>>,
+    ) {
+        if self.services.devices.generation() != generation {
+            let _ = reply.send(Err(anyhow::anyhow!("设备连接已变化。")));
+            return;
+        }
+        let device = match self.services.devices.connection() {
+            Ok(conn) => conn.profile.terminal_name(),
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return;
+            }
+        };
+        let service = match self.services.terminal.ensure_ai(Some(&device)) {
+            Ok(service) => service,
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return;
+            }
+        };
+        // Reload tab catalog in place without opening the right terminal drawer or changing active tab.
+        self.reload();
+        let snap = service.snapshot();
+        if snap["phase"] == "connected" && snap["generation"] == generation {
+            if let Some(id) = snap["id"].as_u64() {
+                let _ = reply.send(Ok(id));
+                return;
+            }
+        }
+        let (cols, rows) = self.state.borrow().dimensions();
+        let key = portcanvas_core::terminal_pool::AI_TAB_KEY.to_owned();
+        let packets = self.packets.clone();
+        let wake = self.wake.clone();
+        let sink_ui = self.weak.clone();
+        let ack = service.clone();
+        let dev_for_sink = device.clone();
+        let sink = Arc::new(move |frame: Vec<u8>| {
+            anyhow::ensure!(frame.len() >= 16, "终端数据帧无效。");
+            let id = u64::from_le_bytes(frame[..8].try_into()?);
+            let sequence = u64::from_le_bytes(frame[8..16].try_into()?);
+            packets.lock().unwrap().push_back(Packet {
+                service: ack.clone(),
+                device: dev_for_sink.clone(),
+                key: key.clone(),
+                id,
+                sequence,
+                bytes: frame[16..].to_vec(),
+            });
+            if !wake.swap(true, Ordering::SeqCst) {
+                sink_ui
+                    .upgrade_in_event_loop(|ui| ui.invoke_terminal_flush())
+                    .map_err(|_| anyhow::anyhow!("原生终端窗口已关闭。"))?;
+            }
+            Ok(())
+        });
+        let weak = self.weak.clone();
+        self.job(async move {
+            let result = service.start(cols as u32, rows as u32, sink).await.and_then(|state| {
+                state["id"]
+                    .as_u64()
+                    .context("无法取得 AI 终端会话标识。")
+            });
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.invoke_terminal_reload();
+            });
+            let _ = reply.send(result);
+        });
+    }
+
     fn job(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|j| !j.is_finished());
@@ -493,7 +575,12 @@ impl Controller {
         let rows = tabs.into_iter()
                 .map(|(key, n)| TerminalTab {
                     key: key.as_str().into(),
-                    title: format!("{} {n}", text("终端", ui.get_english())).into(),
+                    title: if key == portcanvas_core::terminal_pool::AI_TAB_KEY {
+                        text("AI 终端", ui.get_english())
+                    } else {
+                        format!("{} {n}", text("终端", ui.get_english()))
+                    }
+                    .into(),
                     online:s.panes.get(key).is_some_and(|p|p.phase=="connected"),
                 })
                 .collect::<Vec<_>>();

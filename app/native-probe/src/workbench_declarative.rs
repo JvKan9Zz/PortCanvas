@@ -116,6 +116,7 @@ pub struct Controller {
     epoch: Cell<u64>,
     primary_model: Rc<VecModel<DeclBlock>>,
     secondary_model: Rc<VecModel<DeclBlock>>,
+    assistant_frames: RefCell<BTreeMap<&'static str, (u64, slint::Image)>>,
 }
 
 impl Controller {
@@ -142,6 +143,7 @@ impl Controller {
             epoch: Cell::new(0),
             primary_model,
             secondary_model,
+            assistant_frames: RefCell::new(BTreeMap::new()),
         });
 
         ui.on_decl_sync({
@@ -203,6 +205,83 @@ impl Controller {
 
     pub fn background_badges(&self) -> BTreeMap<String, BackgroundBadge> {
         self.background_badges.lock().unwrap().clone()
+    }
+
+    pub fn assistant_preview(&self, generation: u64, source: &str) -> slint::Image {
+        let plugin = match source {
+            "vision" | "shared-camera" => "vision-studio",
+            "arena" => "arena-monitor",
+            "video-capture" => "video-capture",
+            _ => return slint::Image::default(),
+        };
+        if self.services.plugins.active_manifest(plugin).is_err() {
+            return slint::Image::default();
+        }
+        self.assistant_frames.borrow().get(source)
+            .filter(|(captured, _)| source == "video-capture" || *captured == generation)
+            .map(|(_, frame)| frame.clone()).unwrap_or_default()
+    }
+
+    pub fn assistant_plugin_state(&self, plugin_id: &str) -> Option<Map<String, Value>> {
+        self.sessions
+            .borrow()
+            .get(plugin_id)
+            .map(|session| session.state.clone())
+    }
+
+    pub fn assistant_invoke_action(
+        &self,
+        plugin_id: &str,
+        action: &str,
+        item_id: &str,
+        payload: Option<Value>,
+        state: Option<Map<String, Value>>,
+    ) -> Result<Value> {
+        let Some(ui) = self.ui.upgrade() else {
+            return Err(anyhow!("工作台窗口已关闭。"));
+        };
+        let manifest = self.services.plugins.active_manifest(plugin_id)?;
+        let gen = self.services.devices.generation();
+        let connected = ui.get_connected();
+        let need_restart_ssh = self.sessions.borrow().get(plugin_id).is_some_and(|s| {
+            s.manifest.requires_device() && (s.generation != gen || !connected)
+        });
+        if need_restart_ssh {
+            if let Some(old) = self.sessions.borrow_mut().remove(plugin_id) {
+                self.teardown_session(old);
+            }
+        }
+        if !self.sessions.borrow().contains_key(plugin_id) {
+            if manifest.requires_device() && !connected {
+                return Err(anyhow!("该插件需要连接设备后才能调用。"));
+            }
+            self.open_session(plugin_id, &ui)?;
+        }
+        if let Some(patch) = state {
+            for (k, v) in patch {
+                self.on_state_change_for(plugin_id, &k, v);
+            }
+        }
+        if action != "set_state" {
+            let payload_str = match payload {
+                None => String::new(),
+                Some(Value::String(s)) => s,
+                Some(other) => other.to_string(),
+            };
+            self.on_action_for(plugin_id, action, item_id, &payload_str);
+        }
+        let current_state = self
+            .sessions
+            .borrow()
+            .get(plugin_id)
+            .map(|s| Value::Object(s.state.clone()))
+            .unwrap_or(Value::Null);
+        Ok(json!({
+            "pluginId": plugin_id,
+            "action": action,
+            "ok": true,
+            "state": current_state,
+        }))
     }
 
     pub fn stop_plugin(&self, id: &str) {
@@ -1052,6 +1131,16 @@ impl Controller {
         }
         if let Some(ui) = self.ui.upgrade() {
             if let Some(img) = new_frame_for_active {
+                let source = match self.active_id.borrow().as_str() {
+                    "vision-studio" if self.services.vision.status()["telemetry"]["activeSource"] == "shared" => Some("shared-camera"),
+                    "vision-studio" => Some("vision"),
+                    "arena-monitor" => Some("arena"),
+                    "video-capture" => Some("video-capture"),
+                    _ => None,
+                };
+                if let Some(source) = source {
+                    self.assistant_frames.borrow_mut().insert(source, (self.services.devices.generation(), img.clone()));
+                }
                 ui.set_decl_video_frame(img);
                 ui.set_decl_has_video_frame(true);
             }
@@ -1077,11 +1166,18 @@ impl Controller {
         if active_id.is_empty() {
             return;
         }
+        self.on_state_change_for(&active_id, key, value);
+    }
+
+    fn on_state_change_for(&self, plugin_id: &str, key: &str, value: Value) {
+        if plugin_id.is_empty() {
+            return;
+        }
         let mut forward_worker: Option<(Arc<LocalWorkerHandle>, Vec<(String, Value)>)> = None;
         let mut push_vision_cfg: Option<(watch::Sender<Value>, Value)> = None;
         {
             let mut sessions = self.sessions.borrow_mut();
-            let Some(session) = sessions.get_mut(&active_id) else {
+            let Some(session) = sessions.get_mut(plugin_id) else {
                 return;
             };
             let mut changes = vec![(key.to_owned(), value.clone())];
@@ -1134,7 +1230,9 @@ impl Controller {
         if let Some((tx, cfg)) = push_vision_cfg {
             tx.send_replace(cfg);
         }
-        self.render_active();
+        if self.active_id.borrow().as_str() == plugin_id {
+            self.render_active();
+        }
     }
 
     fn on_action(&self, action: &str, item_id: &str, payload: &str) {
@@ -1142,8 +1240,15 @@ impl Controller {
         if active_id.is_empty() {
             return;
         }
+        self.on_action_for(&active_id, action, item_id, payload);
+    }
+
+    fn on_action_for(&self, plugin_id: &str, action: &str, item_id: &str, payload: &str) {
+        if plugin_id.is_empty() {
+            return;
+        }
         if action == "snapshot" {
-            self.save_snapshot(&active_id);
+            self.save_snapshot(plugin_id);
             return;
         }
 
@@ -1159,7 +1264,7 @@ impl Controller {
 
         {
             let mut sessions = self.sessions.borrow_mut();
-            let Some(session) = sessions.get_mut(&active_id) else {
+            let Some(session) = sessions.get_mut(plugin_id) else {
                 return;
             };
             match &mut session.runtime {
@@ -1219,7 +1324,7 @@ impl Controller {
                         let c = cancel.clone();
                         let services = self.services.clone();
                         let weak = self.ui.clone();
-                        let pid = active_id.clone();
+                        let pid = plugin_id.to_owned();
                         self.spawn_job(async move {
                             let res = services
                                 .arena
@@ -1275,7 +1380,7 @@ impl Controller {
                                 let services = self.services.clone();
                                 let gen = session.generation;
                                 let weak = self.ui.clone();
-                                let pid = active_id.clone();
+                                let pid = plugin_id.to_owned();
                                 self.spawn_job(async move {
                                     let res = camera_client::run(
                                         services,
@@ -1321,7 +1426,7 @@ impl Controller {
                 } => match action {
                     "refresh_board" => {
                         *inspecting = true;
-                        self.trigger_vision_inspect(&active_id, session.generation, cancel);
+                        self.trigger_vision_inspect(plugin_id, session.generation, cancel);
                         need_render = true;
                     }
                     "toggle_stream" => {
@@ -1359,7 +1464,7 @@ impl Controller {
                             let services = self.services.clone();
                             let gen = session.generation;
                             let weak = self.ui.clone();
-                            let pid = active_id.clone();
+                            let pid = plugin_id.to_owned();
                             self.spawn_job(async move {
                                 let res = run_vision_stream(
                                     services,
@@ -1398,7 +1503,7 @@ impl Controller {
                 let _ = handle.send_action(&act, item.as_deref(), payload).await;
             });
         }
-        if need_render {
+        if need_render && self.active_id.borrow().as_str() == plugin_id {
             self.render_active();
         }
     }

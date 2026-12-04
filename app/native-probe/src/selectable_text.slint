@@ -8,6 +8,7 @@ export component SelectableText inherits Rectangle {
     in property <color> text-color: AppColors.ink;
     in property <color> selection-foreground: root.text-color;
     in property <TextWrap> wrap: word-wrap;
+    in property <TextVerticalAlignment> vertical-alignment: top;
     in property <bool> enabled: true;
 
     background: transparent;
@@ -51,6 +52,7 @@ export component SelectableText inherits Rectangle {
             read-only: true;
             single-line: false;
             wrap: root.wrap;
+            vertical-alignment: root.vertical-alignment;
             font-size: root.font-size;
             font-weight: root.font-weight;
             font-family: root.font-family;

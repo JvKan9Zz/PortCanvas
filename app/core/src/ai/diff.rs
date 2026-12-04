@@ -2,6 +2,7 @@ use super::diagnostics::{scoped_path, strip_root};
 use crate::profiles::atomic_bytes;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -25,8 +26,31 @@ pub enum FileChangeKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RemoteDeviceIdentity {
+    pub address: String,
+    pub username: String,
+    pub host_fingerprint: String,
+}
+
+impl RemoteDeviceIdentity {
+    pub fn is_complete(&self) -> bool {
+        !self.address.trim().is_empty()
+            && !self.username.trim().is_empty()
+            && !self.host_fingerprint.trim().is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FileChange {
     pub path: String,
+    #[serde(default)]
+    pub remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_device: Option<RemoteDeviceIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sha256: Option<String>,
     pub kind: FileChangeKind,
     pub added: u32,
     pub removed: u32,
@@ -37,6 +61,13 @@ pub struct FileChange {
     pub diff: String,
     #[serde(default)]
     pub reverted: bool,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -91,6 +122,9 @@ impl Snapshot {
 
 struct TrackedFile {
     path: String,
+    remote: bool,
+    remote_path: Option<String>,
+    remote_device: Option<RemoteDeviceIdentity>,
     before: Snapshot,
     after: Snapshot,
 }
@@ -129,12 +163,45 @@ impl TurnFileTracker {
                 key,
                 TrackedFile {
                     path: display,
+                    remote: false,
+                    remote_path: None,
+                    remote_device: None,
                     before,
                     after,
                 },
             );
         }
         Ok(())
+    }
+
+    pub fn record_remote(
+        &mut self,
+        device: RemoteDeviceIdentity,
+        remote_path: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        let display = format!("remote:{remote_path}");
+        let key = format!(
+            "remote:{}:{}:{}::{remote_path}",
+            device.address, device.username, device.host_fingerprint
+        );
+        let after_snap = Snapshot::replacement(after);
+        if let Some(file) = self.files.get_mut(&key) {
+            file.after = after_snap;
+        } else {
+            self.files.insert(
+                key,
+                TrackedFile {
+                    path: display,
+                    remote: true,
+                    remote_path: Some(remote_path.to_owned()),
+                    remote_device: Some(device),
+                    before: Snapshot::replacement(before),
+                    after: after_snap,
+                },
+            );
+        }
     }
 
     pub fn changes(&self) -> Vec<FileChange> {
@@ -178,8 +245,17 @@ impl TurnFileTracker {
                 } else {
                     (None, None)
                 };
+                let after_sha256 = if file.remote {
+                    file.after.stored().map(|text| sha256_hex(text.as_bytes()))
+                } else {
+                    None
+                };
                 Some(FileChange {
                     path: file.path.clone(),
+                    remote: file.remote,
+                    remote_path: file.remote_path.clone(),
+                    remote_device: file.remote_device.clone(),
+                    after_sha256,
                     kind,
                     added,
                     removed,
@@ -238,6 +314,26 @@ impl Edit<'_> {
             Self::Add(_) => (0, 1),
         }
     }
+}
+
+pub(super) fn replace_unique(mut text: String, old: &str, new: &str) -> Result<String> {
+    ensure!(!old.is_empty(), "请提供要替换的原文。");
+    let matches: Vec<_> = text.match_indices(old).map(|(offset, _)| offset).take(9).collect();
+    ensure!(
+        !matches.is_empty(),
+        "没有找到要替换的原文。请读取目标行并提供完全一致的文本。"
+    );
+    if matches.len() > 1 {
+        let lines = matches.iter().take(8).map(|&offset| {
+            (1 + text.as_bytes()[..offset].iter().filter(|&&byte| byte == b'\n').count())
+                .to_string()
+        }).collect::<Vec<_>>().join(", ");
+        let more = if matches.len() > 8 { ", …" } else { "" };
+        bail!("要替换的原文在多处匹配（行 {lines}{more}）。请扩大上下文，确保只匹配一次。");
+    }
+    let start = matches[0];
+    text.replace_range(start..start + old.len(), new);
+    Ok(text)
 }
 
 pub fn line_diff(before: &str, after: &str) -> Result<(u32, u32, String)> {
