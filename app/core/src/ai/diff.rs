@@ -240,6 +240,26 @@ impl Edit<'_> {
     }
 }
 
+pub(super) fn replace_unique(mut text: String, old: &str, new: &str) -> Result<String> {
+    ensure!(!old.is_empty(), "请提供要替换的原文。");
+    let matches: Vec<_> = text.match_indices(old).map(|(offset, _)| offset).take(9).collect();
+    ensure!(
+        !matches.is_empty(),
+        "没有找到要替换的原文。请读取目标行并提供完全一致的文本。"
+    );
+    if matches.len() > 1 {
+        let lines = matches.iter().take(8).map(|&offset| {
+            (1 + text.as_bytes()[..offset].iter().filter(|&&byte| byte == b'\n').count())
+                .to_string()
+        }).collect::<Vec<_>>().join(", ");
+        let more = if matches.len() > 8 { ", …" } else { "" };
+        bail!("要替换的原文在多处匹配（行 {lines}{more}）。请扩大上下文，确保只匹配一次。");
+    }
+    let start = matches[0];
+    text.replace_range(start..start + old.len(), new);
+    Ok(text)
+}
+
 pub fn line_diff(before: &str, after: &str) -> Result<(u32, u32, String)> {
     if before == after {
         return Ok((0, 0, String::new()));

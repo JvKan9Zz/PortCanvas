@@ -620,6 +620,9 @@ fn payload_with_frames(
         system.push(' ');
         system.push_str(WORKBENCH_SYSTEM);
     }
+    if tools.iter().any(|tool| tool.name == "preview_remote_edit") {
+        system.push_str(" When asked to edit a remote file, use preview_remote_edit for review. Explain that the file has not been changed, and direct the user to the Files page for any transfer they choose to perform manually.");
+    }
     let mut turns = Vec::new();
     if protocol == Protocol::OpenAi {
         turns.push(json!({"role":"system","content":system}));

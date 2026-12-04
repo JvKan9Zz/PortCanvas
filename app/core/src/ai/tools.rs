@@ -1,6 +1,6 @@
 use super::{
     diagnostics::{list, read_lines, scoped_path, search, strip_root, within},
-    diff::{revert_with, write_snapshot},
+    diff::{replace_unique, revert_with, write_snapshot},
     redact, Attachment, Diagnostics, Permission, TurnFileTracker,
 };
 use super::{FrameSource, WorkbenchBridge, WorkbenchOutput};
@@ -107,6 +107,11 @@ pub enum ToolRequest {
     SearchRemoteFile {
         path: String,
         query: String,
+    },
+    PreviewRemoteEdit {
+        path: String,
+        old: String,
+        new: String,
     },
     ListSavedDevices,
     GetDiscoverySnapshot,
@@ -220,6 +225,7 @@ impl ToolRequest {
         matches!(self, Self::ListSavedDevices | Self::GetDiscoverySnapshot
             | Self::ListTerminalTabs | Self::ReadTerminalOutput { .. }
             | Self::ListRemoteFiles { .. } | Self::ReadRemoteFile { .. } | Self::SearchRemoteFile { .. }
+            | Self::PreviewRemoteEdit { .. }
             | Self::ListRunLogs { .. } | Self::ReadRunLog { .. } | Self::GetDeviceMetrics
             | Self::GetDesktopStatus | Self::CaptureDesktopFrame
             | Self::ListInstalledPlugins | Self::GetPoseTelemetry | Self::CaptureCameraFrame { .. })
@@ -238,7 +244,8 @@ impl ToolRequest {
             | Self::WriteWorkspaceFile { path, .. }
             | Self::EditWorkspaceFile { path, .. }
             | Self::DeleteWorkspaceFile { path } => path.display().to_string(),
-            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } | Self::SearchRemoteFile { path, .. } => path.clone(),
+            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } | Self::SearchRemoteFile { path, .. }
+            | Self::PreviewRemoteEdit { path, .. } => path.clone(),
             Self::ReadTerminalOutput { terminal_tab } => terminal_tab.clone(),
             Self::ReadRunLog { id, .. } => id.to_string(),
             Self::CaptureDesktopFrame => FrameSource::Desktop.label().into(),
@@ -458,35 +465,7 @@ impl ToolContext {
                     fs::metadata(&path)?.len() <= 1024 * 1024 && new.len() <= 1024 * 1024,
                     "工具单次最多可编辑 1 MiB。"
                 );
-                let contents = fs::read_to_string(&path)?;
-                let matches: Vec<_> = contents
-                    .match_indices(old)
-                    .map(|(offset, _)| offset)
-                    .take(9)
-                    .collect();
-                ensure!(
-                    !matches.is_empty(),
-                    "没有找到要替换的原文。请读取目标行并提供完全一致的文本。"
-                );
-                if matches.len() > 1 {
-                    let lines = matches
-                        .iter()
-                        .take(8)
-                        .map(|&offset| {
-                            (1 + contents.as_bytes()[..offset]
-                                .iter()
-                                .filter(|&&byte| byte == b'\n')
-                                .count())
-                            .to_string()
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let more = if matches.len() > 8 { ", …" } else { "" };
-                    bail!("要替换的原文在多处匹配（行 {lines}{more}）。请扩大上下文，确保只匹配一次。");
-                }
-                let mut revised = contents;
-                let start = matches[0];
-                revised.replace_range(start..start + old.len(), new);
+                let revised = replace_unique(fs::read_to_string(&path)?, old, new)?;
                 self.apply_workspace_edit(&path, Some(&revised), tracker)?;
                 "文件已更新。".into()
             }
@@ -559,6 +538,7 @@ impl ToolSpec {
             specs.push(spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]));
             if remote_files {
                 specs.push(spec("search_remote_file", "Search one UTF-8 file in the selected remote folder for a literal string. Use a relative path.", &[("path", "string", true), ("query", "string", true)]));
+                specs.push(spec("preview_remote_edit", "Show a unified diff for one exact text replacement in an existing file in the selected remote folder. The preview does not write files. Use a relative path and preserve the original line endings.", &[("path", "string", true), ("old", "string", true), ("new", "string", true)]));
             }
             if snapshots {
                 specs.extend([

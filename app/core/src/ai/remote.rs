@@ -1,4 +1,4 @@
-use super::{redact, Approval, Permission, ToolRequest};
+use super::{diff::replace_unique, line_diff, redact, Approval, Permission, ToolRequest};
 use crate::session::DeviceManager;
 use anyhow::{ensure, Context, Result};
 use std::time::Duration;
@@ -9,6 +9,7 @@ enum RemoteRead<'a> {
     List,
     Lines { start: usize, count: usize },
     Search(&'a str),
+    Preview { old: &'a str, new: &'a str },
 }
 
 #[derive(Clone)]
@@ -52,6 +53,15 @@ impl RemoteFolder {
                 ensure!(!query.is_empty() && query.len() <= 1024, "请输入 1–1024 字节的搜索词。");
                 (path.as_str(), RemoteRead::Search(query))
             }
+            ToolRequest::PreviewRemoteEdit { path, old, new } => {
+                ensure!(!path.is_empty() && !path.chars().any(char::is_control), "请选择有效的远端文件。");
+                ensure!(!old.is_empty(), "请提供要替换的原文。");
+                ensure!(
+                    old.len() <= 128 * 1024 && new.len() <= 128 * 1024 && !old.contains('\0') && !new.contains('\0'),
+                    "请选择 128 KiB 以内的文本改动。"
+                );
+                (path.as_str(), RemoteRead::Preview { old, new })
+            }
             _ => anyhow::bail!("该工具不用于访问远端文件。"),
         };
         ensure!(
@@ -88,6 +98,9 @@ impl RemoteFolder {
                     let text =
                         std::str::from_utf8(&bytes).context("请选择 UTF-8 编码的远端文本文件。")?;
                     ensure!(!text.contains('\0'), "请选择远端文本文件。");
+                    if let RemoteRead::Preview { old, new } = operation {
+                        return preview_edit(path, text, old, new);
+                    }
                     let text = redact(text);
                     let output = match operation {
                         RemoteRead::Lines { start, count } => text.lines()
@@ -97,7 +110,7 @@ impl RemoteFolder {
                             .filter(|(_, line)| line.contains(query)).take(100)
                             .map(|(index, line)| format!("{} | {line}", index + 1))
                             .collect::<Vec<_>>().join("\n"),
-                        RemoteRead::List => unreachable!(),
+                        RemoteRead::List | RemoteRead::Preview { .. } => unreachable!(),
                     };
                     Ok(output.chars().take(64 * 1024).collect())
                 } else {
@@ -130,6 +143,19 @@ impl RemoteFolder {
         );
         Ok(result)
     }
+}
+
+fn preview_edit(path: &str, before: &str, old: &str, new: &str) -> Result<String> {
+    ensure!(redact(before) == before, "含敏感信息的文件无法生成改动预览。");
+    let after = replace_unique(before.to_owned(), old, new)?;
+    ensure!(redact(&after) == after, "含敏感信息的内容无法生成改动预览。");
+    let (_, _, hunks) = line_diff(before, &after)?;
+    if hunks.is_empty() {
+        return Ok("拟议内容与远端文件相同。".into());
+    }
+    let output = format!("远端改动预览，文件未修改。\n--- a/{path}\n+++ b/{path}\n{hunks}");
+    ensure!(output.len() <= 64 * 1024, "改动预览超过 64 KiB，请缩小改动范围。");
+    Ok(output)
 }
 
 fn allowed_parts(path: &str) -> bool {

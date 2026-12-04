@@ -97,6 +97,52 @@ async fn assistant_sftp_reads_redacted_text_in_the_selected_device_folder() -> R
     until("assistant SFTP channels closed", || fixture.counts.files.active.load(Ordering::SeqCst) == 0).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn assistant_previews_remote_text_edits_without_mutating_sftp() -> Result<()> {
+    use portcanvas_core::ai::{Permission, RemoteFolder, ServicesWorkbench, ToolRequest};
+    use tokio_util::sync::CancellationToken;
+
+    let (fixture, services, root) = fixture().await?;
+    let selected = root.join("remote/project");
+    std::fs::create_dir(&selected)?;
+    let settings = selected.join("settings.txt");
+    let original = b"enabled=true\r\ninterval=30\r\ncolor=blue\r\n";
+    std::fs::write(&settings, original)?;
+    std::fs::write(selected.join("secret.txt"), "password=synthetic-secret\ninterval=30\n")?;
+    std::fs::write(selected.join("duplicate.txt"), "interval=30\ninterval=30\n")?;
+    std::fs::write(root.join("remote/neighbor.txt"), "interval=30\n")?;
+    let scope = RemoteFolder::new(services.devices.generation(), "/project").unwrap();
+    let bridge = ServicesWorkbench::new(Arc::clone(&services)).with_remote_folder(scope);
+    let cancel = CancellationToken::new();
+    let request = |path, replacement| {
+        ToolRequest::parse("preview_remote_edit", json!({"path":path,"old":"interval=30","new":replacement}))
+    };
+
+    let change = request("settings.txt", "interval=60")?;
+    assert!(change.execute_workbench(&bridge, Permission::AskAll, false, &cancel).await.is_err());
+    let response = change.execute_workbench(&bridge, Permission::Smart, false, &cancel).await?;
+    let diff = response.output();
+    assert!(diff.starts_with("远端改动预览，文件未修改。\n--- a/settings.txt\n+++ b/settings.txt\n"));
+    assert!(diff.contains("@@ -1,3 +1,3 @@"));
+    assert!(diff.contains("-interval=30\r\n+interval=60\r\n"));
+    assert_eq!(std::fs::read(&settings)?, original);
+
+    for (path, replacement) in [
+        ("../neighbor.txt", "interval=60"),
+        ("duplicate.txt", "interval=60"),
+        ("secret.txt", "interval=60"),
+        ("settings.txt", "password=synthetic-key"),
+    ] {
+        assert!(request(path, replacement)?.execute_workbench(&bridge, Permission::Full, false, &cancel).await.is_err());
+    }
+    assert_eq!(fixture.counts.files.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.counts.files.renames.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.counts.files.removed.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read(settings)?, original);
+    services.shutdown().await;
+    Ok(())
+}
 #[tokio::test]
 async fn remote_delete_permission_failures_preserve_data_and_report_account_and_path() -> Result<()> {
     let (f,s,root)=fixture().await?;

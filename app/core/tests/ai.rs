@@ -1501,6 +1501,7 @@ impl WorkbenchBridge for MockWorkbench {
                 ToolRequest::ListTerminalTabs => WorkbenchOutput::text("main"),
                 ToolRequest::ReadTerminalOutput { .. } => WorkbenchOutput::text("ready\npassword=fixture-value"),
                 ToolRequest::SearchRemoteFile { .. } => WorkbenchOutput::text("4 | constant"),
+                ToolRequest::PreviewRemoteEdit { .. } => WorkbenchOutput::text("@@ -1 +1 @@\n-old\n+new"),
                 ToolRequest::ReadRunLog { .. } => WorkbenchOutput::text("log entry"),
                 ToolRequest::GetDeviceMetrics => WorkbenchOutput::text("CPU 8%"),
                 ToolRequest::GetDesktopStatus => WorkbenchOutput::text("desktop connected"),
@@ -1518,7 +1519,7 @@ async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_ga
     let all = ToolSpec::with_workbench(true, true, true, false, false, true);
     let offline = ToolSpec::with_workbench(false, false, false, false, false, false);
     assert_eq!(all.iter().filter(|spec| spec.name == "list_remote_files").count(), 1);
-    for name in ["search_remote_file", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
+    for name in ["search_remote_file", "preview_remote_edit", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
         assert!(!offline.iter().any(|spec| spec.name == name));
     }
     for denied in ["run_terminal_command", "start_remote_program", "write_remote_file", "delete_remote_file",
@@ -1534,6 +1535,7 @@ async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_ga
         ("list_terminal_tabs", json!({}), "main"),
         ("read_terminal_output", json!({"terminal_tab":"main"}), "ready"),
         ("search_remote_file", json!({"path":"main.rs","query":"constant"}), "4 | constant"),
+        ("preview_remote_edit", json!({"path":"main.rs","old":"old","new":"new"}), "-old\n+new"),
         ("read_run_log", json!({"id":uuid::Uuid::nil()}), "log entry"),
         ("get_device_metrics", json!({}), "CPU 8%"),
         ("get_desktop_status", json!({}), "desktop connected"),

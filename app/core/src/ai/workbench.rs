@@ -302,7 +302,8 @@ impl WorkbenchBridge for ServicesWorkbench {
                 }
                 ToolRequest::ListRemoteFiles { .. }
                 | ToolRequest::ReadRemoteFile { .. }
-                | ToolRequest::SearchRemoteFile { .. } => {
+                | ToolRequest::SearchRemoteFile { .. }
+                | ToolRequest::PreviewRemoteEdit { .. } => {
                     let folder = self
                         .remote_folder
                         .as_ref()
