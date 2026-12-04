@@ -92,6 +92,7 @@ struct Inner {
     tx: Option<mpsc::Sender<Input>>,
     flow: Arc<Flow>,
     pending: Option<watch::Sender<Option<std::result::Result<Value, String>>>>,
+    taps: Vec<mpsc::UnboundedSender<Vec<u8>>>,
 }
 #[derive(Clone)]
 pub struct TerminalService {
@@ -121,6 +122,7 @@ impl TerminalService {
                 tx: None,
                 flow: Arc::new(Flow::new()),
                 pending: None,
+                taps: Vec::new(),
             })),
             devices,
             namespace,
@@ -129,6 +131,21 @@ impl TerminalService {
     }
     pub fn snapshot(&self) -> Value {
         self.inner.lock().unwrap().state.clone()
+    }
+    pub fn subscribe_output(&self) -> mpsc::UnboundedReceiver<Vec<u8>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.inner.lock().unwrap().taps.push(tx);
+        rx
+    }
+    fn fanout(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.taps.is_empty() {
+            return;
+        }
+        inner.taps.retain(|tx| tx.send(bytes.to_vec()).is_ok());
     }
     pub fn key(&self)->&str {&self.key}
     pub fn name(&self, profile: &Profile) -> String {
@@ -307,8 +324,8 @@ impl TerminalService {
             message=channel.wait()=>match message{
                 Some(russh::ChannelMsg::Success)=>{success+=1;},
                 Some(russh::ChannelMsg::Failure)=>bail!("远端拒绝PTY或终端启动请求。"),
-                Some(russh::ChannelMsg::Data{data})=>{initial_data|=!data.is_empty();flow.output(id,&data,&sink,&cancel).await?;},
-                Some(russh::ChannelMsg::ExtendedData{data,..})=>flow.output(id,&data,&sink,&cancel).await?,
+                Some(russh::ChannelMsg::Data{data})=>{initial_data|=!data.is_empty();self.fanout(&data);flow.output(id,&data,&sink,&cancel).await?;},
+                Some(russh::ChannelMsg::ExtendedData{data,..})=>{self.fanout(&data);flow.output(id,&data,&sink,&cancel).await?;},
                 Some(russh::ChannelMsg::ExitStatus{exit_status})if exit_status!=0=>bail!("终端进程已退出，状态码 {exit_status}。"),None=>break,_=>{}}
             }
             if success>=2&&initial_data&&!live{self.connected(id,generation)?;live=true;}

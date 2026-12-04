@@ -879,6 +879,9 @@ fn effort_and_assistant_metadata_default_for_old_json_and_persist() -> Result<()
         file_change_workspace: None,
         file_changes: vec![portcanvas_core::ai::FileChange {
             path: "demo.rs".into(),
+            remote: false,
+            remote_path: None,
+            after_sha256: None,
             kind: FileChangeKind::Created,
             added: 1,
             removed: 0,
@@ -1415,6 +1418,9 @@ fn missing_snapshot_and_protected_paths_block_undo() -> Result<()> {
     );
     let protected = portcanvas_core::ai::FileChange {
         path: "app/data.txt".into(),
+        remote: false,
+        remote_path: None,
+        after_sha256: None,
         kind: FileChangeKind::Created,
         added: 1,
         removed: 0,
@@ -1522,10 +1528,24 @@ async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_ga
     for name in ["search_remote_file", "preview_remote_edit", "capture_desktop_frame", "read_terminal_output", "get_device_metrics"] {
         assert!(!offline.iter().any(|spec| spec.name == name));
     }
-    for denied in ["run_terminal_command", "start_remote_program", "write_remote_file", "delete_remote_file",
-        "start_discovery", "call_plugin_action", "connect_device"] {
+    for denied in ["start_remote_program", "start_discovery", "call_plugin_action"] {
         assert!(ToolRequest::parse(denied, json!({})).is_err());
         assert!(!all.iter().any(|spec| spec.name == denied));
+    }
+    for control in [
+        "run_terminal_command",
+        "stop_terminal_command",
+        "write_remote_file",
+        "edit_remote_file",
+        "upload_remote_file",
+        "download_remote_file",
+        "delete_remote_file",
+        "connect_device",
+        "disconnect_device",
+        "list_plugin_actions",
+        "invoke_plugin_action",
+    ] {
+        assert!(all.iter().any(|spec| spec.name == control), "missing schema for {control}");
     }
 
     let bridge = MockWorkbench::default();
@@ -1691,5 +1711,393 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
         assert!(text.contains("fixture-frame.png"));
         assert!(text.contains("using text-only input"));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_terminal_command_always_requires_approval_in_smart_and_full_modes() -> Result<()> {
+    let bridge = MockWorkbench::default();
+    let cancel = CancellationToken::new();
+    let run_cmd = ToolRequest::parse(
+        "run_terminal_command",
+        json!({"command": "python3 main.py", "cwd": "/home/bcsh/debug_program"}),
+    )?;
+    assert!(run_cmd.high_risk());
+    for permission in [Permission::Smart, Permission::Full, Permission::AskAll] {
+        assert_eq!(run_cmd.approval(permission), Approval::Required);
+        let before = bridge.0.load(Ordering::Relaxed);
+        assert!(run_cmd
+            .execute_workbench(&bridge, permission, false, &cancel)
+            .await
+            .is_err());
+        assert_eq!(bridge.0.load(Ordering::Relaxed), before);
+    }
+
+    let stop_cmd = ToolRequest::parse("stop_terminal_command", json!({}))?;
+    assert!(!stop_cmd.high_risk());
+    assert_eq!(stop_cmd.approval(Permission::Smart), Approval::Automatic);
+    assert_eq!(stop_cmd.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(stop_cmd.approval(Permission::AskAll), Approval::Required);
+    Ok(())
+}
+
+#[test]
+fn remote_system_dirs_hard_rejected_and_match_program_and_delete_force_confirmation() -> Result<()> {
+    use portcanvas_core::ai::{is_forbidden_linux_system_path, resolve_remote_path, RemoteFolder};
+
+    for sys_path in [
+        "/",
+        "/etc",
+        "/etc/hosts",
+        "/etc/passwd",
+        "/usr/local/bin/app",
+        "/bin/sh",
+        "/sbin/reboot",
+        "/lib/systemd/system/foo.service",
+        "/boot/vmlinuz",
+        "/sys/class/leds/led0",
+        "/proc/1/status",
+        "/dev/null",
+        "/home/bcsh/../../etc/hosts",
+    ] {
+        assert!(is_forbidden_linux_system_path(sys_path), "{sys_path}");
+        assert!(
+            resolve_remote_path(None, sys_path, true).is_err(),
+            "{sys_path} should be rejected"
+        );
+    }
+
+    let match_folder = RemoteFolder::new(1, "/home/bcsh/match_program").unwrap();
+    let normal_folder = RemoteFolder::new(1, "/home/bcsh/debug_program").unwrap();
+    let rel_edit = ToolRequest::parse(
+        "edit_remote_file",
+        json!({"path": "main.py", "old": "a", "new": "b"}),
+    )?;
+    assert!(!rel_edit.high_risk_with_remote(Some(&normal_folder)));
+    assert_eq!(
+        rel_edit.approval_with_remote(Permission::Smart, Some(&normal_folder)),
+        Approval::Automatic
+    );
+    assert!(rel_edit.high_risk_with_remote(Some(&match_folder)));
+    assert_eq!(
+        rel_edit.approval_with_remote(Permission::Smart, Some(&match_folder)),
+        Approval::Required
+    );
+    assert_eq!(
+        rel_edit.approval_with_remote(Permission::Full, Some(&match_folder)),
+        Approval::Required
+    );
+
+    let abs_match_write = ToolRequest::parse(
+        "write_remote_file",
+        json!({"path": "/home/bcsh/match_program/fight.py", "content": "x = 1\n"}),
+    )?;
+    assert!(abs_match_write.high_risk());
+    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Required);
+
+    let delete_remote = ToolRequest::parse(
+        "delete_remote_file",
+        json!({"path": "/home/bcsh/debug_program/tmp.txt"}),
+    )?;
+    assert!(delete_remote.high_risk());
+    assert_eq!(delete_remote.approval(Permission::Smart), Approval::Required);
+    assert_eq!(delete_remote.approval(Permission::Full), Approval::Required);
+    Ok(())
+}
+
+#[test]
+fn remote_file_change_tracks_diff_sha256_and_stays_compatible_with_old_session_json() -> Result<()> {
+    use portcanvas_core::ai::{sha256_hex, FileChange};
+
+    let legacy_json = json!({
+        "path": "src/main.rs",
+        "kind": "modified",
+        "added": 1,
+        "removed": 1,
+        "before": "old\n",
+        "after": "new\n",
+        "diff": "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+        "reverted": false
+    });
+    let legacy: FileChange = serde_json::from_value(legacy_json)?;
+    assert!(!legacy.remote);
+    assert!(legacy.remote_path.is_none());
+    assert!(legacy.after_sha256.is_none());
+
+    let mut tracker = TurnFileTracker::default();
+    let before = "line1\nline2\nline3\nline4\nvalue=10\nline6\nline7\nline8\n";
+    let mid = "line1\nline2\nline3\nline4\nvalue=20\nline6\nline7\nline8\n";
+    let after = "line1\nline2\nline3\nline4\nvalue=30\nline6\nline7\nline8\n";
+    tracker.record_remote("/home/bcsh/debug_program/cfg.ini", Some(before), Some(mid));
+    tracker.record_remote("/home/bcsh/debug_program/cfg.ini", Some(mid), Some(after));
+    let changes = tracker.changes();
+    assert_eq!(changes.len(), 1);
+    let change = &changes[0];
+    assert!(change.remote);
+    assert_eq!(change.path, "remote:/home/bcsh/debug_program/cfg.ini");
+    assert_eq!(
+        change.remote_path.as_deref(),
+        Some("/home/bcsh/debug_program/cfg.ini")
+    );
+    assert_eq!(change.before.as_deref(), Some(before));
+    assert_eq!(change.after.as_deref(), Some(after));
+    assert_eq!(
+        change.after_sha256.as_deref(),
+        Some(sha256_hex(after.as_bytes()).as_str())
+    );
+    assert_eq!((change.added, change.removed), (1, 1));
+    assert!(change.diff.contains("--- a/remote:/home/bcsh/debug_program/cfg.ini"));
+    assert!(change.diff.contains("+++ b/remote:/home/bcsh/debug_program/cfg.ini"));
+    assert!(change.diff.contains("-value=10\n+value=30\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_and_disconnect_device_enforce_approval_and_never_leak_credentials() -> Result<()> {
+    use portcanvas_core::services::{Paths, Services};
+
+    let dir = test_dir();
+    let data = dir.path().join("data");
+    let services = Services::new(
+        Paths {
+            data: data.clone(),
+            plugins: None,
+            documents: dir.path().join("docs"),
+            local_files: dir.path().into(),
+            portable: true,
+        },
+        Arc::new(|_, _| {}),
+        None,
+    )?;
+    portcanvas_core::profiles::atomic_json(
+        &data.join("devices.json"),
+        &json!({
+            "schemaVersion": 1,
+            "devices": [{
+                "id": "board-01",
+                "name": "竞赛机器人",
+                "host": "127.0.0.1",
+                "port": 1,
+                "username": "bcsh",
+                "authMethod": "key",
+                "privateKeyPath": data.join("super-secret-id-ed25519"),
+                "encryptedSecret": "dpapi-v1:U0VDUkVUX1BBU1NXT1JE"
+            }],
+            "hostKeys": {}
+        }),
+    )?;
+
+    // Unknown fields such as password must be rejected by strict schema parsing.
+    assert!(ToolRequest::parse(
+        "connect_device",
+        json!({"device_id": "board-01", "password": "plain-password"})
+    )
+    .is_err());
+
+    let bridge = ServicesWorkbench::new(services.clone());
+    let cancel = CancellationToken::new();
+
+    let missing = ToolRequest::parse("connect_device", json!({"device_id": "unknown-id"}))?;
+    assert!(!missing.high_risk());
+    assert_eq!(missing.approval(Permission::AskAll), Approval::Required);
+    assert!(missing
+        .execute_workbench(&bridge, Permission::AskAll, false, &cancel)
+        .await
+        .is_err());
+    let err = missing
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(!err.contains("U0VDUkVUX1BBU1NXT1JE"));
+    assert!(!err.contains("super-secret-id-ed25519"));
+
+    let disconnect = ToolRequest::parse("disconnect_device", json!({}))?;
+    assert!(!disconnect.high_risk());
+    assert_eq!(disconnect.approval(Permission::Smart), Approval::Automatic);
+    assert_eq!(disconnect.approval(Permission::AskAll), Approval::Required);
+    let out = disconnect
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await?;
+    assert!(out.output().contains("disconnected"));
+    assert!(!out.output().contains("U0VDUkVUX1BBU1NXT1JE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn declarative_plugin_actions_dispatch_enabled_and_reject_disabled_or_undeclared() -> Result<()> {
+    use portcanvas_core::{
+        ai::WorkbenchControls,
+        services::{Paths, Services},
+    };
+    use std::sync::Mutex;
+
+    struct MockPluginControls {
+        calls: Mutex<Vec<(String, String, Option<serde_json::Map<String, Value>>)>>,
+    }
+    impl WorkbenchControls for MockPluginControls {
+        fn plugin_state(&self, plugin_id: &str) -> Option<serde_json::Map<String, Value>> {
+            if plugin_id == "enabled-demo" {
+                let mut m = serde_json::Map::new();
+                m.insert("gain".into(), json!(42));
+                Some(m)
+            } else {
+                None
+            }
+        }
+        fn invoke_plugin_action(
+            &self,
+            plugin_id: &str,
+            action: &str,
+            _item_id: &str,
+            _payload: Option<Value>,
+            state: Option<serde_json::Map<String, Value>>,
+        ) -> Result<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((plugin_id.to_owned(), action.to_owned(), state.clone()));
+            Ok(json!({"pluginId": plugin_id, "action": action, "ok": true, "state": state}))
+        }
+    }
+
+    let dir = test_dir();
+    let plugins_dir = dir.path().join("plugins");
+    let make_manifest = |id: &str| {
+        json!({
+            "schema": "portcanvas.plugin/1",
+            "id": id,
+            "name": format!("Plugin {id}"),
+            "version": "1.0.0",
+            "summary": "Fixture plugin",
+            "category": "tools",
+            "author": "PortCanvas",
+            "minAppVersion": "0.8.0",
+            "hostSurface": "declarative-v1",
+            "platform": "any",
+            "requiresDevice": false,
+            "ui": "ui.json",
+            "runtime": {"kind": "local-worker", "entry": "worker.py", "args": [], "frameChannel": false},
+            "permissions": ["local.exec"]
+        })
+    };
+    let write_plugin = |id: &str| -> Result<()> {
+        let root = plugins_dir.join(id);
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec(&make_manifest(id))?,
+        )?;
+        fs::write(
+            root.join("ui.json"),
+            serde_json::to_vec(&json!({
+                "layout": "stack",
+                "initialState": {"gain": 10},
+                "primary": [{
+                    "type": "control-card",
+                    "id": "card",
+                    "title": "Controls",
+                    "controls": [
+                        {"type": "slider", "id": "s1", "label": "Gain", "stateKey": "gain", "min": 0, "max": 100, "step": 1},
+                        {"type": "button", "id": "b1", "label": "Start", "action": "start_job"}
+                    ]
+                }]
+            }))?,
+        )?;
+        Ok(())
+    };
+    write_plugin("enabled-demo")?;
+    write_plugin("disabled-demo")?;
+    fs::write(
+        plugins_dir.join("installed.json"),
+        serde_json::to_vec(&json!([
+            {"manifest": make_manifest("enabled-demo"), "enabled": true, "fromCatalog": false},
+            {"manifest": make_manifest("disabled-demo"), "enabled": false, "fromCatalog": false}
+        ]))?,
+    )?;
+
+    let services = Services::new(
+        Paths {
+            data: dir.path().join("data"),
+            plugins: Some(plugins_dir),
+            documents: dir.path().join("docs"),
+            local_files: dir.path().into(),
+            portable: true,
+        },
+        Arc::new(|_, _| {}),
+        None,
+    )?;
+    let controls = Arc::new(MockPluginControls {
+        calls: Mutex::default(),
+    });
+    let bridge = ServicesWorkbench::new(services).with_controls(controls.clone());
+    let cancel = CancellationToken::new();
+
+    let list_req = ToolRequest::parse("list_plugin_actions", json!({}))?;
+    let list_out = list_req
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await?;
+    let list_json: Value = serde_json::from_str(list_out.output())?;
+    let arr = list_json.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "enabled-demo");
+    assert_eq!(arr[0]["state"]["gain"], 42);
+
+    // Disabled plugin is rejected for both list and invoke.
+    let disabled_list =
+        ToolRequest::parse("list_plugin_actions", json!({"plugin_id": "disabled-demo"}))?;
+    assert!(disabled_list
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await
+        .is_err());
+
+    let invoke_disabled = ToolRequest::parse(
+        "invoke_plugin_action",
+        json!({"plugin_id": "disabled-demo", "action": "start_job"}),
+    )?;
+    assert!(invoke_disabled
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await
+        .is_err());
+
+    // Undeclared action & out-of-range slider rejected.
+    let undeclared = ToolRequest::parse(
+        "invoke_plugin_action",
+        json!({"plugin_id": "enabled-demo", "action": "evil_shell"}),
+    )?;
+    assert!(undeclared
+        .execute_workbench(&bridge, Permission::Full, false, &cancel)
+        .await
+        .is_err());
+
+    let oob_state = ToolRequest::parse(
+        "invoke_plugin_action",
+        json!({"plugin_id": "enabled-demo", "action": "set_state", "state": {"gain": 999}}),
+    )?;
+    assert!(oob_state
+        .execute_workbench(&bridge, Permission::Full, false, &cancel)
+        .await
+        .is_err());
+
+    // Valid invoke follows session approval mode.
+    let valid = ToolRequest::parse(
+        "invoke_plugin_action",
+        json!({"plugin_id": "enabled-demo", "action": "start_job", "state": {"gain": 75}}),
+    )?;
+    assert_eq!(valid.approval(Permission::AskAll), Approval::Required);
+    assert!(valid
+        .execute_workbench(&bridge, Permission::AskAll, false, &cancel)
+        .await
+        .is_err());
+    let res = valid
+        .execute_workbench(&bridge, Permission::Smart, false, &cancel)
+        .await?;
+    assert!(res.output().contains("\"ok\":true"));
+    let recorded = controls.calls.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "enabled-demo");
+    assert_eq!(recorded[0].1, "start_job");
+    assert_eq!(recorded[0].2.as_ref().unwrap()["gain"], json!(75));
     Ok(())
 }

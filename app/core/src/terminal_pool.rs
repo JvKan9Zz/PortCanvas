@@ -5,16 +5,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::{atomic::AtomicU64, Arc, Mutex}};
 
+pub const AI_TAB_KEY: &str = "ai";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Tab { pub key: String, pub number: u32 }
 impl Tab {
     fn main() -> Self { Self { key:"main".into(), number:1 } }
-    pub fn title(&self)->String {format!("终端 {}",self.number)}
+    pub fn title(&self)->String {
+        if self.key == AI_TAB_KEY {
+            "AI 终端".into()
+        } else {
+            format!("终端 {}",self.number)
+        }
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Catalog { devices: BTreeMap<String, Vec<Tab>> }
 pub fn validate_key(key:&str)->Result<()> {
-    if key!="main" && !(key.len()==36 && uuid::Uuid::parse_str(key).is_ok()) {bail!("终端标识无效。");} Ok(())
+    if key!="main" && key!=AI_TAB_KEY && !(key.len()==36 && uuid::Uuid::parse_str(key).is_ok()) {bail!("终端标识无效。");} Ok(())
 }
 impl Catalog {
     fn save(&self,file:&PathBuf)->Result<()>{crate::config_json::write(file,self)}
@@ -37,6 +45,16 @@ impl Catalog {
         if tabs.is_empty(){let tab=Tab::main();tabs.push(tab.clone());return Ok(tab);}
         let number=tabs.iter().map(|tab|tab.number).max().unwrap_or(1).checked_add(1).context("终端编号已用尽。")?;
         let tab=Tab{key:uuid::Uuid::new_v4().to_string(),number};tabs.push(tab.clone());Ok(tab)
+    }
+    fn ensure_ai(&mut self,device:&str)->Result<(Tab,bool)> {
+        let tabs=self.devices.entry(device.into()).or_insert_with(||vec![Tab::main()]);
+        if let Some(existing)=tabs.iter().find(|tab|tab.key==AI_TAB_KEY).cloned() {
+            return Ok((existing,false));
+        }
+        let number=tabs.iter().map(|tab|tab.number).max().unwrap_or(0).checked_add(1).context("终端编号已用尽。")?;
+        let tab=Tab{key:AI_TAB_KEY.into(),number};
+        tabs.push(tab.clone());
+        Ok((tab,true))
     }
 }
 pub(crate) fn validate_catalog(bytes:&[u8])->Result<()>{Catalog::decode(bytes).map(|_|())}
@@ -84,6 +102,18 @@ impl TerminalPool {
         let device=self.device(expected)?;
         let tab={let _gate=self.catalog_gate.lock().unwrap();let mut catalog=Catalog::read(&self.file)?;let tab=catalog.add(&device)?;catalog.save(&self.file)?;tab};
         Ok(json!({"key":tab.key,"catalog":self.list()?}))
+    }
+    pub fn ensure_ai(&self,expected:Option<&str>)->Result<TerminalService>{
+        let device=self.device(expected)?;
+        {
+            let _gate=self.catalog_gate.lock().unwrap();
+            let mut catalog=Catalog::read(&self.file)?;
+            let (_,created)=catalog.ensure_ai(&device)?;
+            if created {
+                catalog.save(&self.file)?;
+            }
+        }
+        self.get(AI_TAB_KEY,Some(&device))
     }
     pub fn stop_all(&self){
         let entries={let mut entries=self.entries.lock().unwrap();std::mem::take(&mut *entries)};

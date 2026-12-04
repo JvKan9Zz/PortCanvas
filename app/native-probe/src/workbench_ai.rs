@@ -5,13 +5,14 @@ use crate::workbench_ui::{
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
-        context_window, estimate_message, estimate_text, redact, Approval, Attachment,
-        AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange, FileChange,
-        FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
+        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
+        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
+        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
         ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
-        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchFrame, WorkbenchOutput, WorkbenchSnapshots,
-        AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
+        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
+        WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
+    application::{HostConfirmation, HostIdentity},
     services::Services,
 };
 use portcanvas_native_probe::ai_model::{
@@ -101,6 +102,177 @@ impl WorkbenchSnapshots for NativeSnapshots {
     }
 }
 
+struct NativeControls {
+    ui: slint::Weak<Workbench>,
+    terminal_waiters: Mutex<HashMap<String, oneshot::Sender<Result<u64>>>>,
+    host_confirm: Mutex<Option<HostConfirmation>>,
+}
+
+impl NativeControls {
+    fn new(ui: slint::Weak<Workbench>) -> Self {
+        Self {
+            ui,
+            terminal_waiters: Mutex::default(),
+            host_confirm: Mutex::default(),
+        }
+    }
+
+    fn take_terminal_waiter(&self, ticket: &str) -> Option<oneshot::Sender<Result<u64>>> {
+        self.terminal_waiters.lock().unwrap().remove(ticket)
+    }
+
+    fn set_host_confirmation(&self, confirm: HostConfirmation) {
+        *self.host_confirm.lock().unwrap() = Some(confirm);
+    }
+
+    fn read_ui<T: Send + 'static>(
+        &self,
+        read_ui: impl FnOnce(Workbench) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        self.ui
+            .upgrade_in_event_loop(move |ui| {
+                let _ = send.send(read_ui(ui));
+            })
+            .context("工作台已关闭。")?;
+        tokio::task::block_in_place(|| reply.recv_timeout(Duration::from_secs(8)))
+            .context("无法及时取得工作台响应。")
+    }
+}
+
+impl WorkbenchControls for NativeControls {
+    fn ensure_ai_terminal<'a>(
+        &'a self,
+        generation: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<u64>>> + Send + 'a>> {
+        Box::pin(async move {
+            let ticket = Id::new_v4().to_string();
+            let (tx, rx) = oneshot::channel();
+            self.terminal_waiters
+                .lock()
+                .unwrap()
+                .insert(ticket.clone(), tx);
+            let ticket_for_ui = ticket.clone();
+            let gen_str = generation.to_string();
+            if self
+                .ui
+                .upgrade_in_event_loop(move |ui| {
+                    ui.invoke_ai_ensure_terminal(gen_str.into(), ticket_for_ui.into());
+                })
+                .is_err()
+            {
+                self.terminal_waiters.lock().unwrap().remove(&ticket);
+                anyhow::bail!("工作台已关闭。");
+            }
+            match tokio::time::timeout(Duration::from_secs(15), rx).await {
+                Ok(Ok(Ok(id))) => Ok(Some(id)),
+                Ok(Ok(Err(err))) => Err(err),
+                Ok(Err(_)) => Ok(None),
+                Err(_) => {
+                    self.terminal_waiters.lock().unwrap().remove(&ticket);
+                    anyhow::bail!("启动后台 AI 终端超时。");
+                }
+            }
+        })
+    }
+
+    fn confirm_host_identity<'a>(
+        &'a self,
+        identity: HostIdentity,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
+        let confirm = self.host_confirm.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(confirm) = confirm {
+                confirm(identity, cancel).await
+            } else {
+                anyhow::bail!("设备主机指纹尚未信任，请在设备页手动首次连接并核对指纹。");
+            }
+        })
+    }
+
+    fn plugin_state(
+        &self,
+        plugin_id: &str,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let pid = plugin_id.to_owned();
+        let text = self
+            .read_ui(move |ui| ui.invoke_ai_plugin_state(pid.into()).to_string())
+            .ok()?;
+        if text.is_empty() {
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    }
+
+    fn invoke_plugin_action(
+        &self,
+        plugin_id: &str,
+        action: &str,
+        item_id: &str,
+        payload: Option<serde_json::Value>,
+        state: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<serde_json::Value> {
+        let pid = plugin_id.to_owned();
+        let act = action.to_owned();
+        let item = item_id.to_owned();
+        let payload_str = payload.map(|v| v.to_string()).unwrap_or_default();
+        let state_str = state
+            .map(|m| serde_json::Value::Object(m).to_string())
+            .unwrap_or_default();
+        let raw = self.read_ui(move |ui| {
+            ui.invoke_ai_invoke_plugin(
+                pid.into(),
+                act.into(),
+                item.into(),
+                payload_str.into(),
+                state_str.into(),
+            )
+            .to_string()
+        })?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).context("插件控制返回无效结果。")?;
+        if let Some(err) = parsed.get("error").and_then(serde_json::Value::as_str) {
+            anyhow::bail!("{err}");
+        }
+        Ok(parsed)
+    }
+}
+
+struct TerminalApprovalInfo {
+    device: String,
+    cwd: String,
+    command: String,
+}
+
+impl TerminalApprovalInfo {
+    fn format(&self, english: bool) -> String {
+        if english {
+            let cwd = if self.cwd.is_empty() {
+                "(default)"
+            } else {
+                self.cwd.as_str()
+            };
+            format!(
+                "Device: {}\nTerminal: AI Terminal\nDirectory: {}\nCommand: {}",
+                self.device, cwd, self.command
+            )
+        } else {
+            let cwd = if self.cwd.is_empty() {
+                "默认目录"
+            } else {
+                self.cwd.as_str()
+            };
+            format!(
+                "目标设备：{}\n终端标签：AI 终端\n工作目录：{}\n完整命令：{}",
+                self.device, cwd, self.command
+            )
+        }
+    }
+}
+
 #[derive(Default)]
 struct Composer {
     draft: SharedString,
@@ -157,6 +329,7 @@ struct Pending {
     id: Id,
     name: String,
     target: String,
+    terminal_approval: Option<TerminalApprovalInfo>,
     high_risk: bool,
     response: Option<oneshot::Sender<bool>>,
 }
@@ -349,9 +522,19 @@ pub struct Controller {
     stream_render_at: Arc<Mutex<Option<Instant>>>,
     workspace_edits: Arc<Mutex<()>>,
     snapshots: Arc<NativeSnapshots>,
+    controls: Arc<NativeControls>,
+    reverting: Arc<Mutex<HashSet<Id>>>,
 }
 
 impl Controller {
+    pub fn set_host_confirmation(&self, confirm: HostConfirmation) {
+        self.controls.set_host_confirmation(confirm);
+    }
+
+    pub fn take_terminal_waiter(&self, ticket: &str) -> Option<oneshot::Sender<Result<u64>>> {
+        self.controls.take_terminal_waiter(ticket)
+    }
+
     pub fn install(
         ui: &Workbench,
         services: Arc<Services>,
@@ -364,6 +547,7 @@ impl Controller {
             directory: services.profiles.lock().unwrap().directory.join("ai/tool-frames"),
             files: Mutex::default(),
         });
+        let controls = Arc::new(NativeControls::new(ui.as_weak()));
         let controller = Self {
             ui: ui.as_weak(),
             services,
@@ -376,6 +560,8 @@ impl Controller {
             stream_render_at: Arc::new(Mutex::new(None)),
             workspace_edits: Arc::default(),
             snapshots,
+            controls,
+            reverting: Arc::default(),
         };
         macro_rules! on {
             ($method:ident, |$c:ident, $ui:ident $(, $arg:ident)*| $body:expr) => {{
@@ -547,21 +733,7 @@ impl Controller {
             }
         });
         on!(on_ai_revert_turn, |c, ui, turn| {
-            let result = c.revert_turn(&turn);
-            if ui.get_ai_diff_open() && ui.get_ai_diff_turn_id() == turn {
-                let _ = c.open_diff(&ui, &turn, &ui.get_ai_diff_selected_path());
-            }
-            match &result {
-                Ok(()) => ui.invoke_notify(
-                    crate::workbench::text("已撤销本轮文件变更。", ui.get_english()).into(),
-                ),
-                Err(error) if ui.get_ai_diff_open() => ui.invoke_notify(
-                    crate::workbench::text(&redact(&error.to_string()), ui.get_english()).into(),
-                ),
-                Err(_) => {}
-            }
-            c.show_action_error(&ui, result);
-            c.render(&ui, false);
+            c.start_revert_turn(&ui, &turn);
         });
         on!(on_ai_attach_files, |c, ui| c.attach_files(&ui));
         on!(on_ai_set_web_search, |c, ui, enabled| c
@@ -624,6 +796,29 @@ impl Controller {
         });
         on!(on_ai_respond_approval, |c, ui, id, value| c
             .respond(&ui, &id, value));
+        on!(on_ai_stop_terminal_command, |c, ui| {
+            let services = c.services.clone();
+            c.spawn(async move {
+                if let Ok(conn) = services.devices.connection() {
+                    let device = conn.profile.terminal_name();
+                    if let Ok(term) = services
+                        .terminal
+                        .get(portcanvas_core::terminal_pool::AI_TAB_KEY, Some(&device))
+                    {
+                        let snap = term.snapshot();
+                        if snap["phase"] == "connected" {
+                            if let Some(tid) = snap["id"].as_u64() {
+                                let _ = term.write(tid, "\x03".into()).await;
+                            }
+                        }
+                    }
+                }
+            });
+            ui.invoke_notify(
+                crate::workbench::text("已向 AI 终端发送停止信号 (Ctrl+C)。", ui.get_english())
+                    .into(),
+            );
+        });
         controller.fill_editor(ui);
         controller.render(ui, false);
         Ok(controller)
@@ -1066,6 +1261,140 @@ impl Controller {
         Ok(())
     }
 
+    fn start_revert_turn(&self, ui: &Workbench, turn: &str) {
+        let plan = {
+            let state = self.state.lock().unwrap();
+            let Some(session) = state.active() else {
+                self.show_action_error(ui, Err(anyhow::anyhow!("尚未选择对话。")));
+                return;
+            };
+            let id = session.id;
+            if state.runs.contains_key(&id) {
+                self.show_action_error(ui, Err(anyhow::anyhow!("当前对话正在生成回复。")));
+                return;
+            }
+            let (index, changes) = match turn_changes(session, turn) {
+                Ok(found) => found,
+                Err(error) => {
+                    self.show_action_error(ui, Err(error));
+                    return;
+                }
+            };
+            if changes.iter().all(|change| change.reverted) {
+                return;
+            }
+            let has_remote = changes.iter().any(|change| !change.reverted && change.remote);
+            (id, index, changes.to_vec(), has_remote)
+        };
+        let (id, index, changes_vec, has_remote) = plan;
+        if !has_remote {
+            let result = self.revert_turn(turn);
+            self.finish_revert_ui(ui, turn, result);
+            return;
+        }
+        {
+            let mut reverting = self.reverting.lock().unwrap();
+            if !reverting.insert(id) {
+                return;
+            }
+        }
+        let has_local = changes_vec
+            .iter()
+            .any(|change| !change.reverted && !change.remote);
+        let workspace_check = if has_local {
+            let state = self.state.lock().unwrap();
+            state
+                .session(id)
+                .context("对话已关闭。")
+                .and_then(|session| {
+                    let current = resolved_workspace(session.workspace.as_deref())?;
+                    let Message::Assistant {
+                        file_change_workspace,
+                        ..
+                    } = &session.messages[index]
+                    else {
+                        anyhow::bail!("未找到本轮文件变更。");
+                    };
+                    ensure!(
+                        current.is_some() && &current == file_change_workspace,
+                        "请切回本轮修改时使用的工作区再撤销。"
+                    );
+                    Ok(current)
+                })
+        } else {
+            Ok(None)
+        };
+        let local_workspace = match workspace_check {
+            Ok(ws) => ws,
+            Err(error) => {
+                self.reverting.lock().unwrap().remove(&id);
+                self.finish_revert_ui(ui, turn, Err(error));
+                return;
+            }
+        };
+        let controller = self.clone();
+        let turn_owned = turn.to_owned();
+        let cancel = self.cancel.child_token();
+        self.spawn(async move {
+            let result: Result<()> = async {
+                revert_remote_changes(&controller.services.devices, &changes_vec, &cancel).await?;
+                if has_local {
+                    let local_only: Vec<FileChange> = changes_vec
+                        .iter()
+                        .filter(|c| !c.reverted && !c.remote)
+                        .cloned()
+                        .collect();
+                    let context = ToolContext {
+                        diagnostics: controller.services.ai_diagnostics()?,
+                        workspace: local_workspace,
+                        devices: None,
+                        references: Vec::new(),
+                    };
+                    let _edit = controller.workspace_edits.lock().unwrap();
+                    context.revert_file_changes(&local_only)?;
+                }
+                let mut state = controller.state.lock().unwrap();
+                let session = state.session_mut(id).context("对话已关闭。")?;
+                if let Message::Assistant { file_changes, .. } = &mut session.messages[index] {
+                    for change in file_changes {
+                        change.reverted = true;
+                        change.before = None;
+                        change.after = None;
+                        change.after_sha256 = None;
+                    }
+                }
+                controller
+                    .services
+                    .ai_store
+                    .save_session(session)
+                    .context("文件已还原，会话记录未保存。")
+            }
+            .await;
+            controller.reverting.lock().unwrap().remove(&id);
+            let ui_weak = controller.ui.clone();
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                controller.finish_revert_ui(&ui, &turn_owned, result);
+            });
+        });
+    }
+
+    fn finish_revert_ui(&self, ui: &Workbench, turn: &str, result: Result<()>) {
+        if ui.get_ai_diff_open() && ui.get_ai_diff_turn_id() == turn {
+            let _ = self.open_diff(ui, turn, &ui.get_ai_diff_selected_path());
+        }
+        match &result {
+            Ok(()) => ui.invoke_notify(
+                crate::workbench::text("已撤销本轮文件变更。", ui.get_english()).into(),
+            ),
+            Err(error) if ui.get_ai_diff_open() => ui.invoke_notify(
+                crate::workbench::text(&redact(&error.to_string()), ui.get_english()).into(),
+            ),
+            Err(_) => {}
+        }
+        self.show_action_error(ui, result);
+        self.render(ui, false);
+    }
+
     fn revert_turn(&self, turn: &str) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let session = state.active().context("尚未选择对话。")?;
@@ -1101,6 +1430,7 @@ impl Controller {
                 change.reverted = true;
                 change.before = None;
                 change.after = None;
+                change.after_sha256 = None;
             }
         }
         self.services
@@ -1758,7 +2088,7 @@ impl Controller {
             Err(error) => return (String::new(), false, Err(error)),
         };
         let target = request.target();
-        let high_risk = request.high_risk();
+        let high_risk = request.high_risk_with_remote(remote);
         let result = self
             .execute_tool(id, context, remote, cancel, &call.name, &request, &target)
             .await;
@@ -1777,6 +2107,29 @@ impl Controller {
         target: &str,
     ) -> Result<WorkbenchOutput> {
         let generation = self.services.devices.generation();
+        let effective_high_risk = request.high_risk_with_remote(remote);
+        let terminal_approval = match request {
+            ToolRequest::RunTerminalCommand { command, cwd, .. } => {
+                let device = self
+                    .services
+                    .devices
+                    .connection()
+                    .map(|conn| {
+                        format!(
+                            "{} ({})",
+                            redact(&conn.profile.name),
+                            redact(&conn.profile.address())
+                        )
+                    })
+                    .unwrap_or_else(|_| "未连接设备".into());
+                Some(TerminalApprovalInfo {
+                    device,
+                    cwd: redact(cwd),
+                    command: redact(command),
+                })
+            }
+            _ => None,
+        };
         let (permission, decision, web_cancel, file_tracker) = {
             let mut state = self.state.lock().unwrap();
             let web_cancel = if request.is_web() {
@@ -1788,17 +2141,19 @@ impl Controller {
             let permission = state.session(id).context("对话已关闭。")?.permission;
             let run = state.runs.get_mut(&id).context("对话已关闭。")?;
             ensure!(!cancel.is_cancelled(), "请求已停止。");
-            let (response, decision) = if request.approval(permission) == Approval::Required {
-                let (response, decision) = oneshot::channel();
-                (Some(response), Some(decision))
-            } else {
-                (None, None)
-            };
+            let (response, decision) =
+                if request.approval_with_remote(permission, remote) == Approval::Required {
+                    let (response, decision) = oneshot::channel();
+                    (Some(response), Some(decision))
+                } else {
+                    (None, None)
+                };
             run.tool = Some(Pending {
                 id: Id::new_v4(),
                 name: name.to_owned(),
                 target: target.to_owned(),
-                high_risk: request.high_risk(),
+                terminal_approval,
+                high_risk: effective_high_risk,
                 response,
             });
             (
@@ -1821,7 +2176,7 @@ impl Controller {
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
         ensure!(
-            approved || request.approval(permission) == Approval::Automatic,
+            approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
             "工具请求已拒绝。"
         );
         if let Some(web_cancel) = web_cancel {
@@ -1833,8 +2188,25 @@ impl Controller {
             };
         }
         if request.is_workbench() {
-            ensure!(self.services.devices.generation() == generation, "设备连接已变化，请重新请求。");
-            let mut bridge = ServicesWorkbench::new(self.services.clone()).with_snapshots(self.snapshots.clone());
+            let mutates_connection = matches!(
+                request,
+                ToolRequest::ConnectDevice { .. } | ToolRequest::DisconnectDevice
+            );
+            if !mutates_connection {
+                ensure!(
+                    self.services.devices.generation() == generation,
+                    "设备连接已变化，请重新请求。"
+                );
+            }
+            let mut workspace_ctx = context.clone();
+            if let Ok(diag) = self.services.ai_diagnostics() {
+                workspace_ctx.diagnostics = diag;
+            }
+            let mut bridge = ServicesWorkbench::new(self.services.clone())
+                .with_snapshots(self.snapshots.clone())
+                .with_controls(self.controls.clone())
+                .with_file_tracker(Arc::clone(&file_tracker))
+                .with_workspace(workspace_ctx);
             if let Some(remote) = remote {
                 bridge = bridge.with_remote_folder(remote.clone());
             }
@@ -2521,7 +2893,12 @@ fn build_feed(
                 body: if *failed
                     || matches!(
                         output.as_str(),
-                        "文件已保存。" | "文件已更新。" | "文件已删除。"
+                        "文件已保存。"
+                            | "文件已更新。"
+                            | "文件已删除。"
+                            | "远端文件已保存。"
+                            | "远端文件已更新。"
+                            | "远端文件已删除。"
                     ) {
                     crate::workbench::text(output, english).into()
                 } else if name == "preview_remote_edit" {
@@ -2557,12 +2934,18 @@ fn build_feed(
         } else {
             format!("{}-{}", session.id, session.messages.len())
         };
+        let body = tool
+            .terminal_approval
+            .as_ref()
+            .map(|info| info.format(english))
+            .unwrap_or_default();
         feed.push(AiFeedItem {
             collapsed: !toggled.contains(&id),
             id: id.into(),
             kind: 4,
             title: tool.name.as_str().into(),
             subtitle: tool.target.as_str().into(),
+            body: body.into(),
             status: if awaiting_approval { 4 } else { 1 },
             risk_level: i32::from(tool.high_risk),
             approval_id: approval_id.into(),
@@ -2743,7 +3126,10 @@ fn diff_lines(diff: &str) -> Vec<AiDiffLineItem> {
 }
 
 fn is_timeline_step(item: &AiFeedItem) -> bool {
-    item.kind == 2 || (item.kind == 4 && item.status != 4)
+    item.kind == 2
+        || (item.kind == 4
+            && item.status != 4
+            && !(item.title == "run_terminal_command" && item.status == 1))
 }
 
 fn group_timeline(
@@ -3082,6 +3468,7 @@ mod tests {
             ui: slint::Weak::default(), directory: root.join("data/ai/tool-frames"),
             files: Mutex::default(),
         });
+        let controls = Arc::new(NativeControls::new(slint::Weak::default()));
         Ok(Controller {
             ui: slint::Weak::default(),
             services,
@@ -3094,6 +3481,8 @@ mod tests {
             stream_render_at: Arc::default(),
             workspace_edits: Arc::default(),
             snapshots,
+            controls,
+            reverting: Arc::default(),
         })
     }
 
@@ -3989,6 +4378,7 @@ mod tests {
             id,
             name: "read_app_file".into(),
             target: "notes.txt".into(),
+            terminal_approval: None,
             high_risk: false,
             response: Some(response),
         });
@@ -4138,6 +4528,9 @@ mod tests {
                 duration_ms: Some(1200),
                 file_changes: vec![FileChange {
                     path: format!("f{i}.rs"),
+                    remote: false,
+                    remote_path: None,
+                    after_sha256: None,
                     kind: FileChangeKind::Modified,
                     added: 1,
                     removed: 1,
@@ -4162,5 +4555,84 @@ mod tests {
                 assert!(change.before.is_some() && change.after.is_some());
             }
         }
+    }
+
+    #[test]
+    fn run_terminal_command_forces_full_window_confirmation_and_running_stop_card() {
+        let session = Session::new(&Config::default());
+        let (response, _decision) = oneshot::channel();
+        let id = Id::new_v4();
+        let mut run = Run::new(CancellationToken::new(), true);
+        run.tool = Some(Pending {
+            id,
+            name: "run_terminal_command".into(),
+            target: "[/home/bcsh/debug_program] python3 demo.py".into(),
+            terminal_approval: Some(TerminalApprovalInfo {
+                device: "竞赛车 (192.168.1.50:22)".into(),
+                cwd: "/home/bcsh/debug_program".into(),
+                command: "python3 demo.py".into(),
+            }),
+            high_risk: true,
+            response: Some(response),
+        });
+        let zh_rows = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        let approval = zh_rows
+            .iter()
+            .find(|item| item.status == 4 && item.risk_level == 1)
+            .expect("must route to full-window high-risk approval modal");
+        assert!(approval.body.as_str().contains("目标设备：竞赛车 (192.168.1.50:22)"));
+        assert!(approval.body.as_str().contains("终端标签：AI 终端"));
+        assert!(approval.body.as_str().contains("工作目录：/home/bcsh/debug_program"));
+        assert!(approval.body.as_str().contains("完整命令：python3 demo.py"));
+
+        let en_rows = feed(Some(&session), Some(&run), &HashSet::new(), true);
+        let en_approval = en_rows
+            .iter()
+            .find(|item| item.status == 4 && item.risk_level == 1)
+            .unwrap();
+        assert!(en_approval.body.as_str().contains("Terminal: AI Terminal"));
+
+        // Once approved and running, run_terminal_command stays ungrouped so one-click Stop (Ctrl+C) is visible.
+        run.tool.as_mut().unwrap().response = None;
+        let running = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        assert!(running
+            .iter()
+            .any(|item| item.kind == 4 && item.status == 1 && item.title.as_str() == "run_terminal_command"));
+    }
+
+    #[test]
+    fn remote_file_changes_render_in_turn_summary_without_local_workspace() -> Result<()> {
+        let mut session = Session::new(&Config::default());
+        session.workspace = None;
+        session.messages.push(Message::Assistant {
+            text: "已更新远端脚本。".into(),
+            reasoning: String::new(),
+            duration_ms: Some(420),
+            file_changes: vec![FileChange {
+                path: "remote:/home/bcsh/debug_program/main.py".into(),
+                remote: true,
+                remote_path: Some("/home/bcsh/debug_program/main.py".into()),
+                after_sha256: Some("abc123".into()),
+                kind: FileChangeKind::Modified,
+                added: 1,
+                removed: 1,
+                before: Some("a = 1\n".into()),
+                after: Some("a = 2\n".into()),
+                diff: "--- a/remote:/home/bcsh/debug_program/main.py\n+++ b/remote:/home/bcsh/debug_program/main.py\n@@ -1,1 +1,1 @@\n-a = 1\n+a = 2\n".into(),
+                reverted: false,
+            }],
+            file_change_workspace: None,
+        });
+        let (rows, files) = build_feed(Some(&session), None, &HashSet::new(), false);
+        let summary = rows.iter().find(|row| row.kind == 13).expect("summary card");
+        assert_eq!(summary.title.as_str(), "已编辑 1 个文件");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].dir_prefix.as_str(), "remote:/home/bcsh/debug_program/");
+        assert_eq!(files[0].file_name.as_str(), "main.py");
+        let turn_id = file_turn_id(session.id, 0);
+        let (_, changes) = turn_changes(&session, &turn_id)?;
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].remote);
+        Ok(())
     }
 }

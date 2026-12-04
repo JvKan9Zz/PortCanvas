@@ -15,13 +15,18 @@ pub use context::{
 };
 pub use diagnostics::{redact, Attachment, AttachmentBody, Diagnostics};
 pub(crate) use diagnostics::redact_log_tail;
-pub use diff::{line_diff, revert_file_changes, FileChange, FileChangeKind, TurnFileTracker};
-pub use remote::RemoteFolder;
+pub use diff::{
+    line_diff, revert_file_changes, sha256_hex, FileChange, FileChangeKind, TurnFileTracker,
+};
+pub use remote::{
+    is_forbidden_linux_system_path, is_remote_match_program, resolve_remote_path,
+    revert_remote_changes, RemoteFolder,
+};
 pub use store::{
     Channel, Config, Message, Permission, Protocol, ReasoningEffort, Session, Store, PRESETS,
 };
 pub use tools::{Approval, ToolContext, ToolRequest, ToolSpec, WorkbenchObservation};
 pub use workbench::{
-    FrameSource, ServicesWorkbench, WorkbenchBridge, WorkbenchFrame, WorkbenchOutput,
-    WorkbenchSnapshots,
+    FrameSource, ServicesWorkbench, WorkbenchBridge, WorkbenchControls, WorkbenchFrame,
+    WorkbenchOutput, WorkbenchSnapshots,
 };

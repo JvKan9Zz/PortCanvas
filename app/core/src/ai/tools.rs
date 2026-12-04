@@ -20,12 +20,23 @@ pub enum Approval {
     Required,
 }
 
-pub struct WorkbenchObservation<'a>(&'a ToolRequest);
+pub struct WorkbenchObservation<'a> {
+    request: &'a ToolRequest,
+    approved: bool,
+}
 
 impl WorkbenchObservation<'_> {
     pub fn request(&self) -> &ToolRequest {
-        self.0
+        self.request
     }
+
+    pub fn approved(&self) -> bool {
+        self.approved
+    }
+}
+
+pub(crate) fn is_match_program_path(path: &Path) -> bool {
+    is_match_program(path)
 }
 
 fn is_match_program(path: &Path) -> bool {
@@ -113,12 +124,47 @@ pub enum ToolRequest {
         old: String,
         new: String,
     },
+    WriteRemoteFile {
+        path: String,
+        content: String,
+    },
+    EditRemoteFile {
+        path: String,
+        old: String,
+        new: String,
+    },
+    UploadRemoteFile {
+        local_path: PathBuf,
+        remote_path: String,
+    },
+    DownloadRemoteFile {
+        remote_path: String,
+        local_path: PathBuf,
+    },
+    DeleteRemoteFile {
+        path: String,
+    },
     ListSavedDevices,
+    ConnectDevice {
+        #[serde(default)]
+        device_id: String,
+        #[serde(default)]
+        device_name: String,
+    },
+    DisconnectDevice,
     GetDiscoverySnapshot,
     ListTerminalTabs,
     ReadTerminalOutput {
         terminal_tab: String,
     },
+    RunTerminalCommand {
+        command: String,
+        #[serde(default)]
+        cwd: String,
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
+    StopTerminalCommand,
     ListRunLogs {
         #[serde(default)]
         device: String,
@@ -136,6 +182,20 @@ pub enum ToolRequest {
     GetDesktopStatus,
     CaptureDesktopFrame,
     ListInstalledPlugins,
+    ListPluginActions {
+        #[serde(default)]
+        plugin_id: String,
+    },
+    InvokePluginAction {
+        plugin_id: String,
+        action: String,
+        #[serde(default)]
+        item_id: String,
+        #[serde(default)]
+        payload: Option<Value>,
+        #[serde(default)]
+        state: Option<serde_json::Map<String, Value>>,
+    },
     GetPoseTelemetry,
     CaptureCameraFrame {
         source: FrameSource,
@@ -169,9 +229,38 @@ impl ToolRequest {
     }
 
     pub fn high_risk(&self) -> bool {
+        self.high_risk_with_remote(None)
+    }
+
+    pub fn high_risk_with_remote(&self, remote: Option<&super::RemoteFolder>) -> bool {
+        let remote_matches_match_program = |path: &str| {
+            if super::remote::is_remote_match_program(path) {
+                return true;
+            }
+            if !path.starts_with('/') {
+                if let Some(folder) = remote {
+                    return super::remote::is_remote_match_program(&format!(
+                        "{}/{path}",
+                        folder.root()
+                    ));
+                }
+            }
+            false
+        };
         match self {
-            Self::DeleteWorkspaceFile { .. } => true,
-            Self::WriteWorkspaceFile { path, .. } | Self::EditWorkspaceFile { path, .. } => is_match_program(path),
+            Self::RunTerminalCommand { .. }
+            | Self::DeleteWorkspaceFile { .. }
+            | Self::DeleteRemoteFile { .. } => true,
+            Self::WriteWorkspaceFile { path, .. }
+            | Self::EditWorkspaceFile { path, .. }
+            | Self::DownloadRemoteFile {
+                local_path: path, ..
+            } => is_match_program(path),
+            Self::WriteRemoteFile { path, .. }
+            | Self::EditRemoteFile { path, .. }
+            | Self::UploadRemoteFile {
+                remote_path: path, ..
+            } => remote_matches_match_program(path),
             _ => false,
         }
     }
@@ -193,7 +282,15 @@ impl ToolRequest {
     }
 
     pub fn approval(&self, permission: Permission) -> Approval {
-        if permission == Permission::AskAll || self.high_risk() {
+        self.approval_with_remote(permission, None)
+    }
+
+    pub fn approval_with_remote(
+        &self,
+        permission: Permission,
+        remote: Option<&super::RemoteFolder>,
+    ) -> Approval {
+        if permission == Permission::AskAll || self.high_risk_with_remote(remote) {
             Approval::Required
         } else {
             Approval::Automatic
@@ -207,12 +304,15 @@ impl ToolRequest {
         approved: bool,
         cancel: &CancellationToken,
     ) -> Result<WorkbenchOutput> {
-        ensure!(self.is_workbench(), "该工具不属于工作台只读接口。");
+        ensure!(self.is_workbench(), "该工具不属于工作台接口。");
         ensure!(
             approved || self.approval(permission) == Approval::Automatic,
             "此工具须经批准后执行。"
         );
-        let observation = WorkbenchObservation(self);
+        let observation = WorkbenchObservation {
+            request: self,
+            approved,
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => bail!("请求已停止。"),
@@ -222,18 +322,43 @@ impl ToolRequest {
     }
 
     pub fn is_workbench(&self) -> bool {
-        matches!(self, Self::ListSavedDevices | Self::GetDiscoverySnapshot
-            | Self::ListTerminalTabs | Self::ReadTerminalOutput { .. }
-            | Self::ListRemoteFiles { .. } | Self::ReadRemoteFile { .. } | Self::SearchRemoteFile { .. }
-            | Self::PreviewRemoteEdit { .. }
-            | Self::ListRunLogs { .. } | Self::ReadRunLog { .. } | Self::GetDeviceMetrics
-            | Self::GetDesktopStatus | Self::CaptureDesktopFrame
-            | Self::ListInstalledPlugins | Self::GetPoseTelemetry | Self::CaptureCameraFrame { .. })
+        matches!(
+            self,
+            Self::ListSavedDevices
+                | Self::ConnectDevice { .. }
+                | Self::DisconnectDevice
+                | Self::GetDiscoverySnapshot
+                | Self::ListTerminalTabs
+                | Self::ReadTerminalOutput { .. }
+                | Self::RunTerminalCommand { .. }
+                | Self::StopTerminalCommand
+                | Self::ListRemoteFiles { .. }
+                | Self::ReadRemoteFile { .. }
+                | Self::SearchRemoteFile { .. }
+                | Self::PreviewRemoteEdit { .. }
+                | Self::WriteRemoteFile { .. }
+                | Self::EditRemoteFile { .. }
+                | Self::UploadRemoteFile { .. }
+                | Self::DownloadRemoteFile { .. }
+                | Self::DeleteRemoteFile { .. }
+                | Self::ListRunLogs { .. }
+                | Self::ReadRunLog { .. }
+                | Self::GetDeviceMetrics
+                | Self::GetDesktopStatus
+                | Self::CaptureDesktopFrame
+                | Self::ListInstalledPlugins
+                | Self::ListPluginActions { .. }
+                | Self::InvokePluginAction { .. }
+                | Self::GetPoseTelemetry
+                | Self::CaptureCameraFrame { .. }
+        )
     }
 
     pub fn target(&self) -> String {
         let value = match self {
-            Self::ListAppFiles { root, path } | Self::ReadAppFile { root, path, .. } | Self::SearchAppFiles { root, path, .. } => {
+            Self::ListAppFiles { root, path }
+            | Self::ReadAppFile { root, path, .. }
+            | Self::SearchAppFiles { root, path, .. } => {
                 format!("{root}/{}", path.display())
             }
             Self::SearchAppLogs { query } | Self::WebSearch { query, .. } => query.clone(),
@@ -244,15 +369,66 @@ impl ToolRequest {
             | Self::WriteWorkspaceFile { path, .. }
             | Self::EditWorkspaceFile { path, .. }
             | Self::DeleteWorkspaceFile { path } => path.display().to_string(),
-            Self::ListRemoteFiles { path } | Self::ReadRemoteFile { path, .. } | Self::SearchRemoteFile { path, .. }
-            | Self::PreviewRemoteEdit { path, .. } => path.clone(),
+            Self::ListRemoteFiles { path }
+            | Self::ReadRemoteFile { path, .. }
+            | Self::SearchRemoteFile { path, .. }
+            | Self::PreviewRemoteEdit { path, .. }
+            | Self::WriteRemoteFile { path, .. }
+            | Self::EditRemoteFile { path, .. }
+            | Self::DeleteRemoteFile { path } => path.clone(),
+            Self::UploadRemoteFile {
+                local_path,
+                remote_path,
+            } => format!("{} -> {remote_path}", local_path.display()),
+            Self::DownloadRemoteFile {
+                remote_path,
+                local_path,
+            } => format!("{remote_path} -> {}", local_path.display()),
+            Self::ConnectDevice {
+                device_id,
+                device_name,
+            } => {
+                if !device_name.is_empty() {
+                    device_name.clone()
+                } else {
+                    device_id.clone()
+                }
+            }
+            Self::DisconnectDevice => String::new(),
             Self::ReadTerminalOutput { terminal_tab } => terminal_tab.clone(),
+            Self::RunTerminalCommand { command, cwd, .. } => {
+                if cwd.is_empty() {
+                    command.clone()
+                } else {
+                    format!("[{cwd}] {command}")
+                }
+            }
+            Self::StopTerminalCommand => "AI 终端 (Ctrl+C)".into(),
             Self::ReadRunLog { id, .. } => id.to_string(),
             Self::CaptureDesktopFrame => FrameSource::Desktop.label().into(),
             Self::CaptureCameraFrame { source } => source.label().into(),
-            Self::GetRemoteDeviceStatus | Self::ListSavedDevices | Self::GetDiscoverySnapshot
-            | Self::ListTerminalTabs | Self::ListRunLogs { .. } | Self::GetDeviceMetrics
-            | Self::GetDesktopStatus | Self::ListInstalledPlugins | Self::GetPoseTelemetry => String::new(),
+            Self::ListPluginActions { plugin_id } => plugin_id.clone(),
+            Self::InvokePluginAction {
+                plugin_id,
+                action,
+                item_id,
+                ..
+            } => {
+                if item_id.is_empty() {
+                    format!("{plugin_id}:{action}")
+                } else {
+                    format!("{plugin_id}:{action} ({item_id})")
+                }
+            }
+            Self::GetRemoteDeviceStatus
+            | Self::ListSavedDevices
+            | Self::GetDiscoverySnapshot
+            | Self::ListTerminalTabs
+            | Self::ListRunLogs { .. }
+            | Self::GetDeviceMetrics
+            | Self::GetDesktopStatus
+            | Self::ListInstalledPlugins
+            | Self::GetPoseTelemetry => String::new(),
             Self::ReadAttachment { attachment_id, .. } => attachment_id.to_string(),
         };
         redact(&value)
@@ -284,6 +460,14 @@ impl ToolContext {
 
     fn read_workspace_path(&self, path: &Path) -> Result<PathBuf> {
         self.diagnostics.readable_path(path).unwrap_or_else(|| self.workspace_path(path, false))
+    }
+
+    pub(crate) fn readable_local_file(&self, path: &Path) -> Result<PathBuf> {
+        self.workspace_path(path, false)
+    }
+
+    pub(crate) fn writable_local_file(&self, path: &Path, create: bool) -> Result<PathBuf> {
+        self.writable(path, create)
     }
 
     fn app_path(&self, root: &str, path: &Path) -> Result<PathBuf> {
@@ -501,7 +685,7 @@ impl ToolContext {
             ToolRequest::WebSearch { .. } | ToolRequest::FetchWebpage { .. } => {
                 bail!("联网工具必须通过专用执行入口。");
             }
-            _ => bail!("请通过工作台只读接口执行该工具。"),
+            _ => bail!("请通过工作台接口执行该工具。"),
         };
         Ok(redact(&result))
     }
@@ -526,16 +710,70 @@ impl ToolSpec {
         let string = |key| (key, "string", false);
         specs.extend([
             spec("list_saved_devices", "List saved device names and IDs and the active SSH connection status.", &[]),
+            spec("connect_device", "Connect to a saved device by device_id or device_name using its saved credentials and trusted host key.", &[string("device_id"), string("device_name")]),
+            spec("disconnect_device", "Disconnect the currently connected SSH device.", &[]),
             spec("get_discovery_snapshot", "Read results of the user's last LAN discovery.", &[]),
             spec("list_terminal_tabs", "List the current workbench terminal tabs.", &[]),
             spec("list_run_logs", "List recent program logs, optionally filtered by device and project keys.", &[string("device"), string("project"), ("limit", "integer", false)]),
             spec("read_run_log", "Read the redacted tail of a program log by ID. Set query to return matching lines only.", &[("id", "string", true), string("query")]),
             spec("get_desktop_status", "Get the current remote desktop status.", &[]),
             spec("list_installed_plugins", "List installed plugins and whether they are enabled.", &[]),
+            spec("list_plugin_actions", "List available actions, writable state keys, and current state summary for enabled declarative plugins. Optional plugin_id filters one plugin.", &[string("plugin_id")]),
+            {
+                let mut invoke = spec(
+                    "invoke_plugin_action",
+                    "Invoke a declared action or update declared state keys (use action=\"set_state\") on an enabled declarative plugin.",
+                    &[("plugin_id", "string", true), ("action", "string", true), string("item_id")],
+                );
+                invoke.input["properties"]["payload"] = json!({"description": "Optional action payload value."});
+                invoke.input["properties"]["state"] = json!({"type": "object", "description": "Optional map of declared stateKey updates to apply before/as the action."});
+                invoke
+            },
             spec("get_pose_telemetry", "Read the latest pose telemetry if already available.", &[]),
         ]);
         if connected {
-            specs.push(spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]));
+            specs.extend([
+                spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]),
+                spec(
+                    "run_terminal_command",
+                    "Run a command or launch a program in the dedicated background 'AI Terminal' tmux tab. Always requires explicit user confirmation before executing.",
+                    &[("command", "string", true), string("cwd"), ("timeout_seconds", "integer", false)],
+                ),
+                spec(
+                    "stop_terminal_command",
+                    "Send Ctrl+C (SIGINT) to interrupt the currently running command in the dedicated 'AI Terminal' tab.",
+                    &[],
+                ),
+                spec(
+                    "write_remote_file",
+                    "Create or replace a UTF-8 text file on the connected Linux device over SFTP. Tracked in turn Diff & one-click undo. System directories (/etc, /usr, /bin, /sbin, /lib, /boot, /sys, /proc, /dev) are forbidden.",
+                    &[("path", "string", true), ("content", "string", true)],
+                ),
+                spec(
+                    "edit_remote_file",
+                    "Replace one exact unique occurrence of text in an existing UTF-8 file on the connected Linux device over SFTP. Tracked in turn Diff & one-click undo.",
+                    &[("path", "string", true), ("old", "string", true), ("new", "string", true)],
+                ),
+                spec(
+                    "delete_remote_file",
+                    "Delete one regular file on the connected Linux device over SFTP. Always requires explicit user confirmation; system directories are forbidden.",
+                    &[("path", "string", true)],
+                ),
+            ]);
+            if workspace {
+                specs.extend([
+                    spec(
+                        "upload_remote_file",
+                        "Upload a regular file from the local workspace to the connected Linux device over SFTP.",
+                        &[("local_path", "string", true), ("remote_path", "string", true)],
+                    ),
+                    spec(
+                        "download_remote_file",
+                        "Download a regular file from the connected Linux device over SFTP into the local workspace.",
+                        &[("remote_path", "string", true), ("local_path", "string", true)],
+                    ),
+                ]);
+            }
             if remote_files {
                 specs.push(spec("search_remote_file", "Search one UTF-8 file in the selected remote folder for a literal string. Use a relative path.", &[("path", "string", true), ("query", "string", true)]));
                 specs.push(spec("preview_remote_edit", "Show a unified diff for one exact text replacement in an existing file in the selected remote folder. The preview does not write files. Use a relative path and preserve the original line endings.", &[("path", "string", true), ("old", "string", true), ("new", "string", true)]));

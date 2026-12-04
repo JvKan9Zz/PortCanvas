@@ -2,6 +2,7 @@ use super::diagnostics::{scoped_path, strip_root};
 use crate::profiles::atomic_bytes;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -27,6 +28,12 @@ pub enum FileChangeKind {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FileChange {
     pub path: String,
+    #[serde(default)]
+    pub remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sha256: Option<String>,
     pub kind: FileChangeKind,
     pub added: u32,
     pub removed: u32,
@@ -37,6 +44,13 @@ pub struct FileChange {
     pub diff: String,
     #[serde(default)]
     pub reverted: bool,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -91,6 +105,8 @@ impl Snapshot {
 
 struct TrackedFile {
     path: String,
+    remote: bool,
+    remote_path: Option<String>,
     before: Snapshot,
     after: Snapshot,
 }
@@ -129,12 +145,39 @@ impl TurnFileTracker {
                 key,
                 TrackedFile {
                     path: display,
+                    remote: false,
+                    remote_path: None,
                     before,
                     after,
                 },
             );
         }
         Ok(())
+    }
+
+    pub fn record_remote(
+        &mut self,
+        remote_path: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        let display = format!("remote:{remote_path}");
+        let key = format!("remote:{remote_path}");
+        let after_snap = Snapshot::replacement(after);
+        if let Some(file) = self.files.get_mut(&key) {
+            file.after = after_snap;
+        } else {
+            self.files.insert(
+                key,
+                TrackedFile {
+                    path: display,
+                    remote: true,
+                    remote_path: Some(remote_path.to_owned()),
+                    before: Snapshot::replacement(before),
+                    after: after_snap,
+                },
+            );
+        }
     }
 
     pub fn changes(&self) -> Vec<FileChange> {
@@ -178,8 +221,16 @@ impl TurnFileTracker {
                 } else {
                     (None, None)
                 };
+                let after_sha256 = if file.remote {
+                    file.after.stored().map(|text| sha256_hex(text.as_bytes()))
+                } else {
+                    None
+                };
                 Some(FileChange {
                     path: file.path.clone(),
+                    remote: file.remote,
+                    remote_path: file.remote_path.clone(),
+                    after_sha256,
                     kind,
                     added,
                     removed,

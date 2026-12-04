@@ -629,6 +629,7 @@ export component AiFeedCard inherits VerticalBox {
     callback resend(string, string) -> bool;
     in property <bool> streaming;
     callback respond-approval(string, bool);
+    callback stop-terminal();
     callback open-diff(string, string);
     callback revert-turn(string);
 
@@ -1009,6 +1010,17 @@ export component AiFeedCard inherits VerticalBox {
                         tone: AppColors.danger;
                     }
                 }
+                if root.item.status == 1 && root.item.title == "run_terminal_command": VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ActionButton {
+                        height: 22px;
+                        text: root.tr("停止 (Ctrl+C)", root.english);
+                        danger: true;
+                        enabled: root.interactive;
+                        clicked => { root.stop-terminal(); }
+                    }
+                }
                 if root.item.status == 1 || root.item.status == 3: VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
@@ -1143,7 +1155,7 @@ export component AiFeedCard inherits VerticalBox {
                     }
                 }
 
-                if root.item.subtitle != "": Rectangle {
+                if root.item.body != "" || root.item.subtitle != "": Rectangle {
                     border-radius: 9px;
                     border-width: 1px;
                     border-color: root.item.risk-level == 1 ? AppColors.danger.with-alpha(0.32) : AppColors.edge;
@@ -1155,16 +1167,16 @@ export component AiFeedCard inherits VerticalBox {
                         padding-bottom: 8px;
                         spacing: 3px;
                         Text {
-                            text: root.tr("操作目标", root.english);
+                            text: root.item.title == "run_terminal_command" ? root.tr("AI 终端执行确认", root.english) : root.tr("操作目标", root.english);
                             font-size: 10px;
                             color: AppColors.muted;
                         }
                         SelectableText {
-                            text: root.item.subtitle;
+                            text: root.item.body != "" ? root.item.body : root.item.subtitle;
                             font-family: AppColors.macos ? "Menlo" : "Consolas";
                             font-size: 11px;
                             text-color: AppColors.ink;
-                            wrap: char-wrap;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -1183,7 +1195,7 @@ export component AiFeedCard inherits VerticalBox {
                     }
                     ActionButton {
                         height: 30px;
-                        text: root.tr("批准执行", root.english);
+                        text: root.item.title == "run_terminal_command" ? root.tr("允许执行", root.english) : root.tr("批准执行", root.english);
                         primary: true;
                         enabled: root.interactive;
                         clicked => { root.respond-approval(root.item.approval-id, true); }
@@ -1802,6 +1814,7 @@ component AiFeedScrollView inherits Rectangle {
     callback copy-text(string);
     callback resend-message(string, string) -> bool;
     callback respond-approval(string, bool);
+    callback stop-terminal();
     callback open-diff(string, string);
     callback revert-turn(string);
 
@@ -1978,6 +1991,7 @@ component AiFeedScrollView inherits Rectangle {
                 copy(text) => { root.copy-text(text); }
                 resend(id, text) => { return root.resend-message(id, text); }
                 respond-approval(id, ok) => { root.respond-approval(id, ok); }
+                stop-terminal => { root.stop-terminal(); }
                 open-diff(tid, path) => { root.open-diff(tid, path); }
                 revert-turn(tid) => { root.revert-turn(tid); }
             }
@@ -2591,6 +2605,7 @@ export component AiView inherits Rectangle {
     callback copy-text(string);
     callback resend-message(string, string) -> bool;
     callback respond-approval(string, bool);
+    callback stop-terminal();
     callback compact-context();
 
     property <color> ok-tone: AppColors.ok;
@@ -3140,6 +3155,7 @@ export component AiView inherits Rectangle {
                 copy-text(t) => { root.copy-text(t); }
                 resend-message(id, t) => { return root.resend-message(id, t); }
                 respond-approval(id, ok) => { root.respond-approval(id, ok); }
+                stop-terminal => { root.stop-terminal(); }
                 open-diff(tid, path) => { root.open-diff(tid, path); }
                 revert-turn(tid) => { root.revert-turn(tid); }
             }

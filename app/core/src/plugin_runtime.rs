@@ -74,6 +74,218 @@ impl UiSpec {
         );
         Ok(())
     }
+
+    pub fn declared_actions(&self) -> Vec<PluginActionSummary> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        fn push_action(
+            out: &mut Vec<PluginActionSummary>,
+            seen: &mut std::collections::BTreeSet<String>,
+            action: &str,
+            label: &str,
+            label_en: &str,
+        ) {
+            if action.is_empty()
+                || matches!(action, "open_dir" | "set_save_dir")
+                || !seen.insert(action.to_owned())
+            {
+                return;
+            }
+            out.push(PluginActionSummary {
+                action: action.to_owned(),
+                label: label.to_owned(),
+                label_en: label_en.to_owned(),
+            });
+        }
+        fn walk_controls(
+            controls: &[ControlSpec],
+            out: &mut Vec<PluginActionSummary>,
+            seen: &mut std::collections::BTreeSet<String>,
+        ) {
+            for ctrl in controls {
+                match ctrl {
+                    ControlSpec::Button { action, label, label_en, .. } => {
+                        push_action(out, seen, action, label, label_en);
+                    }
+                    ControlSpec::ButtonRow { buttons, .. } => walk_controls(buttons, out, seen),
+                    ControlSpec::Input { submit_action: Some(action), label, label_en, .. } => {
+                        push_action(out, seen, action, label, label_en);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for block in self.primary.iter().chain(&self.secondary) {
+            match block {
+                BlockSpec::Toolbar { items, .. } => walk_controls(items, &mut out, &mut seen),
+                BlockSpec::VideoStage { show_snapshot, snapshot_action, controls, title, title_en, .. } => {
+                    if *show_snapshot {
+                        let action = snapshot_action.as_deref().unwrap_or("snapshot");
+                        push_action(&mut out, &mut seen, action, title, title_en);
+                    }
+                    walk_controls(controls, &mut out, &mut seen);
+                }
+                BlockSpec::ControlCard { controls, .. } => walk_controls(controls, &mut out, &mut seen),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn declared_state_keys(&self) -> Vec<PluginStateKeySummary> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        fn walk_controls(
+            controls: &[ControlSpec],
+            out: &mut Vec<PluginStateKeySummary>,
+            seen: &mut std::collections::BTreeSet<String>,
+        ) {
+            for ctrl in controls {
+                match ctrl {
+                    ControlSpec::Segmented { state_key, label, label_en, options, .. } => {
+                        if seen.insert(state_key.clone()) {
+                            out.push(PluginStateKeySummary {
+                                key: state_key.clone(),
+                                kind: "segmented".into(),
+                                label: label.clone(),
+                                label_en: label_en.clone(),
+                                min: None,
+                                max: None,
+                                options: options.iter().map(|o| o.value.clone()).collect(),
+                            });
+                        }
+                    }
+                    ControlSpec::Select { state_key, label, label_en, options, .. } => {
+                        if seen.insert(state_key.clone()) {
+                            out.push(PluginStateKeySummary {
+                                key: state_key.clone(),
+                                kind: "select".into(),
+                                label: label.clone(),
+                                label_en: label_en.clone(),
+                                min: None,
+                                max: None,
+                                options: options.iter().map(|o| o.value.clone()).collect(),
+                            });
+                        }
+                    }
+                    ControlSpec::CheckBox { state_key, label, label_en, .. } => {
+                        if seen.insert(state_key.clone()) {
+                            out.push(PluginStateKeySummary {
+                                key: state_key.clone(),
+                                kind: "boolean".into(),
+                                label: label.clone(),
+                                label_en: label_en.clone(),
+                                min: None,
+                                max: None,
+                                options: Vec::new(),
+                            });
+                        }
+                    }
+                    ControlSpec::Slider { state_key, label, label_en, min, max, .. } => {
+                        if seen.insert(state_key.clone()) {
+                            out.push(PluginStateKeySummary {
+                                key: state_key.clone(),
+                                kind: "number".into(),
+                                label: label.clone(),
+                                label_en: label_en.clone(),
+                                min: Some(*min),
+                                max: Some(*max),
+                                options: Vec::new(),
+                            });
+                        }
+                    }
+                    ControlSpec::Input { state_key, label, label_en, .. } => {
+                        if seen.insert(state_key.clone()) {
+                            out.push(PluginStateKeySummary {
+                                key: state_key.clone(),
+                                kind: "string".into(),
+                                label: label.clone(),
+                                label_en: label_en.clone(),
+                                min: None,
+                                max: None,
+                                options: Vec::new(),
+                            });
+                        }
+                    }
+                    ControlSpec::ButtonRow { buttons, .. } => walk_controls(buttons, out, seen),
+                    _ => {}
+                }
+            }
+        }
+        for block in self.primary.iter().chain(&self.secondary) {
+            match block {
+                BlockSpec::Toolbar { items, .. } => walk_controls(items, &mut out, &mut seen),
+                BlockSpec::VideoStage { controls, .. }
+                | BlockSpec::ControlCard { controls, .. } => walk_controls(controls, &mut out, &mut seen),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn validate_state_patch(&self, patch: &serde_json::Map<String, Value>) -> Result<()> {
+        let keys = self.declared_state_keys();
+        for (key, value) in patch {
+            let meta = keys
+                .iter()
+                .find(|item| item.key == *key)
+                .ok_or_else(|| anyhow::anyhow!("插件未声明可写状态项：{key}"))?;
+            match meta.kind.as_str() {
+                "boolean" => ensure!(value.is_boolean(), "状态项 {key} 须为布尔值。"),
+                "string" => {
+                    let text = value.as_str().ok_or_else(|| anyhow::anyhow!("状态项 {key} 须为字符串。"))?;
+                    ensure!(text.len() <= 4096 && !text.contains('\0'), "状态项 {key} 内容无效。");
+                }
+                "number" => {
+                    let num = value.as_f64().ok_or_else(|| anyhow::anyhow!("状态项 {key} 须为数值。"))?;
+                    ensure!(num.is_finite(), "状态项 {key} 数值无效。");
+                    if let (Some(min), Some(max)) = (meta.min, meta.max) {
+                        ensure!(
+                            num >= f64::from(min) && num <= f64::from(max),
+                            "状态项 {key} 须在 {min} 到 {max} 之间。"
+                        );
+                    }
+                }
+                "segmented" | "select" => {
+                    ensure!(
+                        value.is_number() || value.is_string() || value.is_boolean(),
+                        "状态项 {key} 类型无效。"
+                    );
+                    if !meta.options.is_empty() {
+                        ensure!(
+                            meta.options.iter().any(|opt| values_equal(Some(opt), value)),
+                            "状态项 {key} 的值不在允许选项内。"
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginActionSummary {
+    pub action: String,
+    pub label: String,
+    pub label_en: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginStateKeySummary {
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    pub label_en: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
