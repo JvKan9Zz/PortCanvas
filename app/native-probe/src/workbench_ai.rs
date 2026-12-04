@@ -2524,6 +2524,8 @@ fn build_feed(
                         "文件已保存。" | "文件已更新。" | "文件已删除。"
                     ) {
                     crate::workbench::text(output, english).into()
+                } else if name == "preview_remote_edit" {
+                    output.replace("\r\n", "\n").into()
                 } else {
                     output.as_str().into()
                 },
@@ -4009,6 +4011,24 @@ mod tests {
         assert_eq!(completed[1].id, running[1].id);
         assert_eq!(completed[0].title.as_str(), "Ran 1 tool");
         assert_eq!(completed[0].status, 2);
+    }
+
+    #[test]
+    fn remote_diff_preview_displays_crlf_without_extra_blank_lines() {
+        let mut session = Session::new(&Config::default());
+        session.messages.push(Message::Tool {
+            name: "preview_remote_edit".into(),
+            target: "settings.txt".into(),
+            output: "-interval=30\r\n+interval=60\r\n".into(),
+            failed: false,
+            high_risk: false,
+        });
+        let collapsed = feed(Some(&session), None, &HashSet::new(), true);
+        let toggled = HashSet::from([collapsed[0].id.to_string()]);
+        let expanded = feed(Some(&session), None, &toggled, true);
+        let preview = expanded.iter().find(|row| row.kind == 4).unwrap();
+        assert_eq!(preview.body.as_str(), "-interval=30\n+interval=60\n");
+        assert!(matches!(&session.messages[0], Message::Tool { output, .. } if output.contains("\r\n")));
     }
 
     #[test]
