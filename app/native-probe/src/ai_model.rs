@@ -41,7 +41,7 @@ pub fn model_options(config: &Config, session: Option<&Session>) -> Vec<(Uuid, S
     options
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     Paragraph {
         lead: String,
@@ -213,6 +213,14 @@ fn split_lead(text: &str, paragraph: bool) -> (String, String) {
 }
 
 fn inline_text(text: &str) -> String {
+    if !text.as_bytes().iter().any(|b| {
+        matches!(
+            b,
+            b'*' | b'_' | b'`' | b'[' | b']' | b'<' | b'>' | b'\\' | b'~' | b'&' | b'\n' | b'\r'
+        )
+    }) {
+        return text.trim().to_owned();
+    }
     // Parse inline formatting even when a table cell or list label starts with a block marker.
     let source = format!("\u{200b} {text}");
     let mut body = String::new();

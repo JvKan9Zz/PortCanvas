@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub struct Pane {
     pub number: u64,
+    pub name: Option<String>,
     pub id: u64,
     pub stream: u64,
     pub phase: String,
@@ -65,6 +66,10 @@ impl Sessions {
             };
             let pane = self.panes.entry(key.into()).or_insert_with(|| Pane {
                 number: tab["number"].as_u64().unwrap_or(1),
+                name: tab["name"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
                 id: 0,
                 stream: 0,
                 phase: String::new(),
@@ -76,6 +81,13 @@ impl Sessions {
                 project: String::new(),
                 project_loaded: false,
             });
+            if let Some(number) = tab["number"].as_u64() {
+                pane.number = number;
+            }
+            pane.name = tab["name"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
             let state = &tab["state"];
             let id = state["id"].as_u64().unwrap_or(0);
             if id != pane.id {

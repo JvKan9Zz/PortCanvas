@@ -32,6 +32,10 @@ if not exists:
     shell='exec bash -c '+shlex.quote(command)
     run(['new-session','-d','-s',name,'-n','studio-log',shell])
     run(['set-window-option','-t',target+':0','automatic-rename','off'])
+# Disable outer client alternate-screen (smcup/rmcup) so tmux output flows into
+# PortCanvas's native primary scrollback instead of an empty alternate screen.
+run(['set-option','-s','terminal-overrides','xterm*:XT:smcup@:rmcup@'],False)
+run(['set-option','-t',target,'history-limit','5000'],False)
 run(['set-option','-t',target+':0','status','off'])
 pane=run(['display-message','-p','-t',target+':0','#{pane_id}']).stdout.strip()
 if not re.fullmatch(r'%\d+',pane):

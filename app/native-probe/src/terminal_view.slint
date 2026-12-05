@@ -2,16 +2,17 @@ import {ScrollView,ListView,VerticalBox,HorizontalBox,Palette} from "std-widgets
 import {ActionButton,ActionButton as Button,ActivityIndicator,AppColors} from "action_button.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {CommandEditor} from "command_editor.slint";
+import {FormInput} from "form_input.slint";
 component TerminalTool inherits DesktopTool { surfaced:true; }
 export struct TerminalCell { column:int,row:int,text:string,ink:color,paper:color,wide:bool,bold:bool,underline:bool }
-export struct TerminalTab {key:string,title:string,online:bool}
+export struct TerminalTab {key:string,title:string,custom-name:string,default-title:string,online:bool,closable:bool}
 export struct CompletionRow {label:string}
 export component TerminalView inherits VerticalBox {
     padding:0px;spacing:8px;
     in property <[TerminalTab]> tabs;
     in property <string> active;
     in property <int> active-index:-1;
-    property <length> tab-width:root.english?132px:112px;
+    property <length> tab-width:root.english?144px:128px;
     property <length> tabs-width:max(0px,root.tabs.length*(root.tab-width+6px) - 6px);
     property <bool> tabs-overflow:root.tabs-width>root.width;
     function reveal-active-tab() {
@@ -61,7 +62,7 @@ export component TerminalView inherits VerticalBox {
     in property <int> command-caret;
     in property <int> command-revision;
     pure callback tr(string,bool)->string;
-    callback close-tab(string);callback select-tab(string);callback action(string);callback copy();callback paste();
+    callback close-tab(string);callback select-tab(string);callback request-rename-tab(string,string,string);callback action(string);callback copy();callback paste();
     callback scroll(int);callback select(int,int,int,int);callback resize-grid(int,int);
     callback committed(string);callback key(string,bool,bool,bool)->bool;
     callback draft-edited(string,int);callback project-edited(string);callback send-command();
@@ -85,9 +86,19 @@ export component TerminalView inherits VerticalBox {
             HorizontalBox {padding:0px;spacing:6px;width:root.tabs-width;height:36px;
                 for tab in root.tabs:Rectangle {width:root.tab-width;horizontal-stretch:0;height:32px;border-radius:9px;border-width:1px;border-color:tab.key==root.active?AppColors.edge:transparent;background:tab.key==root.active?AppColors.field:tab-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
                     Rectangle {x:10px;y:14px;width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
-                    tab-label:=Text {x:20px;width:parent.width - 52px;height:parent.height;text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
-                    tab-touch:=TouchArea {width:parent.width - 30px;enabled:root.enabled&&!root.busy;clicked=>{tabs-keys.focus();root.select-tab(tab.key);}}
-                    DesktopTool {x:parent.width - 30px;width:30px;height:32px;show-text:false;label:root.tr("关闭终端",root.english)+" "+tab.title;icon:@image-url("icons/close.svg");enabled:root.enabled&&root.connected&&!root.busy;clicked=>{root.close-tab(tab.key);}}
+                    tab-label:=Text {x:20px;width:parent.width - (tab.closable?52px:28px);height:parent.height;text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
+                    tab-touch:=TouchArea {
+                        x:0px;y:0px;width:tab.closable?parent.width - 30px:parent.width;height:parent.height;
+                        enabled:root.enabled&&!root.busy;
+                        clicked=>{tabs-keys.focus();root.select-tab(tab.key);}
+                        double-clicked=>{if root.connected{root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);}}
+                        pointer-event(event)=>{
+                            if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right&&root.connected {
+                                tabs-keys.focus();root.select-tab(tab.key);root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);
+                            }
+                        }
+                    }
+                    if tab.closable: DesktopTool {x:parent.width - 30px;width:30px;height:32px;show-text:false;label:root.tr("关闭终端",root.english)+" "+tab.title;icon:@image-url("icons/close.svg");enabled:root.enabled&&root.connected&&!root.busy;clicked=>{root.close-tab(tab.key);}}
                     forward-focus:tabs-keys;accessible-role:button;accessible-label:tab.title;accessible-checkable:true;accessible-checked:tab.key==root.active;accessible-action-default=>{tabs-keys.focus();root.select-tab(tab.key);}
                 }
             }
@@ -109,7 +120,7 @@ export component TerminalView inherits VerticalBox {
         TerminalTool {width:32px;height:36px;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
         Rectangle {width:32px;height:36px;horizontal-stretch:0;
             TerminalTool {width:parent.width;height:36px;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:root.width<420px?@image-url("icons/more.svg"):@image-url("icons/chevron.svg");icon-angle:root.width<420px?0deg:root.actions-open?180deg:0deg;enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
-            actions-popup:=PopupWindow {x:0px;y:40px;width:180px;height:192px;forward-focus:menu-keys;
+            actions-popup:=PopupWindow {x:0px;y:40px;width:180px;height:228px;forward-focus:menu-keys;
                 Rectangle {border-radius:13px;background:AppColors.surface;border-width:1px;border-color:AppColors.edge;drop-shadow-offset-y:6px;drop-shadow-blur:24px;drop-shadow-color:#223a661f;}
                 menu-keys:=FocusScope {focus-changed-event=>{if !self.has-focus{root.actions-open=false;}}key-pressed(event)=>{if event.text==Key.Escape{actions-popup.close();root.actions-open=false;return accept;}return reject;}
                     VerticalBox {padding:6px;spacing:0px;
@@ -117,7 +128,8 @@ export component TerminalView inherits VerticalBox {
                         ActionButton {text:root.tr("复制选区",root.english);enabled:root.enabled;clicked=>{root.copy();actions-popup.close();root.actions-open=false;}}
                         ActionButton {text:root.tr("粘贴",root.english);enabled:root.live;clicked=>{root.paste();actions-popup.close();root.actions-open=false;}}
                         ActionButton {text:root.tr("按窗口折行",root.english);selected:!root.horizontal-lines;accessible-checkable:true;accessible-checked:!root.horizontal-lines;clicked=>{root.horizontal-lines=!root.horizontal-lines;terminal-scroll.viewport-x=0px;actions-popup.close();root.actions-open=false;}}
-                        ActionButton {text:root.tr("关闭终端",root.english);enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("remove");actions-popup.close();root.actions-open=false;}}
+                        ActionButton {text:root.tr("重命名终端",root.english);enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{actions-popup.close();root.actions-open=false;if root.active-index>=0&&root.active-index<root.tabs.length{root.request-rename-tab(root.tabs[root.active-index].key,root.tabs[root.active-index].custom-name,root.tabs[root.active-index].default-title);}}}
+                        ActionButton {text:root.tr("关闭终端",root.english);enabled:root.connected&&!root.busy&&root.enabled&&root.active!=""&&root.active!="ai";clicked=>{root.action("remove");actions-popup.close();root.actions-open=false;}}
                     }
                 }
             }
@@ -128,7 +140,7 @@ export component TerminalView inherits VerticalBox {
         status-label:=Text {x:22px;y:8px;width:parent.width - 34px;height:self.preferred-height;text:root.error!=""?root.error:root.log-error?root.log-status:root.tr(root.status,root.english);color:root.error!=""||root.log-error?AppColors.danger:AppColors.muted;font-size:12px;wrap:word-wrap;}
     }
     Rectangle {
-        min-height:120px;background:#181c24;clip:true;border-radius:13px;
+        min-height:120px;background:#181c24;border-radius:13px;
         border-width:1px;border-color:#53657f;
     terminal-scroll:=ScrollView {
         x:2px;y:2px;width:parent.width - 4px;height:parent.height - (root.horizontal-lines?14px:4px);
@@ -163,7 +175,10 @@ export component TerminalView inherits VerticalBox {
             moved=>{if self.pressed {root.select(self.start-x,self.start-y,max(0,floor((self.mouse-x - 8px)/9px)),max(0,floor((self.mouse-y - 8px)/21px)));}}
             scroll-event(event)=>{
                 if event.delta-x!=0px{terminal-scroll.viewport-x=max(terminal-scroll.visible-width - terminal-scroll.viewport-width,min(0px,terminal-scroll.viewport-x+event.delta-x));}
-                if event.delta-y!=0px{root.scroll(event.delta-y>0px?3:-3);}
+                if event.delta-y!=0px{
+                    let step=max(1,round(abs(event.delta-y)/20px));
+                    root.scroll(event.delta-y>0px?step:-step);
+                }
                 return accept;
             }
         }
@@ -247,6 +262,88 @@ export component TerminalView inherits VerticalBox {
         if root.completion-truncated:Text {text:root.tr("补全结果较多，请继续输入。",root.english);color:AppColors.ink;}
     }
             }
+        }
+    }
+}
+
+export component TerminalRenameBody inherits VerticalBox {
+    in property <bool> english;
+    in-out property <string> tab-name;
+    in property <string> default-title;
+    in property <bool> has-custom-name: false;
+    pure callback tr(string, bool) -> string;
+    callback cancel();
+    callback confirm();
+    forward-focus: rename-input;
+
+    padding: 22px;
+    spacing: 14px;
+
+    HorizontalBox {
+        padding: 0px;
+        spacing: 10px;
+        vertical-stretch: 0;
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: 10px;
+            background: AppColors.soft;
+            border-width: 1px;
+            border-color: AppColors.edge;
+            Image {
+                x: 8px;
+                y: 8px;
+                width: 16px;
+                height: 16px;
+                source: @image-url("icons/edit.svg");
+                colorize: AppColors.accent;
+            }
+        }
+        Text {
+            text: root.tr("重命名终端", root.english);
+            font-size: 16px;
+            font-weight: AppColors.bold-weight;
+            color: AppColors.ink;
+            vertical-alignment: center;
+        }
+        Rectangle { background: transparent; horizontal-stretch: 1; }
+    }
+    Text {
+        text: root.tr("填写自定义名称或备注；留空保存将恢复默认名称。", root.english);
+        font-size: 12px;
+        color: AppColors.muted;
+        wrap: word-wrap;
+        vertical-stretch: 0;
+    }
+    rename-input:= FormInput {
+        text <=> root.tab-name;
+        label: root.tr("终端名称 / 备注", root.english);
+        placeholder-text: root.tr("输入名称或备注（默认：", root.english) + root.default-title + (root.english ? ")" : "）");
+        accepted => { root.confirm(); }
+    }
+    HorizontalBox {
+        padding: 0px;
+        spacing: 8px;
+        vertical-stretch: 0;
+        if root.has-custom-name: ActionButton {
+            height: 32px;
+            text: root.tr("恢复默认", root.english);
+            clicked => {
+                root.tab-name = "";
+                root.confirm();
+            }
+        }
+        Rectangle { background: transparent; horizontal-stretch: 1; }
+        ActionButton {
+            height: 32px;
+            text: root.tr("取消", root.english);
+            clicked => { root.cancel(); }
+        }
+        ActionButton {
+            height: 32px;
+            text: root.tr("保存", root.english);
+            primary: true;
+            clicked => { root.confirm(); }
         }
     }
 }

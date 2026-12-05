@@ -20,7 +20,8 @@ use portcanvas_native_probe::ai_model::{
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{hash_map::DefaultHasher, HashMap, HashSet, VecDeque},
+    hash::{Hash, Hasher},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -510,6 +511,77 @@ impl State {
 }
 
 #[derive(Clone)]
+struct CachedAssistantRender {
+    text_sig: (usize, u64),
+    reasoning_sig: (usize, u64),
+    raw_text: String,
+    blocks: Vec<Block>,
+    redacted_reasoning: String,
+    reasoning_subtitle: String,
+}
+
+#[derive(Default)]
+struct FeedBlockCache {
+    session_id: Option<Id>,
+    entries: HashMap<usize, CachedAssistantRender>,
+}
+
+impl FeedBlockCache {
+    fn get_or_build(&mut self, session_id: Id, index: usize, text: &str, reasoning: &str) -> CachedAssistantRender {
+        if self.session_id != Some(session_id) {
+            self.session_id = Some(session_id);
+            self.entries.clear();
+        }
+        let text_sig = (text.len(), fast_str_hash(text));
+        let reasoning_sig = (reasoning.len(), fast_str_hash(reasoning));
+        if let Some(cached) = self.entries.get(&index) {
+            if cached.text_sig == text_sig && cached.reasoning_sig == reasoning_sig {
+                return cached.clone();
+            }
+        }
+        let redacted_reasoning = if reasoning.is_empty() {
+            String::new()
+        } else {
+            redact(reasoning)
+        };
+        let reasoning_subtitle = if redacted_reasoning.is_empty() {
+            String::new()
+        } else {
+            redacted_reasoning
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(160)
+                .collect()
+        };
+        let raw_text = redact(text);
+        let blocks = assistant_blocks(&raw_text);
+        let entry = CachedAssistantRender {
+            text_sig,
+            reasoning_sig,
+            raw_text,
+            blocks,
+            redacted_reasoning,
+            reasoning_subtitle,
+        };
+        self.entries.insert(index, entry.clone());
+        entry
+    }
+}
+
+fn fast_str_hash(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+thread_local! {
+    static AI_PREVIEW_IMAGE_CACHE: std::cell::RefCell<HashMap<PathBuf, slint::Image>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[derive(Clone)]
 pub struct Controller {
     ui: slint::Weak<Workbench>,
     services: Arc<Services>,
@@ -524,6 +596,7 @@ pub struct Controller {
     snapshots: Arc<NativeSnapshots>,
     controls: Arc<NativeControls>,
     reverting: Arc<Mutex<HashSet<Id>>>,
+    feed_cache: Arc<Mutex<FeedBlockCache>>,
 }
 
 impl Controller {
@@ -562,6 +635,7 @@ impl Controller {
             snapshots,
             controls,
             reverting: Arc::default(),
+            feed_cache: Arc::default(),
         };
         macro_rules! on {
             ($method:ident, |$c:ident, $ui:ident $(, $arg:ident)*| $body:expr) => {{
@@ -2469,8 +2543,6 @@ impl Controller {
                     .is_some_and(|tool| tool.response.is_some())
             }) {
                 "待审批"
-            } else if run.is_some() {
-                "正在生成…"
             } else {
                 ""
             }
@@ -2603,7 +2675,10 @@ impl Controller {
         sync_vec_model(ui.get_ai_attachments(), attachment_rows, |m| {
             ui.set_ai_attachments(m)
         });
-        let (mut feed, files) = build_feed(active, run, &state.toggled, ui.get_english());
+        let (mut feed, files) = {
+            let mut cache = self.feed_cache.lock().unwrap();
+            build_feed_cached(active, run, &state.toggled, ui.get_english(), Some(&mut cache))
+        };
         let high_risk = feed
             .iter()
             .position(|item| item.status == 4 && item.risk_level == 1)
@@ -2611,14 +2686,37 @@ impl Controller {
             .unwrap_or_default();
         ui.set_ai_high_risk_approval(high_risk);
         if let Some(session) = active {
-            for (_, index, path) in state.tool_previews.iter().filter(|(owner, _, _)| *owner == session.id) {
-                if let Some(item) = feed.iter_mut().find(|row| !row.collapsed && row.id == format!("{}-{index}", session.id)) {
-                    if let Ok(image) = slint::Image::load_from_path(path) {
-                        item.thumbnail = image;
-                        item.has_thumbnail = true;
+            AI_PREVIEW_IMAGE_CACHE.with(|cell| {
+                let mut image_cache = cell.borrow_mut();
+                if image_cache.len() > MAX_TOOL_PREVIEWS * 2 {
+                    let active_paths: HashSet<&PathBuf> =
+                        state.tool_previews.iter().map(|(_, _, p)| p).collect();
+                    image_cache.retain(|path, _| active_paths.contains(path));
+                }
+                for (_, index, path) in state
+                    .tool_previews
+                    .iter()
+                    .filter(|(owner, _, _)| *owner == session.id)
+                {
+                    if let Some(item) = feed
+                        .iter_mut()
+                        .find(|row| !row.collapsed && row.id == format!("{}-{index}", session.id))
+                    {
+                        let cached = if let Some(img) = image_cache.get(path) {
+                            Some(img.clone())
+                        } else if let Ok(img) = slint::Image::load_from_path(path) {
+                            image_cache.insert(path.clone(), img.clone());
+                            Some(img)
+                        } else {
+                            None
+                        };
+                        if let Some(image) = cached {
+                            item.thumbnail = image;
+                            item.has_thumbnail = true;
+                        }
                     }
                 }
-            }
+            });
         }
         sync_vec_model(ui.get_ai_file_changes(), files, |m| {
             ui.set_ai_file_changes(m)
@@ -2767,11 +2865,22 @@ fn feed(
     build_feed(session, run, toggled, english).0
 }
 
+#[cfg(test)]
 fn build_feed(
     session: Option<&Session>,
     run: Option<&Run>,
     toggled: &HashSet<String>,
     english: bool,
+) -> (Vec<AiFeedItem>, Vec<AiFileChangeItem>) {
+    build_feed_cached(session, run, toggled, english, None)
+}
+
+fn build_feed_cached(
+    session: Option<&Session>,
+    run: Option<&Run>,
+    toggled: &HashSet<String>,
+    english: bool,
+    mut cache: Option<&mut FeedBlockCache>,
 ) -> (Vec<AiFeedItem>, Vec<AiFileChangeItem>) {
     let Some(session) = session else {
         return (Vec::new(), Vec::new());
@@ -2821,28 +2930,26 @@ fn build_feed(
                 if !file_changes.is_empty() {
                     details.changes = Some((file_turn_id(session.id, index), file_changes));
                 }
-                if !reasoning.is_empty() {
+                let rendered = if let Some(cache) = cache.as_deref_mut() {
+                    cache.get_or_build(session.id, index, text, reasoning)
+                } else {
+                    let mut ephemeral = FeedBlockCache::default();
+                    ephemeral.get_or_build(session.id, index, text, reasoning)
+                };
+                if !rendered.redacted_reasoning.is_empty() {
                     let id = format!("{key}-reasoning");
-                    let reasoning = redact(reasoning);
                     feed.push(AiFeedItem {
                         collapsed: !toggled.contains(&id),
                         id: id.into(),
                         kind: 2,
                         title: "思考过程".into(),
-                        subtitle: reasoning
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(160)
-                            .collect::<String>()
-                            .into(),
-                        body: reasoning.into(),
+                        subtitle: rendered.reasoning_subtitle.into(),
+                        body: rendered.redacted_reasoning.into(),
                         ..AiFeedItem::default()
                     });
                 }
-                let raw = redact(text);
-                for (part, block) in assistant_blocks(&raw).into_iter().enumerate() {
+                let raw = rendered.raw_text;
+                for (part, block) in rendered.blocks.into_iter().enumerate() {
                     let mut row = match block {
                         Block::Paragraph { lead, body } => AiFeedItem {
                             kind: 1,
@@ -2982,15 +3089,24 @@ fn build_feed(
             english,
         );
     }
-    (
-        group_timeline(
-            feed,
-            run.is_some_and(|run| run.producing_reply && !run.compacting),
-            toggled,
-            english,
-        ),
-        files,
-    )
+    let mut grouped = group_timeline(
+        feed,
+        run.is_some_and(|run| run.producing_reply && !run.compacting),
+        toggled,
+        english,
+    );
+    if run.is_some_and(|run| run.producing_reply && !run.compacting && run.tool.is_none())
+        && grouped.last().is_some_and(|item| item.kind == 0)
+    {
+        grouped.push(AiFeedItem {
+            id: format!("{}-thinking", session.id).into(),
+            kind: 14,
+            title: if english { "Thinking..." } else { "正在思考…" }.into(),
+            status: 1,
+            ..AiFeedItem::default()
+        });
+    }
+    (grouped, files)
 }
 
 #[derive(Default)]
@@ -3503,6 +3619,7 @@ mod tests {
             snapshots,
             controls,
             reverting: Arc::default(),
+            feed_cache: Arc::default(),
         })
     }
 
@@ -4421,6 +4538,38 @@ mod tests {
         assert_eq!(completed[1].id, running[1].id);
         assert_eq!(completed[0].title.as_str(), "Ran 1 tool");
         assert_eq!(completed[0].status, 2);
+    }
+
+    #[test]
+    fn pending_reply_shows_thinking_placeholder_until_first_output() {
+        let mut session = Session::new(&Config::default());
+        session.messages.push(Message::User {
+            text: "你好，今天天气怎么样".into(),
+            attachments: vec![],
+        });
+        let mut run = Run::new(CancellationToken::new(), true);
+        let zh = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        assert_eq!(zh.last().unwrap().kind, 14);
+        assert_eq!(zh.last().unwrap().title.as_str(), "正在思考…");
+
+        let en = feed(Some(&session), Some(&run), &HashSet::new(), true);
+        assert_eq!(en.last().unwrap().kind, 14);
+        assert_eq!(en.last().unwrap().title.as_str(), "Thinking...");
+
+        // Disappears once the first reply chunk arrives.
+        session.messages.push(assistant("晴，22°C", ""));
+        let streaming_text = feed(Some(&session), Some(&run), &HashSet::new(), false);
+        assert!(streaming_text.iter().all(|row| row.kind != 14));
+
+        // Also absent when stopped or compacting.
+        session.messages.pop();
+        run.compacting = true;
+        assert!(feed(Some(&session), Some(&run), &HashSet::new(), false)
+            .iter()
+            .all(|row| row.kind != 14));
+        assert!(feed(Some(&session), None, &HashSet::new(), false)
+            .iter()
+            .all(|row| row.kind != 14));
     }
 
     #[test]

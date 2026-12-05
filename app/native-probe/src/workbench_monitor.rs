@@ -8,7 +8,7 @@ use portcanvas_native_probe::{
     monitor_model::{Metrics, Reading, Usage},
 };
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -285,8 +285,9 @@ impl Controller {
                 tone: 0,
             },
         ];
-        ui.set_monitor_kpis(model(kpis));
-        ui.set_monitor_cores(model(
+        sync_vec_model(ui.get_monitor_kpis(), kpis, |m| ui.set_monitor_kpis(m));
+        sync_vec_model(
+            ui.get_monitor_cores(),
             reading
                 .into_iter()
                 .flat_map(|r| &r.cores)
@@ -295,8 +296,10 @@ impl Controller {
                     usage: core.usage.map_or(-1., |value| value as f32),
                 })
                 .collect(),
-        ));
-        ui.set_monitor_storage(model(
+            |m| ui.set_monitor_cores(m),
+        );
+        sync_vec_model(
+            ui.get_monitor_storage(),
             reading
                 .into_iter()
                 .flat_map(|r| &r.storage)
@@ -310,8 +313,10 @@ impl Controller {
                     tone: disk.tone(),
                 })
                 .collect(),
-        ));
-        ui.set_monitor_networks(model(
+            |m| ui.set_monitor_storage(m),
+        );
+        sync_vec_model(
+            ui.get_monitor_networks(),
             reading
                 .into_iter()
                 .flat_map(|r| &r.networks)
@@ -327,7 +332,8 @@ impl Controller {
                     .into(),
                 })
                 .collect(),
-        ));
+            |m| ui.set_monitor_networks(m),
+        );
         ui.set_monitor_rx_rate(rate(reading.and_then(|r| r.received)).into());
         ui.set_monitor_tx_rate(rate(reading.and_then(|r| r.sent)).into());
         ui.set_monitor_rtt(rtt.unwrap_or_else(|| MISSING.into()).into());
@@ -386,7 +392,7 @@ impl Controller {
                     .into(),
             });
         }
-        ui.set_monitor_facts(model(facts));
+        sync_vec_model(ui.get_monitor_facts(), facts, |m| ui.set_monitor_facts(m));
         self.render_paths();
     }
 
@@ -401,8 +407,30 @@ impl Controller {
     }
 }
 
-fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(items))
+fn sync_vec_model<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    items: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if let Some(vec_model) = current.as_any().downcast_ref::<VecModel<T>>() {
+        let common = vec_model.row_count().min(items.len());
+        for (index, item) in items.iter().take(common).enumerate() {
+            if vec_model.row_data(index).as_ref() != Some(item) {
+                vec_model.set_row_data(index, item.clone());
+            }
+        }
+        if items.len() > common {
+            for item in items.into_iter().skip(common) {
+                vec_model.push(item);
+            }
+        } else {
+            while vec_model.row_count() > common {
+                vec_model.remove(vec_model.row_count() - 1);
+            }
+        }
+    } else {
+        set(ModelRc::new(VecModel::from(items)));
+    }
 }
 
 fn kpi(label: String, percent: Option<f64>, detail: String, tone: i32) -> MonitorKpi {

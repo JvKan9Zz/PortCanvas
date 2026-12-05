@@ -397,6 +397,7 @@ pub struct GlyphAtlas {
     swash_scale_context: RefCell<swash::scale::ScaleContext>,
     #[cfg(windows)]
     dwrite: RefCell<Option<Option<dwrite_rasterizer::DirectWriteRasterizer>>>,
+    scratch_rgba: RefCell<Vec<rgb::RGBA8>>,
 }
 
 impl Default for GlyphAtlas {
@@ -408,6 +409,7 @@ impl Default for GlyphAtlas {
             swash_scale_context: RefCell::new(swash::scale::ScaleContext::new()),
             #[cfg(windows)]
             dwrite: RefCell::new(None),
+            scratch_rgba: RefCell::default(),
         }
     }
 }
@@ -757,7 +759,10 @@ impl GlyphAtlas {
         // texture data at glyph edges (the atlas texture is not zero-initialized).
         let padded_width = (glyph_width + 2 * GLYPH_PADDING) as usize;
         let padded_height = (glyph_height + 2 * GLYPH_PADDING) as usize;
-        let mut pixels = vec![rgb::RGBA8::new(0, 0, 0, 0); padded_width * padded_height];
+        let pixel_count = padded_width * padded_height;
+        let mut pixels = self.scratch_rgba.borrow_mut();
+        pixels.clear();
+        pixels.resize(pixel_count, rgb::RGBA8::new(0, 0, 0, 0));
 
         if is_color {
             for y in 0..glyph_height as usize {
@@ -785,7 +790,7 @@ impl GlyphAtlas {
         let target_x = dst_x + GLYPH_MARGIN as usize;
         let target_y = dst_y + GLYPH_MARGIN as usize;
 
-        let img = imgref::Img::new(&pixels[..], padded_width, padded_height);
+        let img = imgref::Img::new(&pixels[..pixel_count], padded_width, padded_height);
         canvas.update_image(dst_image_id, crate::image::ImageSource::from(img), target_x, target_y)?;
 
         Ok(Some(RenderedGlyph {
@@ -830,7 +835,10 @@ impl GlyphAtlas {
 
         let padded_width = (image.width + 2 * GLYPH_PADDING) as usize;
         let padded_height = (image.height + 2 * GLYPH_PADDING) as usize;
-        let mut pixels = vec![rgb::RGBA8::new(0, 0, 0, 0); padded_width * padded_height];
+        let pixel_count = padded_width * padded_height;
+        let mut pixels = self.scratch_rgba.borrow_mut();
+        pixels.clear();
+        pixels.resize(pixel_count, rgb::RGBA8::new(0, 0, 0, 0));
         for y in 0..image.height as usize {
             for x in 0..image.width as usize {
                 let src_idx = y * image.width as usize + x;
@@ -841,7 +849,7 @@ impl GlyphAtlas {
 
         let target_x = dst_x + GLYPH_MARGIN as usize;
         let target_y = dst_y + GLYPH_MARGIN as usize;
-        let img = imgref::Img::new(&pixels[..], padded_width, padded_height);
+        let img = imgref::Img::new(&pixels[..pixel_count], padded_width, padded_height);
         canvas.update_image(dst_image_id, crate::image::ImageSource::from(img), target_x, target_y)?;
 
         Ok(Some(RenderedGlyph {

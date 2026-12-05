@@ -13,6 +13,8 @@ Original source and license files (`LICENSE-MIT`, `LICENSE-APACHE`) are retained
   emoji/bitmap glyphs continue to fall back cleanly to `swash`.
 - Updated `src/text.rs`: on Windows, snaps glyph horizontal placement to whole physical
   pixels (`subpixel_location = 0`, `glyph.x.round()`) to eliminate 0.1px fractional
-  grayscale blurring on small UI stems, and invokes DirectWrite before `swash` for
-  normal filled text.
-- macOS and other non-Windows targets are completely unchanged.
+  grayscale blurring on small UI stems, invokes DirectWrite before `swash` for normal
+  filled text, and reuses an atlas-upload `RGBA8` scratch buffer across glyphs.
+- Precomputes a 256-entry contrast LUT in `DirectWriteRasterizer` to eliminate per-pixel
+  floating-point math during rasterization.
+- macOS and other non-Windows targets remain unchanged in rendering output.

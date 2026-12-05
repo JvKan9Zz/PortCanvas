@@ -266,8 +266,8 @@ poly1305 0.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-has
 polycool 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo | license texts: 50, 154
 polyval 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes | license texts: 6, 9
 portable-atomic 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic | license texts: 2, 16
-portcanvas-core 0.8.3 | MIT |  | license texts: 189
-portcanvas-native-probe 0.8.3 | MIT |  | license texts: 1, 2, 3, 15, 48, 50, 53, 54, 68, 77, 138, 160, 161, 189, 190, 191, 192, 193, 194, 195, 196
+portcanvas-core 0.8.4 | MIT |  | license texts: 189
+portcanvas-native-probe 0.8.4 | MIT |  | license texts: 1, 2, 3, 15, 48, 50, 53, 54, 68, 77, 138, 160, 161, 189, 190, 191, 192, 193, 194, 195, 196
 potential_utf 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x | license texts: 142
 precomputed-hash 0.1.1 | MIT | https://github.com/emilio/precomputed-hash | license texts: 197
 primefield 0.14.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves | license texts: 6, 198

@@ -1,6 +1,6 @@
 [package]
 name = "portcanvas-native-probe"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"

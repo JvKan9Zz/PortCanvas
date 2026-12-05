@@ -43,7 +43,7 @@ pub(crate) struct DirectWriteRasterizer {
     factory2: IDWriteFactory2,
     factory5: IDWriteFactory5,
     loader: IDWriteInMemoryFontFileLoader,
-    enhanced_contrast: f32,
+    contrast_lut: [u8; 256],
     faces: RefCell<HashMap<FontId, Option<CachedFace>>>,
 }
 
@@ -68,12 +68,22 @@ impl DirectWriteRasterizer {
             factory.RegisterFontFileLoader(&loader).ok()?;
             let params = factory.CreateRenderingParams().ok()?;
             let enhanced_contrast = params.GetEnhancedContrast().clamp(0.0, 1.0);
+            let k = (enhanced_contrast * 0.25).clamp(0.0, 0.18);
+            let mut contrast_lut = [0u8; 256];
+            for v in 0..=255u8 {
+                contrast_lut[v as usize] = if v == 0 || v == 255 {
+                    v
+                } else {
+                    let x = v as f32 / 255.0;
+                    ((x + k * x * (1.0 - x)).clamp(0.0, 1.0) * 255.0).round() as u8
+                };
+            }
             Some(Self {
                 factory,
                 factory2,
                 factory5,
                 loader,
-                enhanced_contrast,
+                contrast_lut,
                 faces: RefCell::new(HashMap::new()),
             })
         }
@@ -272,16 +282,8 @@ impl DirectWriteRasterizer {
 
     #[inline]
     fn apply_contrast(&self, alpha: &mut [u8]) {
-        // Apply gentle Windows DirectWrite enhanced-contrast curve so hinted 1px strokes remain
-        // crisp in sRGB OpenGL blending without darkening faint anti-aliased fringes on bold stems.
-        let k = (self.enhanced_contrast * 0.25).clamp(0.0, 0.18);
         for a in alpha.iter_mut() {
-            let v = *a;
-            if v > 0 && v < 255 {
-                let x = v as f32 / 255.0;
-                let boosted = (x + k * x * (1.0 - x)).clamp(0.0, 1.0);
-                *a = (boosted * 255.0).round() as u8;
-            }
+            *a = self.contrast_lut[*a as usize];
         }
     }
 }

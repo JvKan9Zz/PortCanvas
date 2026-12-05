@@ -6,7 +6,7 @@ slint::slint! {
     import {ToolHint,ToolHintHost} from "tool_hint.slint";
     import {ScrollView,ListView,TextEdit,VerticalBox,HorizontalBox,Palette,AboutSlint} from "std-widgets.slint";
     import {FormInput as LineEdit} from "form_input.slint";
-    import {TerminalView,TerminalCell,TerminalTab,CompletionRow} from "terminal_view.slint";
+    import {TerminalView,TerminalRenameBody,TerminalCell,TerminalTab,CompletionRow} from "terminal_view.slint";
     import {DesktopTool} from "desktop_tool.slint";
     import {SettingsTab,SegmentedChoice,EnvironmentOption} from "settings_controls.slint";
     import {QuickConnect} from "quick_connect.slint";
@@ -97,6 +97,14 @@ slint::slint! {
         in-out property <string> ai-rename-session-id:"";
         in-out property <string> ai-rename-session-title:"";
         changed ai-rename-session-id=>{if root.ai-rename-session-id!=""{ai-rename-body.focus();}}
+        in-out property <string> terminal-rename-key:"";
+        in-out property <string> terminal-rename-name:"";
+        in-out property <string> terminal-rename-default:"";
+        in-out property <bool> terminal-rename-had-custom:false;
+        changed terminal-rename-key=>{if root.terminal-rename-key!=""{terminal-rename-body.focus();}}
+        property <bool> terminal-rename-visible:root.terminal-rename-key!="";
+        property <float> terminal-rename-progress:root.terminal-rename-visible?1:0;
+        animate terminal-rename-progress {duration:AppColors.motion?(root.terminal-rename-visible?220ms:160ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
         property <bool> ai-config-visible:root.page==10&&root.ai-configured&&root.ai-config-open;
         property <float> ai-config-progress:root.ai-config-visible?1:0;
         animate ai-config-progress {duration:AppColors.motion?(root.ai-config-visible?280ms:200ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
@@ -124,7 +132,7 @@ slint::slint! {
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
+        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-progress>0||root.ai-config-progress>0||root.ai-delete-progress>0||root.ai-rename-progress>0||root.terminal-rename-progress>0||root.ai-diff-progress>0||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion?(root.settings-open?320ms:220ms):0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
         changed settings-progress=>{if root.settings-progress==0&&!root.settings-open{settings-entry.focus();}}
         property <bool> settings-entering:false;
@@ -159,7 +167,7 @@ slint::slint! {
         property <WindowDragRegion> desktop-drag-region;
         property <WindowDragRegion> decl-drag-region;
         property <length> body-top:header-panel.y+header-panel.height+12px;
-        property <bool> window-drag-enabled:root.custom-caption&&root.can-interact&&!root.settings-open&&root.settings-progress==0&&!root.ai-config-visible&&root.ai-config-progress==0&&!root.ai-delete-visible&&root.ai-delete-progress==0&&root.quick-phase==0&&!root.desktop-tools-open;
+        property <bool> window-drag-enabled:root.custom-caption&&root.can-interact&&!root.settings-open&&root.settings-progress==0&&!root.ai-config-visible&&root.ai-config-progress==0&&!root.ai-delete-visible&&root.ai-delete-progress==0&&!root.terminal-rename-visible&&root.terminal-rename-progress==0&&root.quick-phase==0&&!root.desktop-tools-open;
         out property <WindowDragRegion> window-drag-region:
             !root.window-drag-enabled
                 ? {x:0,y:0,width:0,height:0}
@@ -373,8 +381,8 @@ slint::slint! {
         callback desktop-pointer(float,float,float,float,int,bool);callback desktop-motion(float,float,float,float);callback desktop-wheel(float,float,float,float,int,int);
         callback desktop-key(string,bool,bool,bool)->bool;callback desktop-text(string);callback desktop-focused(bool);
         callback desktop-notice(string,string,string,string,bool);callback desktop-finished(string,string);callback desktop-drawn(string);callback desktop-environment(string);
-        changed connected=>{if root.connected{root.connection-details-open=true;if root.quick-candidate{root.quick-finished();}}root.desktop-view-changed();}
-        changed english=>{AppColors.english=root.english;root.monitor-sync();root.ai-sync();root.decl-sync();root.files-sync();root.desktop-view-changed();root.plugin-state-changed();}
+        changed connected=>{if root.connected{root.connection-details-open=true;if root.quick-candidate{root.quick-finished();}}else{root.terminal-rename-key="";root.terminal-rename-name="";root.terminal-rename-default="";root.terminal-rename-had-custom=false;}root.desktop-view-changed();}
+        changed english=>{AppColors.english=root.english;root.monitor-sync();root.ai-sync();root.decl-sync();root.files-sync();root.desktop-view-changed();root.plugin-state-changed();root.terminal-reload();}
         in property <[TerminalTab]> terminal-tabs;
         in property <[TerminalCell]> terminal-cells;
         in property <string> terminal-active;
@@ -399,7 +407,7 @@ slint::slint! {
         in property <int> terminal-command-revision;
         out property <bool> terminal-completion-active:root.terminal-completion-loading||root.terminal-completions.length>0;
         callback terminal-reload();callback terminal-flush();callback terminal-failure(string,string,string);callback terminal-sent(string,string,string);
-        callback terminal-close-tab(string);callback terminal-select(string);callback terminal-action(string);callback terminal-copy();callback terminal-paste();
+        callback terminal-close-tab(string);callback terminal-select(string);callback terminal-rename-tab(string,string);callback terminal-action(string);callback terminal-copy();callback terminal-paste();
         callback terminal-scroll(int);callback terminal-selection(int,int,int,int);callback terminal-resize(int,int);
         callback terminal-committed(string);callback terminal-key(string,bool,bool,bool)->bool;
         callback terminal-draft-edited(string,int);callback terminal-project-edited(string);callback terminal-send-command();
@@ -767,7 +775,7 @@ slint::slint! {
                 completion-loading:root.terminal-completion-loading;completion-truncated:root.terminal-completion-truncated;
                 command-caret:root.terminal-command-caret;command-revision:root.terminal-command-revision;
                 tr(s,e)=>{return root.tr(s,e);}
-                close-tab(key)=>{root.terminal-close-tab(key);}select-tab(key)=>{root.terminal-select(key);}action(name)=>{root.terminal-action(name);}connect-device=>{root.page=0;}
+                close-tab(key)=>{root.terminal-close-tab(key);}select-tab(key)=>{root.terminal-select(key);}request-rename-tab(key,custom,fallback)=>{root.terminal-rename-key=key;root.terminal-rename-name=custom;root.terminal-rename-default=fallback;root.terminal-rename-had-custom=custom!="";}action(name)=>{root.terminal-action(name);}connect-device=>{root.page=0;}
                 copy=>{root.terminal-copy();}paste=>{root.terminal-paste();}scroll(n)=>{root.terminal-scroll(n);}
                 select(x,y,x2,y2)=>{root.terminal-selection(x,y,x2,y2);}resize-grid(x,y)=>{root.terminal-resize(x,y);}
                 committed(value)=>{root.terminal-committed(value);}key(value,ctrl,alt,shift)=>{return root.terminal-key(value,ctrl,alt,shift);}
@@ -841,6 +849,23 @@ slint::slint! {
                         tr(s,e)=>{return root.tr(s,e);}
                         cancel=>{root.ai-rename-session-id="";root.ai-rename-session-title="";}
                         confirm=>{let id=root.ai-rename-session-id;let title=root.ai-rename-session-title;root.ai-rename-session-id="";root.ai-rename-session-title="";root.ai-rename-session(id,title);}
+                    }
+                }
+            }
+        }
+        Rectangle {visible:root.terminal-rename-visible||root.terminal-rename-progress>0;background:transparent;
+            Rectangle {background:#233450.with-alpha(0.13*root.terminal-rename-progress);}
+            TouchArea {enabled:root.terminal-rename-visible&&root.can-interact;clicked=>{root.terminal-rename-key="";root.terminal-rename-name="";root.terminal-rename-default="";root.terminal-rename-had-custom=false;}}
+            MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.terminal-rename-progress)*14px;width:min(420px,parent.width - 64px);height:terminal-rename-body.preferred-height;strength:128;solid:true;
+                opacity:root.terminal-rename-progress;
+                TouchArea {}
+                FocusScope {enabled:root.dialog-kind==0&&root.terminal-rename-visible;
+                    key-pressed(event)=>{if event.text==Key.Escape{root.terminal-rename-key="";root.terminal-rename-name="";root.terminal-rename-default="";root.terminal-rename-had-custom=false;return accept;}return reject;}
+                    terminal-rename-body:=TerminalRenameBody {
+                        english:root.english;tab-name<=>root.terminal-rename-name;default-title:root.terminal-rename-default;has-custom-name:root.terminal-rename-had-custom;
+                        tr(s,e)=>{return root.tr(s,e);}
+                        cancel=>{root.terminal-rename-key="";root.terminal-rename-name="";root.terminal-rename-default="";root.terminal-rename-had-custom=false;}
+                        confirm=>{let key=root.terminal-rename-key;let name=root.terminal-rename-name;root.terminal-rename-key="";root.terminal-rename-name="";root.terminal-rename-default="";root.terminal-rename-had-custom=false;root.terminal-rename-tab(key,name);}
                     }
                 }
             }
