@@ -312,7 +312,8 @@ slint::slint! {
         in-out property <bool> terminal-open:false;
         changed terminal-open=>{if root.terminal-open&&root.page==10{root.ai-sidebar-open=false;}}
         out property <bool> terminal-visible:root.page!=0&&root.terminal-open&&!root.stage-expanded;
-        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-reload();}else if !root.stage-expanded{main-focus.focus();}}
+        in-out property <bool> terminal-loading:false;
+        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-loading=true;root.terminal-open-sync();}else{root.terminal-loading=false;root.terminal-open-sync();if !root.stage-expanded{main-focus.focus();}}}
         in property <bool> material-active:false;
         in property <bool> material-solid:false;
         in property <bool> high-contrast:false;changed high-contrast=>{AppColors.high-contrast=root.high-contrast;}
@@ -406,7 +407,7 @@ slint::slint! {
         in property <int> terminal-command-caret;
         in property <int> terminal-command-revision;
         out property <bool> terminal-completion-active:root.terminal-completion-loading||root.terminal-completions.length>0;
-        callback terminal-reload();callback terminal-flush();callback terminal-failure(string,string,string);callback terminal-sent(string,string,string);
+        callback terminal-reload();callback terminal-open-sync();callback terminal-flush();callback terminal-failure(string,string,string);callback terminal-sent(string,string,string);
         callback terminal-close-tab(string);callback terminal-select(string);callback terminal-rename-tab(string,string);callback terminal-action(string);callback terminal-copy();callback terminal-paste();
         callback terminal-scroll(int);callback terminal-selection(int,int,int,int);callback terminal-resize(int,int);
         callback terminal-committed(string);callback terminal-key(string,bool,bool,bool)->bool;
@@ -417,6 +418,7 @@ slint::slint! {
         in property <[LogRow]> log-rows;
         in property <[string]> log-projects;
         in property <[string]> log-days;
+        in-out property <int> log-origin-index:0;
         in-out property <int> log-project-index:0;
         in-out property <int> log-day-index:0;
         in-out property <int> log-status-index:0;
@@ -441,7 +443,7 @@ slint::slint! {
         in property <string> log-warning;
         in property <string> log-output;
         property <bool> can-browse:!root.logs-loading&&!root.logs-mutating&&root.can-interact;
-        callback refresh-logs();callback poll-logs();callback filter-logs(int,int,int);callback log-page(bool);
+        callback refresh-logs();callback poll-logs();callback filter-logs(int,int,int,int);callback log-page(bool);
         callback select-log(string);callback toggle-log(string,bool);callback select-all-logs(bool);callback remove-logs();
         callback choose-log-directory();callback open-log-directory(bool);callback fullscreen();callback set-theme(int);
         changed theme=>{AppColors.preferred-accent=root.theme==1?#2b8169:root.theme==2?#53657f:#356ce5;}
@@ -635,11 +637,11 @@ slint::slint! {
             }
             if root.page==3:LogsView {
                 compact:root.compact-content;english:root.english;enabled:root.can-browse;loading:root.logs-loading;
-                projects:root.log-projects;days:root.log-days;project-index<=>root.log-project-index;day-index<=>root.log-day-index;status-index<=>root.log-status-index;
+                projects:root.log-projects;days:root.log-days;origin-index<=>root.log-origin-index;project-index<=>root.log-project-index;day-index<=>root.log-day-index;status-index<=>root.log-status-index;
                 rows:root.log-rows;selectable:root.logs-selectable;all-checked<=>root.logs-all-checked;checked:root.logs-checked;
                 back:root.logs-back;next:root.logs-next;summary:root.logs-summary;notice:root.logs-notice;message:root.logs-message;error:root.logs-error;
                 selected:root.log-selected;reading:root.log-reading;command:root.log-command;output:root.log-output;warning:root.log-warning;file:root.log-file;left-facts:root.log-left-facts;right-facts:root.log-right-facts;
-                tr(s,e)=>{return root.tr(s,e);}filter(p,d,s)=>{root.filter-logs(p,d,s);}refresh=>{root.refresh-logs();}select(id)=>{root.select-log(id);}toggle(id,c)=>{root.toggle-log(id,c);}all(c)=>{root.select-all-logs(c);}page(next)=>{root.log-page(next);}remove=>{root.remove-logs();}open=>{root.open-log-directory(true);}
+                tr(s,e)=>{return root.tr(s,e);}filter(o,p,d,s)=>{root.filter-logs(o,p,d,s);}refresh=>{root.refresh-logs();}select(id)=>{root.select-log(id);}toggle(id,c)=>{root.toggle-log(id,c);}all(c)=>{root.select-all-logs(c);}page(next)=>{root.log-page(next);}remove=>{root.remove-logs();}open=>{root.open-log-directory(true);}
             }
             if root.page==8:MonitorView {
                 english:root.english;compact:root.compact-content;enabled:root.can-interact;connected:root.connected;
@@ -768,7 +770,7 @@ slint::slint! {
                 tabs:root.terminal-tabs;active:root.terminal-active;active-index:root.terminal-active-index;cells:root.terminal-cells;
                 cursor-column:root.terminal-cursor-column;cursor-row:root.terminal-cursor-row;cursor-visible:root.terminal-cursor-visible;
                 phase:root.terminal-phase;status:root.terminal-status;info:root.terminal-information;error:root.terminal-error;log-status:root.terminal-log-status;log-error:root.terminal-log-error;
-                connected:root.connected;busy:root.terminal-busy;sending:root.terminal-sending;enabled:root.can-interact;english:root.english;
+                connected:root.connected;busy:root.terminal-busy;loading:root.terminal-loading;drawer-visible:root.terminal-visible;sending:root.terminal-sending;enabled:root.can-interact;english:root.english;
                 history-lines:root.terminal-history-lines;
                 draft<=>root.terminal-draft;project<=>root.terminal-project;
                 completions:root.terminal-completions;completion-index:root.terminal-completion-index;
@@ -1143,8 +1145,22 @@ slint::slint! {
             }
         }
         toast-measure:=Text {visible:false;text:root.toast-message;font-size:13px;}
-        Rectangle {visible:root.toast-open||root.toast-phase>0;x:root.width - self.width - 30px;y:root.height - self.height - 28px+(1-root.toast-phase)*12px;width:clamp(toast-measure.preferred-width + 36px, 132px, min(440px, root.width - 160px));height:toast-text.preferred-height+28px;opacity:root.toast-phase;background:#1f232af2;border-radius:15px;border-width:1px;border-color:#ffffff24;drop-shadow-offset-y:8px;drop-shadow-blur:26px;drop-shadow-color:#00000040;
-            toast-text:=Text {x:18px;y:14px;width:parent.width - 36px;text:root.toast-message;color:#e6e8ec;font-size:13px;wrap:word-wrap;}
+        Rectangle {
+            visible:root.toast-open||root.toast-phase>0;
+            x:root.width - self.width - 30px;
+            y:root.height - self.height - 28px+(1-root.toast-phase)*12px;
+            width:clamp(toast-measure.preferred-width + 48px, 140px, min(440px, root.width - 160px));
+            height:toast-text.preferred-height+26px;
+            opacity:root.toast-phase;
+            background:AppColors.high-contrast?Palette.background:AppColors.dark?#1f232af2:#fffffff2;
+            border-radius:14px;
+            border-width:1px;
+            border-color:AppColors.high-contrast?Palette.border:AppColors.dark?#ffffff24:#536d8b28;
+            drop-shadow-offset-y:8px;
+            drop-shadow-blur:26px;
+            drop-shadow-color:AppColors.dark?#00000048:#223a6624;
+            Rectangle {x:16px;y:(parent.height - 6px)/2;width:6px;height:6px;border-radius:3px;background:AppColors.accent;}
+            toast-text:=Text {x:30px;y:13px;width:parent.width - 46px;text:root.toast-message;color:AppColors.ink;font-size:13px;wrap:word-wrap;}
             TouchArea {}
         }
 

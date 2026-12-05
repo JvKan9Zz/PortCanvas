@@ -40,6 +40,7 @@ pub struct Controller {
     runtime: Arc<Runtime>,
     jobs: Arc<Mutex<Vec<JoinHandle<()>>>>,
     state: RefCell<Sessions>,
+    tabs_model: Rc<VecModel<TerminalTab>>,
     cells_model: Rc<VecModel<TerminalCell>>,
     input: mpsc::Sender<Input>,
     packets: Arc<Mutex<VecDeque<Packet>>>,
@@ -47,6 +48,9 @@ pub struct Controller {
     input_stop: tokio_util::sync::CancellationToken,
     resize_timer: slint::Timer,
     render_timer: slint::Timer,
+    open_timer: slint::Timer,
+    reveal_timer: slint::Timer,
+    reveal_pending: Cell<bool>,
     grid_dirty: Cell<bool>,
     last_grid_render: Cell<Option<Instant>>,
     pending: RefCell<Option<(String, String, bool)>>,
@@ -184,6 +188,8 @@ impl Controller {
                 }
             }
         }));
+        let tabs_model = Rc::new(VecModel::<TerminalTab>::default());
+        ui.set_terminal_tabs(ModelRc::from(tabs_model.clone()));
         let cells_model = Rc::new(VecModel::<TerminalCell>::default());
         ui.set_terminal_cells(ModelRc::from(cells_model.clone()));
         let this = Rc::new(Self {
@@ -197,6 +203,7 @@ impl Controller {
                 rows: 24,
                 ..Default::default()
             }),
+            tabs_model,
             cells_model,
             input,
             packets: Arc::new(Mutex::new(VecDeque::new())),
@@ -204,6 +211,9 @@ impl Controller {
             input_stop,
             resize_timer: slint::Timer::default(),
             render_timer: slint::Timer::default(),
+            open_timer: slint::Timer::default(),
+            reveal_timer: slint::Timer::default(),
+            reveal_pending: Cell::new(false),
             grid_dirty: Cell::new(false),
             last_grid_render: Cell::new(None),
             pending: RefCell::new(None),
@@ -214,6 +224,10 @@ impl Controller {
         ui.on_terminal_reload({
             let c = this.clone();
             move || c.reload()
+        });
+        ui.on_terminal_open_sync({
+            let c = this.clone();
+            move || c.open_sync()
         });
         ui.on_terminal_flush({
             let c = this.clone();
@@ -542,7 +556,56 @@ impl Controller {
             }
         }
     }
+    fn open_sync(&self) {
+        self.open_timer.stop();
+        self.reveal_timer.stop();
+        let Some(ui) = self.weak.upgrade() else {
+            self.reveal_pending.set(false);
+            return;
+        };
+        if !ui.get_terminal_visible() {
+            self.reveal_pending.set(false);
+            if ui.get_terminal_loading() {
+                ui.set_terminal_loading(false);
+            }
+            return;
+        }
+        let reveal_ms = if ui.get_material_solid() { 0 } else { 360 };
+        self.reveal_pending.set(reveal_ms > 0);
+        let reload_target = self.self_weak.borrow().clone();
+        self.open_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(16),
+            move || {
+                if let Some(c) = reload_target.upgrade() {
+                    if c.weak.upgrade().is_some_and(|ui| ui.get_terminal_visible()) {
+                        c.reload();
+                    }
+                }
+            },
+        );
+        if reveal_ms > 0 {
+            let reveal_target = self.self_weak.borrow().clone();
+            self.reveal_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(reveal_ms),
+                move || {
+                    if let Some(c) = reveal_target.upgrade() {
+                        c.reveal_pending.set(false);
+                        if !c.open_timer.running() {
+                            if let Some(ui) = c.weak.upgrade() {
+                                if ui.get_terminal_loading() {
+                                    ui.set_terminal_loading(false);
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+    }
     pub fn reload(&self) {
+        self.open_timer.stop();
         match self.services.terminal.list() {
             Ok(catalog) => {
                 let mut s = self.state.borrow_mut();
@@ -575,7 +638,16 @@ impl Controller {
                 drop(s);
                 self.render();
             }
-            Err(e) => self.error(&e.to_string()),
+            Err(e) => {
+                if !self.reveal_pending.get() {
+                    if let Some(ui) = self.weak.upgrade() {
+                        if ui.get_terminal_loading() {
+                            ui.set_terminal_loading(false);
+                        }
+                    }
+                }
+                self.error(&e.to_string());
+            }
         }
     }
     pub fn render(&self) {
@@ -615,9 +687,21 @@ impl Controller {
                     }
                 })
                 .collect::<Vec<_>>();
-        // A selection-only update must keep the focused tab item alive.
-        if ui.get_terminal_tabs().iter().ne(rows.iter().cloned()) {
-            ui.set_terminal_tabs(ModelRc::new(VecModel::from(rows)));
+        // Update tab rows in place so Slint keeps TouchArea hover and focus state alive.
+        let common = self.tabs_model.row_count().min(rows.len());
+        for (index, tab) in rows.iter().take(common).enumerate() {
+            if self.tabs_model.row_data(index).as_ref() != Some(tab) {
+                self.tabs_model.set_row_data(index, tab.clone());
+            }
+        }
+        if rows.len() > common {
+            for tab in rows.into_iter().skip(common) {
+                self.tabs_model.push(tab);
+            }
+        } else {
+            while self.tabs_model.row_count() > common {
+                self.tabs_model.remove(self.tabs_model.row_count() - 1);
+            }
         }
         ui.set_terminal_active(s.active.as_str().into());
         if let Some(p) = s.current() {
@@ -646,6 +730,9 @@ impl Controller {
         drop(s);
         self.render_editor(false);
         self.render_grid();
+        if ui.get_terminal_loading() && !self.reveal_pending.get() {
+            ui.set_terminal_loading(false);
+        }
     }
     fn render_editor(&self, apply: bool) {
         let Some(ui) = self.weak.upgrade() else {
@@ -1164,6 +1251,9 @@ impl Controller {
     pub fn shutdown(&self) {
         self.resize_timer.stop();
         self.render_timer.stop();
+        self.open_timer.stop();
+        self.reveal_timer.stop();
+        self.reveal_pending.set(false);
         self.input_stop.cancel();
         for packet in self.packets.lock().unwrap().drain(..) {
             packet.service.ack(packet.id, packet.sequence);

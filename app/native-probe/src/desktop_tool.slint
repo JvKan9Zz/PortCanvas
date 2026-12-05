@@ -16,14 +16,16 @@ export component DesktopTool inherits Rectangle {
     in property <bool> elastic:true;
     in property <bool> caption-button:false;
     in property <angle> icon-angle:0deg;
+    in property <length> icon-only-width:40px;
     callback clicked();
+    callback hover-changed(bool);
     property <bool> hint-shown:false;
     property <int> hint-ticket:-1;
     function hide-hint(){if root.hint-ticket==ToolHint.ticket{ToolHint.clear();}root.hint-shown=false;}
     changed show-text=>{root.hide-hint();}
     changed label=>{root.hide-hint();}
-    min-width:30px;preferred-height:30px;vertical-stretch:0;horizontal-stretch:0;
-    preferred-width:(root.has-icon?20px:0px)+(root.show-text?caption.preferred-width:0px)+(root.has-icon&&root.show-text?6px:0px)+20px;
+    min-width:min(30px,root.icon-only-width);preferred-height:30px;vertical-stretch:0;horizontal-stretch:0;
+    preferred-width:root.show-text?(root.has-icon?20px:0px)+caption.preferred-width+(root.has-icon?6px:0px)+20px:root.icon-only-width;
     property <bool> caption-close-active:root.caption-button&&root.danger&&(touch.has-hover||touch.pressed);
     in property <length> icon-size:root.caption-button?14px:20px;
     border-radius:9px;border-width:root.surfaced?1px:0px;
@@ -39,7 +41,7 @@ export component DesktopTool inherits Rectangle {
     caption:=Text {visible:root.show-text;x:root.has-icon&&!root.icon-end?36px:10px;width:parent.width - 20px - (root.has-icon?26px:0px);height:parent.height;text:root.text;color:!root.enabled?AppColors.muted.with-alpha(0.6):root.danger?AppColors.danger:root.checked&&!AppColors.dark?AppColors.accent:AppColors.ink;font-size:12px;vertical-alignment:center;}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
     touch:=TouchArea {enabled:root.enabled||!root.show-text;
-        changed has-hover=>{if !self.has-hover{root.hide-hint();}}
+        changed has-hover=>{root.hover-changed(self.has-hover);if !self.has-hover{root.hide-hint();}}
         changed pressed=>{if self.pressed{root.hide-hint();}}
         clicked=>{root.hide-hint();if root.enabled{if !root.caption-button{keys.focus();}root.clicked();}}
     }

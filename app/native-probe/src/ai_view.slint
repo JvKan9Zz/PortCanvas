@@ -2866,7 +2866,7 @@ export component AiView inherits Rectangle {
                         for sess in root.sessions: session-row:= Rectangle {
                             property <bool> menu-open: false;
                             property <bool> hovered: s-touch.has-hover || more-touch.has-hover || menu-open || more-keys.has-focus;
-                            property <bool> can-delete: root.enabled && root.sessions.length > 1 && !sess.busy;
+                            property <bool> can-delete: root.enabled && !sess.busy;
                             property <string> session-label: sess.title != "" ? sess.title : root.tr("新对话", root.english);
 
                             function open-menu() {

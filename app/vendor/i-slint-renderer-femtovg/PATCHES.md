@@ -30,6 +30,12 @@ releases also resolve `PingFang SC` to the reserved `hvgl`-only `PingFangUI.ttc`
 `PingFangSC-Regular`), validates that faces expose renderable vector outlines
 before registering them into Slint's shared `fontique` collection and CJK fallback
 maps, and enforces outline renderability in `verify_macos_cjk_glyphs`.
+In `itemrenderer.rs`, `visit_opacity` skips and releases layer cache entries while
+`opacity <= 0.0`, and `render_layer` releases `None` cache entries rather than
+retaining an empty entry with zero tracked child dependencies so panels fading in
+from `visible: false` / `opacity: 0` (such as the sliding terminal drawer and modals)
+render immediately on their first visible frame instead of staying blank until
+`opacity == 1.0`.
 On Windows, `itemrenderer.rs` rounds per-glyph horizontal positions (`glyph.x`)
 to whole physical pixels so DirectWrite grid-fitted glyph bitmaps map 1:1 to screen
 pixels without fractional horizontal blur, snaps offscreen FBO layer origins and

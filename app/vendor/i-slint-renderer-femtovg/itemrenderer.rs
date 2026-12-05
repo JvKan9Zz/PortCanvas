@@ -638,6 +638,10 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
         _size: LogicalSize,
     ) -> RenderingResult {
         let opacity = opacity_item.opacity();
+        if opacity <= 0.0 {
+            self.graphics_cache.release(item_rc);
+            return RenderingResult::ContinueRenderingWithoutChildren;
+        }
         if Opacity::need_layer(item_rc, opacity) {
             self.render_and_blend_layer(opacity, item_rc, 0.)
         } else {
@@ -1180,6 +1184,12 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
             };
             Some(ItemGraphicsCacheEntry::TextureWithOrigin { texture: layer_image, filtered, origin })
         });
+
+        if cache_entry.is_none() {
+            // Never keep a cached `None` layer entry with zero tracked child dependencies:
+            // otherwise a hidden/zero-sized opacity layer stays invisible for its whole fade-in.
+            self.graphics_cache.release(item_rc);
+        }
 
         cache_entry.and_then(|item_cache_entry| match item_cache_entry {
             ItemGraphicsCacheEntry::TextureWithOrigin { texture, filtered, origin } => {

@@ -13,6 +13,7 @@ use std::{
 };
 
 type Jobs = Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>;
+const ORIGINS: [&str; 3] = ["user", "ai", ""];
 const STATUSES: [&str; 7] = [
     "",
     "running",
@@ -128,9 +129,10 @@ impl Controller {
         });
         ui.on_filter_logs({
             let this = this.clone();
-            move |project, day, status| {
+            move |origin, project, day, status| {
                 let changed = {
                     let mut state = this.state.lock().unwrap();
+                    let origin = ORIGINS.get(origin as usize).unwrap_or(&"user").to_string();
                     let project = state
                         .project_options()
                         .get(project.saturating_sub(1) as usize)
@@ -144,7 +146,7 @@ impl Controller {
                         .cloned()
                         .unwrap_or_default();
                     let status = STATUSES.get(status as usize).unwrap_or(&"").to_string();
-                    state.filters(project, day, status)
+                    state.filters(origin, project, day, status)
                 };
                 if changed {
                     this.refresh();
@@ -348,6 +350,12 @@ impl Controller {
                 .collect::<Vec<slint::SharedString>>(),
             |m| ui.set_log_days(m),
         );
+        ui.set_log_origin_index(
+            ORIGINS
+                .iter()
+                .position(|o| *o == state.query.origin)
+                .unwrap_or(0) as i32,
+        );
         ui.set_log_project_index(
             projects
                 .iter()
@@ -373,11 +381,17 @@ impl Controller {
                 .page
                 .records
                 .iter()
-                .map(|r| LogRow {
+                .map(|r| {
+                    let origin_prefix = if state.query.origin.is_empty() && value(r, "origin") == "ai" {
+                        format!("{} · ", text("AI 助手", english))
+                    } else {
+                        String::new()
+                    };
+                    LogRow {
                     id: value(r, "id").into(),
                     command: value(r, "command").into(),
                     context: format!(
-                        "{} · {} · {}",
+                        "{origin_prefix}{} · {} · {}",
                         value(&r["project"], "name"),
                         date(value(r, "startedAt")),
                         bytes(r["bytes"].as_u64().unwrap_or(0))
@@ -388,7 +402,7 @@ impl Controller {
                     removable: removable(r),
                     checked: state.checked.contains(value(r, "id")),
                     selected: state.selected.as_deref() == Some(value(r, "id")),
-                })
+                }})
                 .collect::<Vec<_>>(),
             |m| ui.set_log_rows(m),
         );
@@ -432,9 +446,18 @@ impl Controller {
                 .map(|n| text(&format!("{:.2} 秒", n as f64 / 1000.), english))
                 .unwrap_or_else(|| text("未确认", english));
             let fact=|label:&str,value:String|LogFact{label:text(label,english).into(),value:value.into()};
+            let origin_label = text(
+                if value(record, "origin") == "ai" {
+                    "AI 助手"
+                } else {
+                    "用户运行"
+                },
+                english,
+            );
             sync_vec_model(
                 ui.get_log_left_facts(),
                 vec![
+                    fact("来源", origin_label),
                     fact("项目",value(&record["project"],"name").into()),
                     fact("开始",date(value(record,"startedAt"))),
                     fact("运行目录",value(record,"cwd").into()),
@@ -570,7 +593,8 @@ impl Controller {
                                 state.clear_detail();
                             }
                             ui.set_logs_error("".into());
-                            ui.set_logs_message(
+                            ui.set_logs_message("".into());
+                            ui.invoke_notify(
                                 text(
                                     &format!(
                                         "已清理 {} 份本地日志。",
