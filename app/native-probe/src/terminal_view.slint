@@ -128,7 +128,7 @@ export component TerminalView inherits VerticalBox {
         status-label:=Text {x:22px;y:8px;width:parent.width - 34px;height:self.preferred-height;text:root.error!=""?root.error:root.log-error?root.log-status:root.tr(root.status,root.english);color:root.error!=""||root.log-error?AppColors.danger:AppColors.muted;font-size:12px;wrap:word-wrap;}
     }
     Rectangle {
-        min-height:120px;background:#181c24;clip:true;border-radius:13px;
+        min-height:120px;background:#181c24;border-radius:13px;
         border-width:1px;border-color:#53657f;
     terminal-scroll:=ScrollView {
         x:2px;y:2px;width:parent.width - 4px;height:parent.height - (root.horizontal-lines?14px:4px);
@@ -163,7 +163,10 @@ export component TerminalView inherits VerticalBox {
             moved=>{if self.pressed {root.select(self.start-x,self.start-y,max(0,floor((self.mouse-x - 8px)/9px)),max(0,floor((self.mouse-y - 8px)/21px)));}}
             scroll-event(event)=>{
                 if event.delta-x!=0px{terminal-scroll.viewport-x=max(terminal-scroll.visible-width - terminal-scroll.viewport-width,min(0px,terminal-scroll.viewport-x+event.delta-x));}
-                if event.delta-y!=0px{root.scroll(event.delta-y>0px?3:-3);}
+                if event.delta-y!=0px{
+                    let step=max(1,round(abs(event.delta-y)/20px));
+                    root.scroll(event.delta-y>0px?step:-step);
+                }
                 return accept;
             }
         }

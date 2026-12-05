@@ -4354,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "portcanvas-core"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "portcanvas-native-probe"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

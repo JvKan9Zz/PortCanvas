@@ -3,7 +3,7 @@ use crate::{logs::LogService, session::DeviceManager, terminal::TerminalService}
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf, sync::{atomic::AtomicU64, Arc, Mutex}};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::{atomic::AtomicU64, Arc, Mutex}, time::SystemTime};
 
 pub const AI_TAB_KEY: &str = "ai";
 
@@ -19,8 +19,13 @@ impl Tab {
         }
     }
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Catalog { devices: BTreeMap<String, Vec<Tab>> }
+fn valid_device_key(device: &str) -> bool {
+    device.len() == 20
+        && device.starts_with("wcs-")
+        && device.as_bytes()[4..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 pub fn validate_key(key:&str)->Result<()> {
     if key!="main" && key!=AI_TAB_KEY && !(key.len()==36 && uuid::Uuid::parse_str(key).is_ok()) {bail!("终端标识无效。");} Ok(())
 }
@@ -34,7 +39,7 @@ impl Catalog {
     fn decode(bytes:&[u8])->Result<Self>{
         let data:Self=serde_json::from_slice(bytes).context("终端列表读取失败，原文件保留。")?;
         for (device,tabs) in &data.devices {
-            anyhow::ensure!(regex::Regex::new(r"^wcs-[a-f0-9]{16}$")?.is_match(device),"设备终端标识无效。");
+            anyhow::ensure!(valid_device_key(device),"设备终端标识无效。");
             let mut keys=std::collections::BTreeSet::new();let mut numbers=std::collections::BTreeSet::new();
             for tab in tabs {validate_key(&tab.key)?;anyhow::ensure!(tab.number>0 && (tab.key!="main"||tab.number==1) && keys.insert(&tab.key) && numbers.insert(tab.number),"终端列表存在重复或无效标识。");}
         } Ok(data)
@@ -64,13 +69,32 @@ pub struct TerminalPool {
     logs: LogService,
     namespace: Option<String>,
     file: PathBuf,
-    catalog_gate: Arc<Mutex<()>>,
+    catalog_cache: Arc<Mutex<Option<(Option<(Option<SystemTime>, u64)>, Catalog)>>>,
     entries: Arc<Mutex<BTreeMap<String,TerminalService>>>,
     ids: Arc<AtomicU64>,
 }
 impl TerminalPool {
     pub fn new(devices:DeviceManager,logs:LogService,namespace:Option<String>,file:PathBuf)->Self {
-        Self{devices,logs,namespace,file,catalog_gate:Arc::new(Mutex::new(())),entries:Arc::new(Mutex::new(BTreeMap::new())),ids:Arc::new(AtomicU64::new(0))}
+        Self{devices,logs,namespace,file,catalog_cache:Arc::new(Mutex::new(None)),entries:Arc::new(Mutex::new(BTreeMap::new())),ids:Arc::new(AtomicU64::new(0))}
+    }
+    fn file_stamp(&self) -> Option<(Option<SystemTime>, u64)> {
+        fs::metadata(&self.file).ok().map(|meta| (meta.modified().ok(), meta.len()))
+    }
+    fn read_catalog_locked(&self, cache: &mut Option<(Option<(Option<SystemTime>, u64)>, Catalog)>) -> Result<Catalog> {
+        let stamp = self.file_stamp();
+        if let Some((cached_stamp, catalog)) = cache.as_ref() {
+            if *cached_stamp == stamp {
+                return Ok(catalog.clone());
+            }
+        }
+        let catalog = Catalog::read(&self.file)?;
+        *cache = Some((stamp, catalog.clone()));
+        Ok(catalog)
+    }
+    fn save_catalog_locked(&self, cache: &mut Option<(Option<(Option<SystemTime>, u64)>, Catalog)>, catalog: &Catalog) -> Result<()> {
+        catalog.save(&self.file)?;
+        *cache = Some((self.file_stamp(), catalog.clone()));
+        Ok(())
     }
     fn device(&self,expected:Option<&str>)->Result<String>{
         let device=self.devices.connection()?.profile.terminal_name();
@@ -78,14 +102,14 @@ impl TerminalPool {
     }
     pub fn get(&self,key:&str,expected:Option<&str>)->Result<TerminalService>{
         validate_key(key)?;let device=self.device(expected)?;
-        let _gate=self.catalog_gate.lock().unwrap();let catalog=Catalog::read(&self.file)?;
+        let mut cache=self.catalog_cache.lock().unwrap();let catalog=self.read_catalog_locked(&mut cache)?;
         anyhow::ensure!(catalog.tabs(&device).iter().any(|tab|tab.key==key),"终端已关闭，请重新选择。");
         let mut entries=self.entries.lock().unwrap();
         Ok(entries.entry(format!("{device}:{key}")).or_insert_with(||TerminalService::new(self.devices.clone(),self.namespace.clone(),Some(self.logs.clone()),key.into(),device,self.ids.clone())).clone())
     }
     pub fn list(&self)->Result<Value>{
         let Ok(device)=self.device(None) else {return Ok(json!({"deviceKey":"","tabs":[{"key":"main","number":1,"title":"终端 1","state":{"key":"main","id":0,"phase":"disconnected","message":"连接设备后可打开终端。"}}]}));};
-        let tabs={let _gate=self.catalog_gate.lock().unwrap();Catalog::read(&self.file)?.tabs(&device)};
+        let tabs={let mut cache=self.catalog_cache.lock().unwrap();self.read_catalog_locked(&mut cache)?.tabs(&device)};
         let entries=self.entries.lock().unwrap();
         Ok(json!({"deviceKey":device,"tabs":tabs.iter().map(|tab|json!({"key":tab.key,"number":tab.number,"title":tab.title(),"state":entries.get(&format!("{device}:{}",tab.key)).map(TerminalService::snapshot).unwrap_or_else(||json!({"key":tab.key,"deviceKey":device,"id":0,"phase":"disconnected","message":"点击连接或恢复此终端。"}))})).collect::<Vec<_>>()}))
     }
@@ -95,22 +119,22 @@ impl TerminalPool {
         Ok(self.get(key,None)?.snapshot())
     }
     pub fn title(&self,key:&str)->Result<String>{
-        let device=self.device(None)?;let _gate=self.catalog_gate.lock().unwrap();
-        Catalog::read(&self.file)?.tabs(&device).iter().find(|tab|tab.key==key).map(Tab::title).context("终端已关闭。")
+        let device=self.device(None)?;let mut cache=self.catalog_cache.lock().unwrap();
+        self.read_catalog_locked(&mut cache)?.tabs(&device).iter().find(|tab|tab.key==key).map(Tab::title).context("终端已关闭。")
     }
     pub fn create(&self,expected:Option<&str>)->Result<Value>{
         let device=self.device(expected)?;
-        let tab={let _gate=self.catalog_gate.lock().unwrap();let mut catalog=Catalog::read(&self.file)?;let tab=catalog.add(&device)?;catalog.save(&self.file)?;tab};
+        let tab={let mut cache=self.catalog_cache.lock().unwrap();let mut catalog=self.read_catalog_locked(&mut cache)?;let tab=catalog.add(&device)?;self.save_catalog_locked(&mut cache,&catalog)?;tab};
         Ok(json!({"key":tab.key,"catalog":self.list()?}))
     }
     pub fn ensure_ai(&self,expected:Option<&str>)->Result<TerminalService>{
         let device=self.device(expected)?;
         {
-            let _gate=self.catalog_gate.lock().unwrap();
-            let mut catalog=Catalog::read(&self.file)?;
+            let mut cache=self.catalog_cache.lock().unwrap();
+            let mut catalog=self.read_catalog_locked(&mut cache)?;
             let (_,created)=catalog.ensure_ai(&device)?;
             if created {
-                catalog.save(&self.file)?;
+                self.save_catalog_locked(&mut cache,&catalog)?;
             }
         }
         self.get(AI_TAB_KEY,Some(&device))
@@ -128,8 +152,8 @@ impl TerminalPool {
     pub async fn remove(&self,key:&str,expected:Option<&str>)->Result<Value>{
         let device=self.device(expected)?;let service=self.get(key,Some(&device))?;
         service.reset(true).await?;
-        {let _gate=self.catalog_gate.lock().unwrap();let mut catalog=Catalog::read(&self.file)?;
-        let mut tabs=catalog.tabs(&device);tabs.retain(|tab|tab.key!=key);catalog.devices.insert(device.clone(),tabs);catalog.save(&self.file)?;}
+        {let mut cache=self.catalog_cache.lock().unwrap();let mut catalog=self.read_catalog_locked(&mut cache)?;
+        let mut tabs=catalog.tabs(&device);tabs.retain(|tab|tab.key!=key);catalog.devices.insert(device.clone(),tabs);self.save_catalog_locked(&mut cache,&catalog)?;}
         self.entries.lock().unwrap().remove(&format!("{device}:{key}"));self.logs.forget_terminal(key);self.list()
     }
 }

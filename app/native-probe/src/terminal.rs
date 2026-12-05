@@ -52,7 +52,7 @@ impl Terminal {
         assert!((2..=1000).contains(&columns) && (1..=500).contains(&rows));
         let events = Events::default();
         let config = Config {
-            scrolling_history: 1000,
+            scrolling_history: 5000,
             ..Default::default()
         };
         Self {
@@ -71,6 +71,11 @@ impl Terminal {
     }
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
+    }
+    pub fn scroll_to_bottom(&mut self) {
+        if self.term.grid().display_offset() > 0 {
+            self.term.scroll_display(Scroll::Bottom);
+        }
     }
     pub fn scrollback(&self) -> (usize, usize) {
         (self.term.grid().history_size(), self.term.grid().display_offset())
@@ -137,6 +142,14 @@ impl Terminal {
             .join("\n")
     }
     pub fn cells(&self) -> Vec<Cell> {
+        self.collect_cells(false)
+    }
+    /// Collect only cells that are visibly painted (non-blank or non-default background),
+    /// skipping String allocations for empty default-background grid cells.
+    pub fn visible_cells(&self) -> Vec<Cell> {
+        self.collect_cells(true)
+    }
+    fn collect_cells(&self, skip_default_blank: bool) -> Vec<Cell> {
         let content = self.term.renderable_content();
         content
             .display_iter
@@ -147,7 +160,6 @@ impl Terminal {
                 {
                     return None;
                 }
-                let row = (indexed.point.line.0 + content.display_offset as i32) as usize;
                 let mut foreground = color(c.fg, true);
                 let mut background = color(c.bg, false);
                 if c.flags.contains(Flags::INVERSE) {
@@ -159,8 +171,19 @@ impl Terminal {
                 {
                     background = [48, 80, 123];
                 }
-                let mut text = c.c.to_string();
-                if let Some(extra) = c.zerowidth() {
+                let extra = c.zerowidth();
+                if skip_default_blank
+                    && c.c == ' '
+                    && extra.is_none()
+                    && background == [24, 28, 36]
+                    && !c.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE)
+                {
+                    return None;
+                }
+                let row = (indexed.point.line.0 + content.display_offset as i32) as usize;
+                let mut text = String::with_capacity(if extra.is_some() { 8 } else { 4 });
+                text.push(c.c);
+                if let Some(extra) = extra {
                     text.extend(extra);
                 }
                 Some(Cell {
@@ -278,13 +301,35 @@ mod tests {
     #[test]
     fn scrollback_is_bounded_and_wheel_does_not_write_to_remote() {
         let mut term = Terminal::new(30, 4);
-        for n in 0..1500 {
+        for n in 0..5500 {
             term.feed(format!("line-{n}\r\n").as_bytes());
         }
-        assert_eq!(term.term.grid().history_size(), 1000);
+        assert_eq!(term.term.grid().history_size(), 5000);
         term.scroll(10);
-        assert!(!term.text().contains("line-1499"));
+        assert!(!term.text().contains("line-5499"));
         assert!(term.responses().is_empty());
+        term.scroll_to_bottom();
+        assert_eq!(term.scrollback(), (5000, 0));
+    }
+    #[test]
+    fn pre_attach_history_replay_lands_cleanly_in_scrollback() {
+        for hist_count in [1usize, 2, 10] {
+            let mut term = Terminal::new(40, 4);
+            for i in 0..hist_count {
+                term.feed(format!("hist-{i:02}\r\n").as_bytes());
+            }
+            for _ in 0..3 {
+                term.feed(b"\r\n");
+            }
+            // Simulate tmux attach with smcup disabled: clear visible viewport and paint live rows.
+            term.feed(b"\x1b[H\x1b[2Jlive-0\r\nlive-1\r\nlive-2\r\nlive-3");
+            assert_eq!(term.scrollback(), (hist_count, 0));
+            assert!(term.text().contains("live-0"));
+            assert!(term.text().contains("live-3"));
+            term.scroll(hist_count as i32);
+            assert_eq!(term.scrollback(), (hist_count, hist_count));
+            assert!(term.text().starts_with("hist-00"));
+        }
     }
     #[test]
     fn history_position_tracks_navigation_and_preserves_wide_lines() {

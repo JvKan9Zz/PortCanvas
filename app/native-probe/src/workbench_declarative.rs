@@ -30,7 +30,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -105,12 +105,14 @@ struct PluginSession {
 
 pub struct Controller {
     ui: slint::Weak<Workbench>,
+    self_weak: RefCell<Weak<Self>>,
     services: Arc<Services>,
     runtime: Arc<Runtime>,
     jobs: Arc<Mutex<Vec<JoinHandle<()>>>>,
     sessions: RefCell<BTreeMap<String, PluginSession>>,
     active_id: RefCell<String>,
     pump_timer: slint::Timer,
+    pump_interval_ms: Cell<u64>,
     background_badges: Arc<Mutex<BTreeMap<String, BackgroundBadge>>>,
     on_badges_changed: RefCell<Option<Rc<dyn Fn()>>>,
     epoch: Cell<u64>,
@@ -132,12 +134,14 @@ impl Controller {
         ui.set_decl_secondary_blocks(ModelRc::from(secondary_model.clone()));
         let controller = Rc::new(Self {
             ui: ui.as_weak(),
+            self_weak: RefCell::new(Weak::new()),
             services,
             runtime,
             jobs,
             sessions: RefCell::new(BTreeMap::new()),
             active_id: RefCell::new(String::new()),
             pump_timer: slint::Timer::default(),
+            pump_interval_ms: Cell::new(0),
             background_badges: Arc::new(Mutex::new(BTreeMap::new())),
             on_badges_changed: RefCell::new(None),
             epoch: Cell::new(0),
@@ -145,6 +149,7 @@ impl Controller {
             secondary_model,
             assistant_frames: RefCell::new(BTreeMap::new()),
         });
+        *controller.self_weak.borrow_mut() = Rc::downgrade(&controller);
 
         ui.on_decl_sync({
             let c = controller.clone();
@@ -185,18 +190,40 @@ impl Controller {
             }
         });
 
-        let weak_ctrl = Rc::downgrade(&controller);
-        controller.pump_timer.start(
-            slint::TimerMode::Repeated,
-            Duration::from_millis(16),
-            move || {
-                if let Some(c) = weak_ctrl.upgrade() {
-                    c.tick();
-                }
-            },
-        );
-
         controller
+    }
+
+    fn update_pump_timer(&self) {
+        let desired_ms = if self.sessions.borrow().is_empty() {
+            0
+        } else {
+            let hidden = self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden());
+            if !hidden && !self.active_id.borrow().is_empty() {
+                16
+            } else {
+                250
+            }
+        };
+        if self.pump_interval_ms.get() == desired_ms
+            && (desired_ms == 0) == !self.pump_timer.running()
+        {
+            return;
+        }
+        self.pump_interval_ms.set(desired_ms);
+        if desired_ms == 0 {
+            self.pump_timer.stop();
+        } else {
+            let weak_ctrl = self.self_weak.borrow().clone();
+            self.pump_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(desired_ms),
+                move || {
+                    if let Some(c) = weak_ctrl.upgrade() {
+                        c.tick();
+                    }
+                },
+            );
+        }
     }
 
     pub fn set_badge_listener(&self, listener: Rc<dyn Fn()>) {
@@ -298,10 +325,12 @@ impl Controller {
             self.active_id.borrow_mut().clear();
             self.clear_ui();
         }
+        self.update_pump_timer();
     }
 
     pub fn shutdown(&self) {
         self.pump_timer.stop();
+        self.pump_interval_ms.set(0);
         let sessions: Vec<PluginSession> = {
             let mut map = self.sessions.borrow_mut();
             let keys: Vec<String> = map.keys().cloned().collect();
@@ -419,6 +448,7 @@ impl Controller {
 
         if desired_id.is_empty() {
             self.clear_ui();
+            self.update_pump_timer();
             return;
         }
 
@@ -449,6 +479,7 @@ impl Controller {
             }
         }
 
+        self.update_pump_timer();
         self.render_active();
     }
 
@@ -566,6 +597,7 @@ impl Controller {
             background_badge: BackgroundBadge::default(),
         };
         self.sessions.borrow_mut().insert(id.to_owned(), session);
+        self.update_pump_timer();
         Ok(())
     }
 

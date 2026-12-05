@@ -39,6 +39,18 @@ pub fn dimensions(cols: u32, rows: u32) -> Result<()> {
     }
     Ok(())
 }
+fn attach_command(name: &str, rows: u32) -> String {
+    let pad = rows.saturating_sub(1);
+    format!(
+        "_h=$(tmux -L wcs-terminal display-message -p -t ={name}:0 '#{{history_size}}' 2>/dev/null || echo 0); \
+case \"$_h\" in ''|*[!0-9]*) _h=0 ;; esac; \
+if [ \"$_h\" -gt 0 ]; then \
+tmux -L wcs-terminal capture-pane -ep -S -2000 -E -1 -t ={name}:0 2>/dev/null || true; \
+_i=0; while [ \"$_i\" -lt {pad} ]; do printf '\\n'; _i=$((_i+1)); done; \
+fi; \
+exec tmux -u -L wcs-terminal -f /dev/null attach-session -t ={name}"
+    )
+}
 pub struct Flow {
     credits: Arc<Semaphore>,
     pending: Mutex<BTreeMap<u64, OwnedSemaphorePermit>>,
@@ -310,7 +322,8 @@ impl TerminalService {
             .exec(
                 true,
                 // PortCanvas' VT parser reads UTF-8 regardless of the SSH login locale.
-                connection.remote_command(&format!("exec tmux -u -L wcs-terminal -f /dev/null attach-session -t ={name}")),
+                // Replay any prior tmux pane history into primary scrollback before attaching.
+                connection.remote_command(&attach_command(&name, rows)),
             )
             .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -438,5 +451,14 @@ mod tests {
         flow.ack(1);
         assert_eq!(flow.credits.available_permits(), 256 * 1024);
         assert!(dimensions(1, 30).is_err());
+    }
+    #[test]
+    fn attach_command_replays_history_and_execs_tmux() {
+        let cmd = attach_command("wcs-a96d1d05b24621e4-logs", 24);
+        assert!(cmd.contains("capture-pane -ep -S -2000 -E -1 -t =wcs-a96d1d05b24621e4-logs:0"));
+        assert!(cmd.contains("-lt 23"));
+        assert!(cmd.ends_with("exec tmux -u -L wcs-terminal -f /dev/null attach-session -t =wcs-a96d1d05b24621e4-logs"));
+        let single_row = attach_command("wcs-a96d1d05b24621e4-logs", 1);
+        assert!(single_row.contains("-lt 0"));
     }
 }

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use portcanvas_core::services::Services;
 use portcanvas_native_probe::log_browser::{removable, Browser, Page};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -24,6 +24,31 @@ const STATUSES: [&str; 7] = [
 ];
 fn value<'a>(record: &'a Value, key: &str) -> &'a str {
     record[key].as_str().unwrap_or("")
+}
+fn sync_vec_model<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    items: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if let Some(vec_model) = current.as_any().downcast_ref::<VecModel<T>>() {
+        let common = vec_model.row_count().min(items.len());
+        for (index, item) in items.iter().take(common).enumerate() {
+            if vec_model.row_data(index).as_ref() != Some(item) {
+                vec_model.set_row_data(index, item.clone());
+            }
+        }
+        if items.len() > common {
+            for item in items.into_iter().skip(common) {
+                vec_model.push(item);
+            }
+        } else {
+            while vec_model.row_count() > common {
+                vec_model.remove(vec_model.row_count() - 1);
+            }
+        }
+    } else {
+        set(ModelRc::new(VecModel::from(items)));
+    }
 }
 fn date(input: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(input)
@@ -309,16 +334,20 @@ impl Controller {
             value(&snapshot, "notice")
         };
         ui.set_logs_notice(text(notice, english).into());
-        ui.set_log_projects(ModelRc::new(VecModel::from(
+        sync_vec_model(
+            ui.get_log_projects(),
             std::iter::once(text("全部项目", english).into())
                 .chain(projects.iter().map(|p| p.1.as_str().into()))
                 .collect::<Vec<slint::SharedString>>(),
-        )));
-        ui.set_log_days(ModelRc::new(VecModel::from(
+            |m| ui.set_log_projects(m),
+        );
+        sync_vec_model(
+            ui.get_log_days(),
             std::iter::once(text("全部日期", english).into())
                 .chain(days.iter().map(|s| s.as_str().into()))
                 .collect::<Vec<slint::SharedString>>(),
-        )));
+            |m| ui.set_log_days(m),
+        );
         ui.set_log_project_index(
             projects
                 .iter()
@@ -338,7 +367,8 @@ impl Controller {
                 .position(|s| *s == state.query.status)
                 .unwrap_or(0) as i32,
         );
-        ui.set_log_rows(ModelRc::new(VecModel::from(
+        sync_vec_model(
+            ui.get_log_rows(),
             state
                 .page
                 .records
@@ -360,7 +390,8 @@ impl Controller {
                     selected: state.selected.as_deref() == Some(value(r, "id")),
                 })
                 .collect::<Vec<_>>(),
-        )));
+            |m| ui.set_log_rows(m),
+        );
         let eligible = state.page.records.iter().filter(|r| removable(r)).count();
         ui.set_logs_selectable(eligible > 0);
         ui.set_logs_all_checked(eligible > 0 && state.checked.len() == eligible);
@@ -401,14 +432,22 @@ impl Controller {
                 .map(|n| text(&format!("{:.2} 秒", n as f64 / 1000.), english))
                 .unwrap_or_else(|| text("未确认", english));
             let fact=|label:&str,value:String|LogFact{label:text(label,english).into(),value:value.into()};
-            ui.set_log_left_facts(ModelRc::new(VecModel::from(vec![
-                fact("项目",value(&record["project"],"name").into()),
-                fact("开始",date(value(record,"startedAt"))),
-                fact("运行目录",value(record,"cwd").into()),
-            ])));
-            ui.set_log_right_facts(ModelRc::new(VecModel::from(vec![
-                fact("退出码",exit.clone()),fact("结束确认",date(value(record,"endedAt"))),fact("耗时",duration.clone()),
-            ])));
+            sync_vec_model(
+                ui.get_log_left_facts(),
+                vec![
+                    fact("项目",value(&record["project"],"name").into()),
+                    fact("开始",date(value(record,"startedAt"))),
+                    fact("运行目录",value(record,"cwd").into()),
+                ],
+                |m| ui.set_log_left_facts(m),
+            );
+            sync_vec_model(
+                ui.get_log_right_facts(),
+                vec![
+                    fact("退出码",exit.clone()),fact("结束确认",date(value(record,"endedAt"))),fact("耗时",duration.clone()),
+                ],
+                |m| ui.set_log_right_facts(m),
+            );
             ui.set_log_file(value(record,"file").into());
             ui.set_log_metadata(
                 format!(

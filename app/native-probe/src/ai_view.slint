@@ -1794,6 +1794,31 @@ export component AiFeedCard inherits VerticalBox {
             }
         }
     }
+
+    // 14 = Inline Waiting/Thinking Indicator before first AI token/tool arrives
+    if root.item.kind == 14: HorizontalBox {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 8px;
+        height: 28px;
+        vertical-stretch: 0;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ActivityIndicator { active: true; ink: AppColors.accent; }
+        }
+        Text {
+            horizontal-stretch: 0;
+            text: root.item.title;
+            font-size: 12.5px;
+            color: AppColors.muted;
+            vertical-alignment: center;
+        }
+        Rectangle { background: transparent; horizontal-stretch: 1; }
+    }
 }
 
 component AiFeedScrollView inherits Rectangle {
@@ -1819,6 +1844,7 @@ component AiFeedScrollView inherits Rectangle {
     callback revert-turn(string);
 
     property <bool> init-scroll-pending: true;
+    property <bool> auto-follow: true;
     property <length> bottom-y: min(0px, feed-scroll.visible-height - feed-content.preferred-height);
     property <bool> away-from-bottom: root.feed.length > 0
         && feed-content.preferred-height > feed-scroll.visible-height + 32px
@@ -1829,6 +1855,7 @@ component AiFeedScrollView inherits Rectangle {
     vertical-stretch: 1;
 
     function scroll-to-bottom() {
+        root.auto-follow = true;
         feed-scroll.viewport-y = min(0px, feed-scroll.visible-height - feed-content.preferred-height);
     }
 
@@ -1842,18 +1869,23 @@ component AiFeedScrollView inherits Rectangle {
     }
 
     changed active-session-id => {
+        root.auto-follow = true;
         root.init-scroll-pending = true;
         root.scroll-to-bottom();
     }
 
     changed force-scroll-ticket => {
+        root.auto-follow = true;
         root.init-scroll-pending = true;
         root.scroll-to-bottom();
     }
 
     changed scroll-revision => {
         let bottom = min(0px, feed-scroll.visible-height - feed-content.preferred-height);
-        if feed-scroll.viewport-y <= bottom + 72px || feed-content.preferred-height <= feed-scroll.visible-height {
+        if feed-content.preferred-height <= feed-scroll.visible-height {
+            feed-scroll.viewport-y = 0px;
+            root.auto-follow = true;
+        } else if root.auto-follow {
             feed-scroll.viewport-y = bottom;
         }
     }
@@ -1865,6 +1897,9 @@ component AiFeedScrollView inherits Rectangle {
         viewport-height: max(self.visible-height, feed-content.preferred-height);
         vertical-scrollbar-policy: always-off;
         horizontal-scrollbar-policy: always-off;
+        scrolled => {
+            root.auto-follow = self.viewport-y <= root.bottom-y + 20px;
+        }
 
         feed-content:= VerticalBox {
             padding-left: 2px;

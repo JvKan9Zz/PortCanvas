@@ -12,11 +12,12 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 
@@ -34,15 +35,20 @@ enum Input {
 }
 pub struct Controller {
     weak: slint::Weak<Workbench>,
+    self_weak: RefCell<Weak<Self>>,
     services: Arc<Services>,
     runtime: Arc<Runtime>,
     jobs: Arc<Mutex<Vec<JoinHandle<()>>>>,
     state: RefCell<Sessions>,
+    cells_model: Rc<VecModel<TerminalCell>>,
     input: mpsc::Sender<Input>,
     packets: Arc<Mutex<VecDeque<Packet>>>,
     wake: Arc<AtomicBool>,
     input_stop: tokio_util::sync::CancellationToken,
     resize_timer: slint::Timer,
+    render_timer: slint::Timer,
+    grid_dirty: Cell<bool>,
+    last_grid_render: Cell<Option<Instant>>,
     pending: RefCell<Option<(String, String, bool)>>,
     editor_focused: Cell<bool>,
     edit_revision: Cell<i32>,
@@ -178,8 +184,11 @@ impl Controller {
                 }
             }
         }));
+        let cells_model = Rc::new(VecModel::<TerminalCell>::default());
+        ui.set_terminal_cells(ModelRc::from(cells_model.clone()));
         let this = Rc::new(Self {
             weak: ui.as_weak(),
+            self_weak: RefCell::new(Weak::new()),
             services,
             runtime,
             jobs,
@@ -188,15 +197,20 @@ impl Controller {
                 rows: 24,
                 ..Default::default()
             }),
+            cells_model,
             input,
             packets: Arc::new(Mutex::new(VecDeque::new())),
             wake: Arc::new(AtomicBool::new(false)),
             input_stop,
             resize_timer: slint::Timer::default(),
+            render_timer: slint::Timer::default(),
+            grid_dirty: Cell::new(false),
+            last_grid_render: Cell::new(None),
             pending: RefCell::new(None),
             editor_focused: Cell::new(false),
             edit_revision: Cell::new(0),
         });
+        *this.self_weak.borrow_mut() = Rc::downgrade(&this);
         ui.on_terminal_reload({
             let c = this.clone();
             move || c.reload()
@@ -776,19 +790,20 @@ impl Controller {
         });
     }
     pub fn render_grid(&self) {
+        self.grid_dirty.set(false);
         let Some(ui) = self.weak.upgrade() else {
             return;
         };
         if !ui.get_terminal_visible() || ui.get_native_hidden() {
             return;
         }
+        self.last_grid_render.set(Some(Instant::now()));
         let s = self.state.borrow();
         let cells = s
             .current()
-            .map(|p| p.terminal.cells())
+            .map(|p| p.terminal.visible_cells())
             .unwrap_or_default()
             .into_iter()
-            .filter(|c| c.text != " " || c.background != [24, 28, 36])
             .map(|c| TerminalCell {
                 column: c.column as i32,
                 row: c.row as i32,
@@ -800,13 +815,56 @@ impl Controller {
                 paper: slint::Color::from_rgb_u8(c.background[0], c.background[1], c.background[2]),
             })
             .collect::<Vec<_>>();
-        ui.set_terminal_cells(ModelRc::new(VecModel::from(cells)));
+        let common = self.cells_model.row_count().min(cells.len());
+        for (index, cell) in cells.iter().take(common).enumerate() {
+            if self.cells_model.row_data(index).as_ref() != Some(cell) {
+                self.cells_model.set_row_data(index, cell.clone());
+            }
+        }
+        if cells.len() > common {
+            for cell in cells.into_iter().skip(common) {
+                self.cells_model.push(cell);
+            }
+        } else {
+            while self.cells_model.row_count() > common {
+                self.cells_model.remove(self.cells_model.row_count() - 1);
+            }
+        }
         let (column, row) = s.current().map(|p| p.terminal.cursor()).unwrap_or_default();
-        ui.set_terminal_cursor_column(column as i32);
-        ui.set_terminal_cursor_row(row as i32);
-        ui.set_terminal_cursor_visible(s.current().is_some_and(|p| p.terminal.cursor_visible()));
+        if ui.get_terminal_cursor_column() != column as i32 {
+            ui.set_terminal_cursor_column(column as i32);
+        }
+        if ui.get_terminal_cursor_row() != row as i32 {
+            ui.set_terminal_cursor_row(row as i32);
+        }
+        let cursor_visible = s.current().is_some_and(|p| p.terminal.cursor_visible());
+        if ui.get_terminal_cursor_visible() != cursor_visible {
+            ui.set_terminal_cursor_visible(cursor_visible);
+        }
         let (history, _) = s.current().map(|p| p.terminal.scrollback()).unwrap_or_default();
-        ui.set_terminal_history_lines(history as i32);
+        if ui.get_terminal_history_lines() != history as i32 {
+            ui.set_terminal_history_lines(history as i32);
+        }
+    }
+    fn schedule_grid_render(&self) {
+        const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+        if let Some(last) = self.last_grid_render.get() {
+            if let Some(wait) = FRAME_INTERVAL.checked_sub(last.elapsed()) {
+                self.grid_dirty.set(true);
+                if !self.render_timer.running() {
+                    let target = self.self_weak.borrow().clone();
+                    self.render_timer.start(slint::TimerMode::SingleShot, wait, move || {
+                        if let Some(c) = target.upgrade() {
+                            if c.grid_dirty.get() {
+                                c.render_grid();
+                            }
+                        }
+                    });
+                }
+                return;
+            }
+        }
+        self.render_grid();
     }
     fn error(&self, message: &str) {
         if let Some(ui) = self.weak.upgrade() {
@@ -814,22 +872,34 @@ impl Controller {
         }
     }
     fn send(&self, value: String, draft: Option<String>) -> bool {
-        let s = self.state.borrow();
-        let Some(p) = s.current() else { return false };
+        let mut s = self.state.borrow_mut();
+        let active = s.active.clone();
+        let device = s.device.clone();
+        let Some(p) = s.panes.get_mut(&active) else { return false };
         if p.phase != "connected" {
             return false;
         }
+        let p_id = p.id;
+        let scrolled_up = p.terminal.scrollback().1 > 0;
         let result = (|| {
             anyhow::ensure!(value.len() <= 65536, "单次输入过长，请分段粘贴。");
-            let service = self.services.terminal.get(&s.active, Some(&s.device))?;
+            let service = self.services.terminal.get(&active, Some(&device))?;
             self.input
-                .try_send(Input::Text(service, p.id, value, draft))
+                .try_send(Input::Text(service, p_id, value, draft))
                 .context("终端输入队列繁忙，请重试。")?;
             Ok::<_, anyhow::Error>(())
         })();
         match result {
-            Ok(()) => true,
+            Ok(()) => {
+                if scrolled_up {
+                    p.terminal.scroll_to_bottom();
+                    drop(s);
+                    self.render_grid();
+                }
+                true
+            }
             Err(e) => {
+                drop(s);
                 self.error(&e.to_string());
                 false
             }
@@ -972,14 +1042,32 @@ impl Controller {
             self.wake.store(false, Ordering::SeqCst);
             packets
         };
-        if let Ok(catalog) = self.services.terminal.list() {
-            self.state.borrow_mut().sync(&catalog);
+        if packets.is_empty() {
+            return;
         }
+        let needs_sync = {
+            let s = self.state.borrow();
+            packets.iter().any(|packet| {
+                s.device != packet.device
+                    || s.panes
+                        .get(&packet.key)
+                        .is_none_or(|pane| pane.stream != packet.id)
+            })
+        };
+        if needs_sync {
+            if let Ok(catalog) = self.services.terminal.list() {
+                self.state.borrow_mut().sync(&catalog);
+            }
+        }
+        let mut active_touched = false;
         for packet in packets {
-            let reply =
-                self.state
-                    .borrow_mut()
-                    .feed(&packet.device, &packet.key, packet.id, &packet.bytes);
+            let reply = {
+                let mut s = self.state.borrow_mut();
+                if s.active == packet.key {
+                    active_touched = true;
+                }
+                s.feed(&packet.device, &packet.key, packet.id, &packet.bytes)
+            };
             packet.service.ack(packet.id, packet.sequence);
             if let Some(bytes) = reply.filter(|b| !b.is_empty()) {
                 if self
@@ -996,7 +1084,9 @@ impl Controller {
                 }
             }
         }
-        self.render_grid();
+        if active_touched {
+            self.schedule_grid_render();
+        }
     }
     pub fn respond(&self, accepted: bool) {
         let Some((key, device, remove)) = self.pending.borrow_mut().take() else {
@@ -1036,6 +1126,7 @@ impl Controller {
     }
     pub fn shutdown(&self) {
         self.resize_timer.stop();
+        self.render_timer.stop();
         self.input_stop.cancel();
         for packet in self.packets.lock().unwrap().drain(..) {
             packet.service.ack(packet.id, packet.sequence);
