@@ -6,22 +6,22 @@ import {FormInput} from "form_input.slint";
 component TerminalTool inherits DesktopTool { surfaced:true; icon-only-width:36px; min-width:36px; }
 component ShimmerBar inherits Rectangle {
     in property <float> sweep:0;
-    in property <color> base-color:AppColors.dark?#ffffff14:#536d8b1a;
-    in property <color> sheen-color:#ffffff;
-    in property <float> sheen-alpha:AppColors.dark?0.20:0.62;
+    in property <color> base-color:AppColors.dark?#ffffff1a:#536d8b26;
+    in property <color> sheen-color:AppColors.dark?#d8e6ff:#ffffff;
+    in property <float> sheen-alpha:AppColors.dark?0.32:0.88;
     clip:true;
     background:root.base-color;
     Rectangle {
         visible:AppColors.motion;
         x:(parent.width + self.width)*root.sweep - self.width;
         y:0px;
-        width:max(56px,parent.width*0.42);
+        width:max(64px,parent.width*0.46);
         height:parent.height;
         background:@linear-gradient(108deg,
             root.sheen-color.with-alpha(0.0) 0%,
-            root.sheen-color.with-alpha(root.sheen-alpha*0.35) 32%,
+            root.sheen-color.with-alpha(root.sheen-alpha*0.38) 30%,
             root.sheen-color.with-alpha(root.sheen-alpha) 50%,
-            root.sheen-color.with-alpha(root.sheen-alpha*0.35) 68%,
+            root.sheen-color.with-alpha(root.sheen-alpha*0.38) 70%,
             root.sheen-color.with-alpha(0.0) 100%
         );
     }
@@ -106,16 +106,16 @@ export component TerminalView inherits Rectangle {
     callback editor-key(string,bool,bool,bool,bool)->bool;callback editor-focused(bool);callback choose-completion(int);
     callback connect-device();callback configure-program();callback run-program();
     property <bool> live:root.connected&&root.phase=="connected"&&!root.busy&&root.enabled;
-    property <bool> panel-skeleton:root.loading&&root.tabs.length==0;
-    property <bool> viewport-skeleton:root.loading||root.phase=="connecting"||root.busy;
+    property <bool> panel-skeleton:root.loading;
+    property <bool> viewport-skeleton:!root.panel-skeleton&&(root.phase=="connecting"||root.busy);
     property <bool> skeleton-active:root.panel-skeleton||root.viewport-skeleton;
     property <int> shimmer-step:0;
-    property <float> shimmer-sweep:min(1.0,root.shimmer-step/44.0);
+    property <float> shimmer-sweep:min(1.0,root.shimmer-step/26.0);
     changed skeleton-active=>{if !root.skeleton-active{root.shimmer-step=0;}}
     Timer {
-        interval:24ms;
+        interval:16ms;
         running:root.drawer-visible&&root.skeleton-active&&AppColors.motion;
-        triggered=>{root.shimmer-step=root.shimmer-step>=58?0:root.shimmer-step+1;}
+        triggered=>{root.shimmer-step=root.shimmer-step>=34?0:root.shimmer-step+1;}
     }
     function scroll-tabs(dx: length, dy: length) {
         tabs-scroll.viewport-x=max(
@@ -319,18 +319,18 @@ export component TerminalView inherits Rectangle {
         VerticalLayout {
             padding:18px;spacing:13px;alignment:start;
             HorizontalLayout {spacing:8px;alignment:start;
-                ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
-                ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff1c;sheen-color:#d8e6ff;sheen-alpha:0.30;}
+                ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d4c;sheen-color:#b8f5da;sheen-alpha:0.46;}
+                ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff22;sheen-color:#e4f0ff;sheen-alpha:0.44;}
             }
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-            ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
             HorizontalLayout {spacing:8px;alignment:start;
-                ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
-                ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb3c;sheen-color:#ffffff;sheen-alpha:0.45;}
+                ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d4c;sheen-color:#b8f5da;sheen-alpha:0.46;}
+                ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb48;sheen-color:#ffffff;sheen-alpha:0.58;}
             }
             Rectangle {vertical-stretch:1;background:transparent;}
             HorizontalLayout {spacing:8px;alignment:start;
@@ -407,18 +407,26 @@ export component TerminalView inherits Rectangle {
             VerticalLayout {
                 padding:18px;spacing:13px;alignment:start;
                 HorizontalLayout {spacing:8px;alignment:start;
-                    ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
-                    ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff1c;sheen-color:#d8e6ff;sheen-alpha:0.30;}
+                    ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d4c;sheen-color:#b8f5da;sheen-alpha:0.46;}
+                    ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff22;sheen-color:#e4f0ff;sheen-alpha:0.44;}
                 }
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
-                ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff1a;sheen-color:#e4f0ff;sheen-alpha:0.42;}
                 HorizontalLayout {spacing:8px;alignment:start;
-                    ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
-                    ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb3c;sheen-color:#ffffff;sheen-alpha:0.45;}
+                    ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d4c;sheen-color:#b8f5da;sheen-alpha:0.46;}
+                    ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb48;sheen-color:#ffffff;sheen-alpha:0.58;}
+                }
+                Rectangle {vertical-stretch:1;background:transparent;}
+                HorizontalLayout {spacing:8px;alignment:start;
+                    ActivityIndicator {active:root.drawer-visible&&root.panel-skeleton;ink:#7eb3ff;}
+                    Text {
+                        text:root.tr("正在准备终端…",root.english);
+                        color:#9fb0c7;font-size:12px;vertical-alignment:center;
+                    }
                 }
             }
         }

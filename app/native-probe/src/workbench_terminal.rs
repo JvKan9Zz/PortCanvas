@@ -49,6 +49,8 @@ pub struct Controller {
     resize_timer: slint::Timer,
     render_timer: slint::Timer,
     open_timer: slint::Timer,
+    reveal_timer: slint::Timer,
+    reveal_pending: Cell<bool>,
     grid_dirty: Cell<bool>,
     last_grid_render: Cell<Option<Instant>>,
     pending: RefCell<Option<(String, String, bool)>>,
@@ -210,6 +212,8 @@ impl Controller {
             resize_timer: slint::Timer::default(),
             render_timer: slint::Timer::default(),
             open_timer: slint::Timer::default(),
+            reveal_timer: slint::Timer::default(),
+            reveal_pending: Cell::new(false),
             grid_dirty: Cell::new(false),
             last_grid_render: Cell::new(None),
             pending: RefCell::new(None),
@@ -553,18 +557,52 @@ impl Controller {
         }
     }
     fn open_sync(&self) {
-        let target = self.self_weak.borrow().clone();
+        self.open_timer.stop();
+        self.reveal_timer.stop();
+        let Some(ui) = self.weak.upgrade() else {
+            self.reveal_pending.set(false);
+            return;
+        };
+        if !ui.get_terminal_visible() {
+            self.reveal_pending.set(false);
+            if ui.get_terminal_loading() {
+                ui.set_terminal_loading(false);
+            }
+            return;
+        }
+        let reveal_ms = if ui.get_material_solid() { 0 } else { 360 };
+        self.reveal_pending.set(reveal_ms > 0);
+        let reload_target = self.self_weak.borrow().clone();
         self.open_timer.start(
             slint::TimerMode::SingleShot,
-            Duration::from_millis(32),
+            Duration::from_millis(16),
             move || {
-                if let Some(c) = target.upgrade() {
+                if let Some(c) = reload_target.upgrade() {
                     if c.weak.upgrade().is_some_and(|ui| ui.get_terminal_visible()) {
                         c.reload();
                     }
                 }
             },
         );
+        if reveal_ms > 0 {
+            let reveal_target = self.self_weak.borrow().clone();
+            self.reveal_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(reveal_ms),
+                move || {
+                    if let Some(c) = reveal_target.upgrade() {
+                        c.reveal_pending.set(false);
+                        if !c.open_timer.running() {
+                            if let Some(ui) = c.weak.upgrade() {
+                                if ui.get_terminal_loading() {
+                                    ui.set_terminal_loading(false);
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
     }
     pub fn reload(&self) {
         self.open_timer.stop();
@@ -601,9 +639,11 @@ impl Controller {
                 self.render();
             }
             Err(e) => {
-                if let Some(ui) = self.weak.upgrade() {
-                    if ui.get_terminal_loading() {
-                        ui.set_terminal_loading(false);
+                if !self.reveal_pending.get() {
+                    if let Some(ui) = self.weak.upgrade() {
+                        if ui.get_terminal_loading() {
+                            ui.set_terminal_loading(false);
+                        }
                     }
                 }
                 self.error(&e.to_string());
@@ -690,7 +730,7 @@ impl Controller {
         drop(s);
         self.render_editor(false);
         self.render_grid();
-        if ui.get_terminal_loading() {
+        if ui.get_terminal_loading() && !self.reveal_pending.get() {
             ui.set_terminal_loading(false);
         }
     }
@@ -1212,6 +1252,8 @@ impl Controller {
         self.resize_timer.stop();
         self.render_timer.stop();
         self.open_timer.stop();
+        self.reveal_timer.stop();
+        self.reveal_pending.set(false);
         self.input_stop.cancel();
         for packet in self.packets.lock().unwrap().drain(..) {
             packet.service.ack(packet.id, packet.sequence);

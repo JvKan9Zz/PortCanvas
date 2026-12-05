@@ -313,7 +313,7 @@ slint::slint! {
         changed terminal-open=>{if root.terminal-open&&root.page==10{root.ai-sidebar-open=false;}}
         out property <bool> terminal-visible:root.page!=0&&root.terminal-open&&!root.stage-expanded;
         in-out property <bool> terminal-loading:false;
-        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-loading=true;root.terminal-open-sync();}else{root.terminal-loading=false;if !root.stage-expanded{main-focus.focus();}}}
+        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-loading=true;root.terminal-open-sync();}else{root.terminal-loading=false;root.terminal-open-sync();if !root.stage-expanded{main-focus.focus();}}}
         in property <bool> material-active:false;
         in property <bool> material-solid:false;
         in property <bool> high-contrast:false;changed high-contrast=>{AppColors.high-contrast=root.high-contrast;}
