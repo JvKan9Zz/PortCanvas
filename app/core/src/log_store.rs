@@ -175,12 +175,35 @@ pub struct Cursor {
 #[serde(rename_all = "camelCase")]
 pub struct Query {
     #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
     pub project: String,
     #[serde(default)]
     pub day: String,
     #[serde(default)]
     pub status: String,
     pub cursor: Option<Cursor>,
+}
+
+pub fn record_origin(meta: &Value) -> &'static str {
+    if let Some(origin) = meta["origin"].as_str() {
+        if origin == "ai" {
+            return "ai";
+        }
+        if origin == "user" {
+            return "user";
+        }
+    }
+    if meta["terminalKey"].as_str() == Some(crate::terminal_pool::AI_TAB_KEY) {
+        return "ai";
+    }
+    if meta["command"]
+        .as_str()
+        .is_some_and(|cmd| cmd.contains("__PC_AI_") && cmd.contains("__pc_rc="))
+    {
+        return "ai";
+    }
+    "user"
 }
 struct Row {
     key: Cursor,
@@ -453,6 +476,10 @@ impl LogStore {
         Self::scan(&root, |directory, mut meta| {
             self.recover_status(&directory, &mut meta);
             usage = usage.saturating_add(Self::record_bytes(&directory)?);
+            let origin = record_origin(&meta);
+            if !query.origin.is_empty() && query.origin != origin {
+                return Ok(true);
+            }
             let id = meta["id"].as_str().unwrap().to_string();
             let key = meta["project"]["key"]
                 .as_str()
@@ -482,6 +509,7 @@ impl LogStore {
                 return Ok(true);
             }
             qualified += 1;
+            meta["origin"] = json!(origin);
             meta["command"] = json!(meta["command"]
                 .as_str()
                 .unwrap()
@@ -559,6 +587,18 @@ impl LogStore {
         recovered: bool,
         kind: &str,
     ) -> Result<Option<String>> {
+        self.begin_with_origin(marker, device, manual, recovered, kind, "user", "")
+    }
+    pub fn begin_with_origin(
+        &mut self,
+        marker: &Marker,
+        device: &str,
+        manual: &str,
+        recovered: bool,
+        kind: &str,
+        origin: &str,
+        terminal_key: &str,
+    ) -> Result<Option<String>> {
         let source = format!("{device}:{}:{}", marker.shell, marker.sequence);
         let old = if recovered {
             self.find_source(&source)?
@@ -590,10 +630,12 @@ impl LogStore {
                 .join(group["folder"].as_str().unwrap())
                 .join(&day)
                 .join(&id);
-            (
-                path,
-                json!({"schema":"wcs.run/1","id":id,"sourceKey":source,"kind":kind,"project":group,"day":day,"command":marker.command,"cwd":marker.cwd,"device":device,"startedAt":date,"gaps":[],"complete":true}),
-            )
+            let normalized_origin = if origin == "ai" { "ai" } else { "user" };
+            let mut record = json!({"schema":"wcs.run/1","id":id,"sourceKey":source,"kind":kind,"origin":normalized_origin,"project":group,"day":day,"command":marker.command,"cwd":marker.cwd,"device":device,"startedAt":date,"gaps":[],"complete":true});
+            if !terminal_key.is_empty() {
+                record["terminalKey"] = json!(terminal_key);
+            }
+            (path, record)
         };
         let id = meta["id"].as_str().context("日志编号缺失")?.to_string();
         if self.writers.contains_key(&id) {
@@ -722,13 +764,23 @@ impl LogStore {
         Ok(())
     }
     pub fn recover_ended(&mut self, event: &Marker, device: &str, manual: &str) -> Result<()> {
+        self.recover_ended_with_origin(event, device, manual, "user", "")
+    }
+    pub fn recover_ended_with_origin(
+        &mut self,
+        event: &Marker,
+        device: &str,
+        manual: &str,
+        origin: &str,
+        terminal_key: &str,
+    ) -> Result<()> {
         let source = format!("{device}:{}:{}", event.shell, event.sequence);
         if let Some((_, meta)) = self.find_source(&source)? {
             if meta["complete"] == true || meta["exitCode"].is_number() {
                 return Ok(());
             }
         }
-        if let Some(id) = self.begin(event, device, manual, true, "command")? {
+        if let Some(id) = self.begin_with_origin(event, device, manual, true, "command", origin, terminal_key)? {
             self.finish(&id, Some(event), None)?;
         }
         Ok(())
@@ -736,6 +788,8 @@ impl LogStore {
     pub fn detail(&mut self, id: &str) -> Result<Value> {
         let (directory, mut meta) = self.locate(id)?;
         self.recover_status(&directory, &mut meta);
+        let origin = record_origin(&meta);
+        meta["origin"] = json!(origin);
         let file = directory.join("output.log");
         let (text, size, truncated) = read_tail(&file)?;
         meta["text"] = json!(text);
@@ -1088,5 +1142,72 @@ mod tests {
         let meta = store.detail(&id).unwrap();
         assert_eq!(meta["status"], "write_error");
         assert_eq!(meta["complete"], false);
+    }
+    #[test]
+    fn origin_filter_separates_user_ai_and_legacy_ai_records() {
+        let mut store = fixture();
+        let user_marker = Marker {
+            command: "python3 main.py".into(),
+            cwd: "/home/bcsh/user_proj".into(),
+            ..marker("1")
+        };
+        let user_id = store
+            .begin_with_origin(&user_marker, "d", "", false, "command", "user", "main")
+            .unwrap()
+            .unwrap();
+        store.finish(&user_id, Some(&ended("1", 0)), None).unwrap();
+
+        let ai_marker = Marker {
+            command: "ls -la".into(),
+            cwd: "/home/bcsh/ai_proj".into(),
+            ..marker("2")
+        };
+        let ai_id = store
+            .begin_with_origin(&ai_marker, "d", "", false, "command", "ai", "ai")
+            .unwrap()
+            .unwrap();
+        store.finish(&ai_id, Some(&ended("2", 0)), None).unwrap();
+
+        // Simulate a legacy v0.8.3/v0.8.4 AI log on disk without an explicit "origin" field.
+        let legacy_ai_marker = Marker {
+            command: "{ uname -a; }; __pc_rc=$?; printf '\\n__PC_AI_%s__:%d\\n' 'DONE_abc123456789' \"$__pc_rc\"".into(),
+            cwd: "/home/bcsh/legacy_ai".into(),
+            ..marker("3")
+        };
+        let legacy_id = store
+            .begin(&legacy_ai_marker, "d", "", false, "command")
+            .unwrap()
+            .unwrap();
+        store.finish(&legacy_id, Some(&ended("3", 0)), None).unwrap();
+        let (legacy_dir, mut legacy_meta) = store.locate(&legacy_id).unwrap();
+        legacy_meta.as_object_mut().unwrap().remove("origin");
+        atomic_json(&legacy_dir.join("run.json"), &legacy_meta).unwrap();
+
+        let user_only = store
+            .list(Query {
+                origin: "user".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(user_only["total"], 1);
+        assert_eq!(user_only["records"][0]["id"], user_id);
+        assert_eq!(user_only["records"][0]["origin"], "user");
+        assert_eq!(user_only["projects"].as_array().unwrap().len(), 1);
+
+        let ai_only = store
+            .list(Query {
+                origin: "ai".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ai_only["total"], 2);
+        assert!(ai_only["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["origin"] == "ai"));
+
+        let all = store.list(Query::default()).unwrap();
+        assert_eq!(all["total"], 3);
     }
 }

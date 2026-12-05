@@ -38,7 +38,7 @@ mod multi_tests {
         let marker=|shell:&str|Marker{kind:"begin".into(),shell:shell.into(),sequence:"1".into(),code:None,command:"test-output".into(),cwd:"/tmp/project".into(),project_root:"/tmp/project".into(),end_cwd:String::new(),background_jobs:vec![]};
         let a=store.begin(&marker("one"),"device","",false,"command").unwrap().unwrap();
         let b=store.begin(&marker("two"),"device","",false,"command").unwrap().unwrap();
-        let mut capture=Capture{device:"device".into(),context:None,manual:String::new(),current:Some(("one".into(),a.clone())),session:None,segment:0,last:None};
+        let mut capture=Capture{device:"device".into(),terminal_key:"main".into(),context:None,manual:String::new(),current:Some(("one".into(),a.clone())),session:None,segment:0,last:None};
         capture.close(&mut store,"restart only one").unwrap();
         assert_eq!(store.active(),1);assert_eq!(store.detail(&a).unwrap()["status"],"interrupted");
         store.append(&b,"SECOND_STILL_RUNNING").unwrap();store.flush().unwrap();assert_eq!(store.detail(&b).unwrap()["status"],"running");
@@ -95,6 +95,7 @@ pub struct LogService {
 #[derive(Clone)]
 struct Capture {
     device: String,
+    terminal_key: String,
     context: Option<Marker>,
     manual: String,
     current: Option<(String, String)>,
@@ -103,6 +104,13 @@ struct Capture {
     last: Option<(String, u64, u8)>,
 }
 impl Capture {
+    fn origin(&self) -> &'static str {
+        if self.terminal_key == crate::terminal_pool::AI_TAB_KEY {
+            "ai"
+        } else {
+            "user"
+        }
+    }
     fn active(&self) -> usize { usize::from(self.current.is_some())+usize::from(self.session.is_some()) }
     // A failed write can still have created writers. Return their ownership so
     // the observer seals them instead of abandoning records marked as running.
@@ -166,7 +174,15 @@ impl Capture {
             if let Some((_, id)) = self.current.take() {
                 store.finish(&id, None, Some("未收到上一命令的结束标记。"))?;
             }
-            if let Some(id) = store.begin(&marker, &self.device, manual, recovered, "command")? {
+            if let Some(id) = store.begin_with_origin(
+                &marker,
+                &self.device,
+                manual,
+                recovered,
+                "command",
+                self.origin(),
+                &self.terminal_key,
+            )? {
                 if recovered {
                     if let Some(original) = store.manual_for(&id) {
                         self.manual = original;
@@ -182,7 +198,13 @@ impl Capture {
             let (_, id) = self.current.take().unwrap();
             store.finish(&id, Some(&marker), None)?;
         } else {
-            store.recover_ended(&marker, &self.device, manual)?;
+            store.recover_ended_with_origin(
+                &marker,
+                &self.device,
+                manual,
+                self.origin(),
+                &self.terminal_key,
+            )?;
         }
         Ok(true)
     }
@@ -239,9 +261,15 @@ impl Capture {
                             command: "[终端会话输出]".into(),
                             ..context
                         };
-                        if let Some(id) =
-                            store.begin(&marker, &self.device, &self.manual, false, "session")?
-                        {
+                        if let Some(id) = store.begin_with_origin(
+                            &marker,
+                            &self.device,
+                            &self.manual,
+                            false,
+                            "session",
+                            self.origin(),
+                            &self.terminal_key,
+                        )? {
                             self.session = Some((group, id));
                             changed = true;
                         }
@@ -541,6 +569,7 @@ impl LogService {
             let initial_manual = service.manual(&device,&key);
             let mut capture = Capture {
                 device: device.clone(),
+                terminal_key: key.clone(),
                 context,
                 manual: initial_manual,
                 current: None,
@@ -807,7 +836,7 @@ mod retention_tests {
     fn quota_failure_returns_writer_ownership_for_sealing() {
         let mut store = LogStore::new(root()).unwrap();
         store.set_max_bytes(Some(4096)).unwrap();
-        let capture = Capture { device:"fixture".into(), context:None, manual:String::new(), current:None,
+        let capture = Capture { device:"fixture".into(), terminal_key:"main".into(), context:None, manual:String::new(), current:None,
             session:None, segment:0, last:None };
         let marker = Marker { kind:"begin".into(), shell:"1-1".into(), sequence:"1".into(), code:None,
             command:"synthetic-command".into(), cwd:"/fixture".into(), project_root:String::new(),

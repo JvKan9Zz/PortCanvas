@@ -454,6 +454,7 @@ struct State {
     composers: HashMap<Id, Composer>,
     runs: HashMap<Id, Run>,
     toggled: HashSet<String>,
+    drafts: HashSet<Id>,
     web_search_cancel: CancellationToken,
     tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
@@ -462,14 +463,24 @@ impl State {
     fn load(services: &Services) -> Result<Self> {
         let config = services.ai_store.config()?;
         let mut sessions = services.ai_store.sessions()?;
+        let mut drafts = HashSet::new();
         if sessions.is_empty() && config.default_channel().is_some() {
-            sessions.push(Session::new(&config));
+            let draft = Session::new(&config);
+            drafts.insert(draft.id);
+            sessions.push(draft);
         }
+        let active = sessions
+            .iter()
+            .filter(|session| session_persisted_in_sidebar(session))
+            .min_by_key(|session| (std::cmp::Reverse(session.updated_at), session.id))
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .min_by_key(|session| (std::cmp::Reverse(session.updated_at), session.id))
+            })
+            .map(|session| session.id);
         Ok(Self {
-            active: sessions
-                .iter()
-                .min_by_key(|session| (std::cmp::Reverse(session.updated_at), session.id))
-                .map(|session| session.id),
+            active,
             edit: config
                 .default_channel()
                 .cloned()
@@ -482,6 +493,7 @@ impl State {
             composers: HashMap::new(),
             runs: HashMap::new(),
             toggled: HashSet::new(),
+            drafts,
             web_search_cancel: CancellationToken::new(),
             tool_previews: VecDeque::new(),
         })
@@ -1236,9 +1248,10 @@ impl Controller {
             self.change_active(ui, id);
             return Ok(());
         }
+        // Keep new empty drafts in memory only; persist & show in sidebar once the user sends a message.
         let session = Session::new(&state.config);
-        self.services.ai_store.save_session(&session)?;
         let id = session.id;
+        state.drafts.insert(id);
         state.sessions.push(session);
         drop(state);
         self.change_active(ui, id);
@@ -1570,15 +1583,23 @@ impl Controller {
             run.cancel.cancel();
         }
         state.sessions.retain(|session| session.id != id);
+        state.drafts.remove(&id);
         state.composers.remove(&id);
         state.tool_previews.retain(|(session, _, _)| *session != id);
         if state.active == Some(id) {
             ui.set_ai_diff_open(false);
             if state.sessions.is_empty() {
                 let session = Session::new(&state.config);
+                state.drafts.insert(session.id);
                 state.sessions.push(session);
             }
-            state.active = state.sessions.first().map(|session| session.id);
+            state.active = state
+                .sessions
+                .iter()
+                .filter(|session| session_visible_in_sidebar(&state, session))
+                .min_by(|a, b| a.list_order(b))
+                .or_else(|| state.sessions.first())
+                .map(|session| session.id);
             ui.set_ai_draft(
                 state
                     .active
@@ -1611,6 +1632,10 @@ impl Controller {
         if current.channel_id != next.channel_id || current.model != next.model {
             next.telemetry = Telemetry::default();
         }
+        if state.drafts.contains(&id) && !session_persisted_in_sidebar(&next) {
+            *state.session_mut(id).unwrap() = next;
+            return Ok(());
+        }
         if let Some(Message::Assistant {
             text, reasoning, ..
         }) = next.messages.last_mut()
@@ -1630,6 +1655,7 @@ impl Controller {
         } else {
             self.services.ai_store.save_session(&next)?;
         }
+        state.drafts.remove(&id);
         *state.session_mut(id).unwrap() = next;
         Ok(())
     }
@@ -1855,6 +1881,7 @@ impl Controller {
             };
             session.messages.push(user);
             self.services.ai_store.save_session(&session)?;
+            state.drafts.remove(&id);
             *state.session_mut(id).unwrap() = session.clone();
             if let Some(index) = replace {
                 state.tool_previews.retain(|(owner, message, _)| *owner != id || *message < index);
@@ -3445,12 +3472,24 @@ fn display_path(path: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
+fn session_persisted_in_sidebar(session: &Session) -> bool {
+    session_has_history(session) || !session.title.is_empty() || session.pinned
+}
+
+fn session_visible_in_sidebar(state: &State, session: &Session) -> bool {
+    session_persisted_in_sidebar(session) || state.runs.contains_key(&session.id)
+}
+
 fn session_rows(
     state: &State,
     now: chrono::DateTime<chrono::Utc>,
     english: bool,
 ) -> Vec<AiSessionItem> {
-    let mut sessions: Vec<_> = state.sessions.iter().collect();
+    let mut sessions: Vec<_> = state
+        .sessions
+        .iter()
+        .filter(|session| session_visible_in_sidebar(state, session))
+        .collect();
     sessions.sort_by(|a, b| a.list_order(b));
     sessions
         .into_iter()
@@ -4010,8 +4049,16 @@ mod tests {
     #[test]
     fn pinning_persists_and_reorders_the_sidebar_without_changing_last_used_time() -> Result<()> {
         let config = test_channel();
-        let recent = Session::new(&config);
+        let mut recent = Session::new(&config);
+        recent.messages.push(Message::User {
+            text: "recent".into(),
+            attachments: vec![],
+        });
         let mut older = Session::new(&config);
+        older.messages.push(Message::User {
+            text: "older".into(),
+            attachments: vec![],
+        });
         older.updated_at = recent.updated_at - chrono::Duration::days(1);
         let older_id = older.id;
         let recent_id = recent.id;
@@ -4037,6 +4084,66 @@ mod tests {
         assert_eq!(stored[0].id, recent_id);
         assert!(!stored[1].pinned);
         assert_eq!(stored[1].updated_at, previous);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_new_chat_stays_hidden_from_sidebar_until_first_message() -> Result<()> {
+        let config = test_channel();
+        let mut existing = Session::new(&config);
+        existing.title = "已有对话".into();
+        existing.messages.push(Message::User {
+            text: "你好".into(),
+            attachments: vec![],
+        });
+        let existing_id = existing.id;
+        let controller = test_controller(&config, &[existing])?;
+
+        // Simulate clicking "+ 新建对话": adds an unsaved empty draft without showing it in sidebar.
+        let draft_id = {
+            let mut state = controller.state.lock().unwrap();
+            let draft = Session::new(&state.config);
+            let id = draft.id;
+            state.drafts.insert(id);
+            state.sessions.push(draft);
+            state.active = Some(id);
+            id
+        };
+        assert_eq!(controller.services.ai_store.sessions()?.len(), 1);
+        {
+            let state = controller.state.lock().unwrap();
+            let rows = session_rows(&state, chrono::Utc::now(), false);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id.as_str(), existing_id.to_string());
+            assert!(!rows[0].active);
+        }
+
+        // Changing model/settings on the empty draft keeps it in memory & hidden from sidebar.
+        controller.update_session(|session, _| {
+            session.model = "local-fixture-v2".into();
+            Ok(())
+        })?;
+        assert_eq!(controller.services.ai_store.sessions()?.len(), 1);
+        assert_eq!(
+            session_rows(&controller.state.lock().unwrap(), chrono::Utc::now(), false).len(),
+            1
+        );
+
+        // Once the user sends their first message, the draft persists and appears in sidebar.
+        {
+            let mut state = controller.state.lock().unwrap();
+            let session = state.session_mut(draft_id).unwrap();
+            session.title = "首个问题".into();
+            session.messages.push(Message::User {
+                text: "首个问题".into(),
+                attachments: vec![],
+            });
+            controller.services.ai_store.save_session(session)?;
+            let rows = session_rows(&state, chrono::Utc::now(), false);
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().any(|row| row.id.as_str() == draft_id.to_string() && row.active));
+        }
+        assert_eq!(controller.services.ai_store.sessions()?.len(), 2);
         Ok(())
     }
 

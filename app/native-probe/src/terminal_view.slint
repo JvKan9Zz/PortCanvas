@@ -13,14 +13,27 @@ export component TerminalView inherits VerticalBox {
     in property <string> active;
     in property <int> active-index:-1;
     property <length> tab-width:root.english?144px:128px;
-    property <length> tabs-width:max(0px,root.tabs.length*(root.tab-width+6px) - 6px);
+    property <bool> first-compact:root.tabs.length>0&&!root.tabs[0].closable&&root.tabs[0].custom-name=="";
+    property <length> pinned-width:root.english?104px:84px;
+    function tab-item-width(index: int) -> length {
+        return index==0&&root.first-compact?root.pinned-width:root.tab-width;
+    }
+    function tab-item-x(index: int) -> length {
+        if index<=0 {return 0px;}
+        if root.first-compact {
+            return root.pinned-width+6px+(index - 1)*(root.tab-width+6px);
+        }
+        return index*(root.tab-width+6px);
+    }
+    property <length> tabs-width:root.tabs.length==0?0px:root.first-compact?root.pinned-width+max(0,root.tabs.length - 1)*(root.tab-width+6px):root.tabs.length*(root.tab-width+6px) - 6px;
     property <bool> tabs-overflow:root.tabs-width>root.width;
     function reveal-active-tab() {
         if root.active-index>=0 {
-            let left=root.active-index*(root.tab-width+6px);
+            let left=root.tab-item-x(root.active-index);
+            let item-w=root.tab-item-width(root.active-index);
             if left < -tabs-scroll.viewport-x {tabs-scroll.viewport-x= -left;}
-            else if left+root.tab-width > -tabs-scroll.viewport-x+tabs-scroll.visible-width {
-                tabs-scroll.viewport-x=tabs-scroll.visible-width - left - root.tab-width;
+            else if left+item-w > -tabs-scroll.viewport-x+tabs-scroll.visible-width {
+                tabs-scroll.viewport-x=tabs-scroll.visible-width - left - item-w;
             }
         }
         tabs-scroll.viewport-x=max(min(0px,tabs-scroll.visible-width - root.tabs-width),min(0px,tabs-scroll.viewport-x));
@@ -84,9 +97,15 @@ export component TerminalView inherits VerticalBox {
                 width:root.tabs-width;height:36px;
                 scroll-event(event)=>{tabs-scroll.viewport-x=max(min(0px,tabs-scroll.visible-width - root.tabs-width),min(0px,tabs-scroll.viewport-x+(event.delta-x!=0px?event.delta-x:event.delta-y)));return accept;}
             HorizontalBox {padding:0px;spacing:6px;width:root.tabs-width;height:36px;
-                for tab in root.tabs:Rectangle {width:root.tab-width;horizontal-stretch:0;height:32px;border-radius:9px;border-width:1px;border-color:tab.key==root.active?AppColors.edge:transparent;background:tab.key==root.active?AppColors.field:tab-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
-                    Rectangle {x:10px;y:14px;width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
-                    tab-label:=Text {x:20px;width:parent.width - (tab.closable?52px:28px);height:parent.height;text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
+                for tab[index] in root.tabs:Rectangle {width:root.tab-item-width(index);horizontal-stretch:0;height:32px;border-radius:9px;border-width:1px;border-color:tab.key==root.active?AppColors.edge:transparent;background:tab.key==root.active?AppColors.field:tab-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
+                    if tab.closable: Rectangle {x:10px;y:14px;width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
+                    if tab.closable: Text {x:20px;width:parent.width - 52px;height:parent.height;text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
+                    if !tab.closable: HorizontalBox {x:0px;y:0px;width:parent.width;height:parent.height;padding-left:10px;padding-right:10px;padding-top:0px;padding-bottom:0px;spacing:6px;alignment:center;
+                        VerticalLayout {alignment:center;horizontal-stretch:0;
+                            Rectangle {width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
+                        }
+                        Text {text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
+                    }
                     tab-touch:=TouchArea {
                         x:0px;y:0px;width:tab.closable?parent.width - 30px:parent.width;height:parent.height;
                         enabled:root.enabled&&!root.busy;

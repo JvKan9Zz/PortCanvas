@@ -14,35 +14,48 @@ export component LogsView inherits VerticalBox {
     property <bool> has-filters:root.project-index>0||root.day-index>0||root.status-index>0;
     in property <bool> compact;in property <bool> english;in property <bool> enabled;in property <bool> loading;
     in property <[string]> projects;in property <[string]> days;
-    in-out property <int> project-index;in-out property <int> day-index;in-out property <int> status-index;
+    in-out property <int> origin-index;in-out property <int> project-index;in-out property <int> day-index;in-out property <int> status-index;
     in property <[LogRow]> rows;in property <bool> selectable;in-out property <bool> all-checked;in property <int> checked;
     in property <bool> back;in property <bool> next;in property <string> summary;
     in property <string> notice;in property <string> message;in property <string> error;
     in property <bool> selected;in property <bool> reading;in property <string> command;in property <string> output;in property <string> warning;in property <string> file;
     in property <[LogFact]> left-facts;in property <[LogFact]> right-facts;
     pure callback tr(string,bool)->string;
-    callback filter(int,int,int);callback refresh();callback select(string);callback toggle(string,bool);callback all(bool);callback page(bool);callback remove();callback open();
+    callback filter(int,int,int,int);callback refresh();callback select(string);callback toggle(string,bool);callback all(bool);callback page(bool);callback remove();callback open();
     padding:0px;spacing:12px;min-width:0px;
-    HorizontalBox {padding:0px;spacing:10px;vertical-stretch:0;
-        VerticalBox {padding:0px;spacing:6px;horizontal-stretch:0;preferred-width:root.compact?130px:230px;
-            Text {text:root.tr("项目",root.english);font-size:11px;color:AppColors.muted;}
-            SelectBox {accessible-label:root.tr("日志项目",root.english);model:root.projects;current-index<=>root.project-index;enabled:root.enabled;selected(i)=>{root.project-index=i;root.filter(i,root.day-index,root.status-index);}}
+    HorizontalBox {padding:0px;spacing:root.compact?8px:10px;vertical-stretch:0;
+        SelectBox {
+            horizontal-stretch:0;preferred-width:root.compact?104px:164px;
+            accessible-label:root.tr("日志来源",root.english);
+            model:[root.tr("用户日志",root.english),root.tr("AI 日志",root.english),root.tr("全部日志",root.english)];
+            current-index<=>root.origin-index;enabled:root.enabled;
+            selected(i)=>{root.origin-index=i;root.project-index=0;root.day-index=0;root.filter(i,0,0,root.status-index);}
         }
-        VerticalBox {padding:0px;spacing:6px;horizontal-stretch:0;preferred-width:root.compact?130px:230px;
-            Text {text:root.tr("日期",root.english);font-size:11px;color:AppColors.muted;}
-            SelectBox {accessible-label:root.tr("日志日期",root.english);model:root.days;current-index<=>root.day-index;enabled:root.enabled;selected(i)=>{root.day-index=i;root.filter(root.project-index,i,root.status-index);}}
+        SelectBox {
+            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            accessible-label:root.tr("日志项目",root.english);
+            model:root.projects;current-index<=>root.project-index;enabled:root.enabled;
+            selected(i)=>{root.project-index=i;root.filter(root.origin-index,i,root.day-index,root.status-index);}
         }
-        VerticalBox {padding:0px;spacing:6px;horizontal-stretch:0;preferred-width:root.compact?130px:230px;
-            Text {text:root.tr("状态",root.english);font-size:11px;color:AppColors.muted;}
-            SelectBox {accessible-label:root.tr("日志状态",root.english);model:[root.tr("全部状态",root.english),root.tr("记录中",root.english),root.tr("命令成功",root.english),root.tr("命令失败",root.english),root.tr("记录中断",root.english),root.tr("写入失败",root.english),root.tr("会话记录",root.english)];current-index<=>root.status-index;enabled:root.enabled;selected(i)=>{root.status-index=i;root.filter(root.project-index,root.day-index,i);}}
+        SelectBox {
+            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            accessible-label:root.tr("日志日期",root.english);
+            model:root.days;current-index<=>root.day-index;enabled:root.enabled;
+            selected(i)=>{root.day-index=i;root.filter(root.origin-index,root.project-index,i,root.status-index);}
         }
-        Rectangle {width:clear-button.preferred-width;horizontal-stretch:0;background:transparent;
-            clear-button:=ActionButton {y:parent.height - self.height;text:root.tr("清理所选",root.english);danger:true;icon:@image-url("icons/trash.svg");has-icon:true;enabled:root.enabled&&root.checked>0;clicked=>{root.remove();}}
+        SelectBox {
+            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            accessible-label:root.tr("日志状态",root.english);
+            model:[root.tr("全部状态",root.english),root.tr("记录中",root.english),root.tr("命令成功",root.english),root.tr("命令失败",root.english),root.tr("记录中断",root.english),root.tr("写入失败",root.english),root.tr("会话记录",root.english)];
+            current-index<=>root.status-index;enabled:root.enabled;
+            selected(i)=>{root.status-index=i;root.filter(root.origin-index,root.project-index,root.day-index,i);}
+        }
+        VerticalLayout {alignment:center;horizontal-stretch:0;
+            ActionButton {text:root.tr("清理所选",root.english);danger:true;icon:@image-url("icons/trash.svg");has-icon:true;enabled:root.enabled&&root.checked>0;clicked=>{root.remove();}}
         }
         Rectangle {background:transparent;horizontal-stretch:1;}
     }
     if root.notice!="":Text {text:root.notice;color:AppColors.muted;wrap:word-wrap;vertical-stretch:0;}
-    if root.message!="":Text {text:root.message;color:AppColors.muted;wrap:word-wrap;vertical-stretch:0;}
     if root.error!="":Text {text:root.error;color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
     body:=Rectangle {background:transparent;min-height:180px;
         Rectangle {x:0px;y:0px;width:root.compact?parent.width:parent.width*root.split - 7px;height:root.compact?parent.height*root.split - 7px:parent.height;background:AppColors.card;border-radius:16px;border-width:1px;border-color:AppColors.edge;clip:true;
@@ -60,10 +73,10 @@ export component LogsView inherits VerticalBox {
                                 Image {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:22px;height:22px;source:@image-url("icons/logs.svg");colorize:AppColors.accent;}
                             }
                         }
-                        Text {text:root.tr(root.has-filters?"未找到匹配日志":"暂无日志",root.english);color:AppColors.ink;font-size:15px;font-weight:AppColors.bold-weight;horizontal-alignment:center;vertical-stretch:0;}
-                        Text {text:root.tr(root.has-filters?"当前筛选条件下没有日志记录，可调整条件或重置筛选。":"在终端或一键启动运行程序后，本机运行日志会自动记录在这里。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
+                        Text {text:root.tr(root.has-filters?"未找到匹配日志":root.origin-index==1?"暂无 AI 日志":"暂无日志",root.english);color:AppColors.ink;font-size:15px;font-weight:AppColors.bold-weight;horizontal-alignment:center;vertical-stretch:0;}
+                        Text {text:root.tr(root.has-filters?"当前筛选条件下没有日志记录，可调整条件或重置筛选。":root.origin-index==1?"AI 助手在「AI 终端」执行命令后，相关运行日志会自动记录在这里。":"在终端或一键启动运行程序后，本机运行日志会自动记录在这里。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
                         if root.has-filters:HorizontalBox {padding-top:4px;alignment:center;vertical-stretch:0;
-                            ActionButton {text:root.tr("重置筛选",root.english);icon:@image-url("icons/restart.svg");has-icon:true;enabled:root.enabled;clicked=>{root.project-index=0;root.day-index=0;root.status-index=0;root.filter(0,0,0);}}
+                            ActionButton {text:root.tr("重置筛选",root.english);icon:@image-url("icons/restart.svg");has-icon:true;enabled:root.enabled;clicked=>{root.project-index=0;root.day-index=0;root.status-index=0;root.filter(root.origin-index,0,0,0);}}
                         }
                     }
                 }

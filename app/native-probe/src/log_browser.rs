@@ -38,7 +38,10 @@ impl Browser {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            query: Query::default(),
+            query: Query {
+                origin: "user".into(),
+                ..Default::default()
+            },
             page: Page::default(),
             history: Vec::new(),
             checked: BTreeSet::new(),
@@ -69,11 +72,16 @@ impl Browser {
         self.detail_version = detail_version;
         self.reload = loading;
     }
-    pub fn filters(&mut self, project: String, day: String, status: String) -> bool {
-        if self.query.project == project && self.query.day == day && self.query.status == status {
+    pub fn filters(&mut self, origin: String, project: String, day: String, status: String) -> bool {
+        if self.query.origin == origin
+            && self.query.project == project
+            && self.query.day == day
+            && self.query.status == status
+        {
             return false;
         }
         self.query = Query {
+            origin,
             project,
             day,
             status,
@@ -275,7 +283,7 @@ mod tests {
         assert!(browser.back());
         load(&mut browser, &mut store);
         assert_eq!(browser.page.records[0]["project"]["name"], "设置");
-        assert!(browser.filters(String::new(), String::new(), "failed".into()));
+        assert!(browser.filters("user".into(), String::new(), String::new(), "failed".into()));
         load(&mut browser, &mut store);
         assert_eq!(browser.page.total, 1);
         assert_eq!(browser.page.records[0]["command"], "合成日志 3");
@@ -293,7 +301,7 @@ mod tests {
         let mut browser = Browser::new(root.clone());
         let (old, query) = browser.begin_page().unwrap();
         assert!(browser.begin_page().is_none());
-        browser.filters(String::new(), String::new(), "failed".into());
+        browser.filters("user".into(), String::new(), String::new(), "failed".into());
         assert!(!browser.finish_page(
             old,
             Some(serde_json::from_value(store.list(query).unwrap()).unwrap())
@@ -334,6 +342,38 @@ mod tests {
         browser.finish_detail(ticket, Some(store.detail(&active).unwrap()));
         assert!(browser.selected_running());
         store.close("fixture end").unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn default_origin_shows_user_logs_only_and_switches_to_ai_logs() {
+        let (root, mut store) = fixture();
+        let user_id = store
+            .begin_with_origin(&marker(1), "fixture", "", false, "command", "user", "main")
+            .unwrap()
+            .unwrap();
+        store.finish(&user_id, Some(&marker(1)), None).unwrap();
+        let ai_id = store
+            .begin_with_origin(&marker(2), "fixture", "", false, "command", "ai", "ai")
+            .unwrap()
+            .unwrap();
+        store.finish(&ai_id, Some(&marker(2)), None).unwrap();
+
+        let mut browser = Browser::new(root.clone());
+        assert_eq!(browser.query.origin, "user");
+        load(&mut browser, &mut store);
+        assert_eq!(browser.page.total, 1);
+        assert_eq!(browser.page.records[0]["id"], user_id);
+
+        assert!(browser.filters("ai".into(), String::new(), String::new(), String::new()));
+        load(&mut browser, &mut store);
+        assert_eq!(browser.page.total, 1);
+        assert_eq!(browser.page.records[0]["id"], ai_id);
+
+        assert!(browser.filters(String::new(), String::new(), String::new(), String::new()));
+        load(&mut browser, &mut store);
+        assert_eq!(browser.page.total, 2);
+
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
