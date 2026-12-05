@@ -262,6 +262,10 @@ impl Controller {
             }
         });
         ui.on_terminal_close_tab({let c=this.clone();move|key|c.action_for("remove",Some(key.as_str()))});
+        ui.on_terminal_rename_tab({
+            let c = this.clone();
+            move |key, name| c.rename_tab(key.as_str(), name.as_str())
+        });
         ui.on_terminal_action({
             let c = this.clone();
             move |action| c.action(action.as_str())
@@ -584,18 +588,31 @@ impl Controller {
             .iter()
             .map(|(key, p)| (key, p.number))
             .collect::<Vec<_>>();
-        tabs.sort_by_key(|(_, n)| *n);
+        tabs.sort_by_key(|(key, n)| (key.as_str() != portcanvas_core::terminal_pool::AI_TAB_KEY, *n));
         ui.set_terminal_active_index(tabs.iter().position(|(key, _)| **key == s.active).map_or(-1, |i| i as i32));
         let rows = tabs.into_iter()
-                .map(|(key, n)| TerminalTab {
-                    key: key.as_str().into(),
-                    title: if key == portcanvas_core::terminal_pool::AI_TAB_KEY {
+                .map(|(key, n)| {
+                    let is_ai = key == portcanvas_core::terminal_pool::AI_TAB_KEY;
+                    let default_title = if is_ai {
                         text("AI 终端", ui.get_english())
                     } else {
                         format!("{} {n}", text("终端", ui.get_english()))
+                    };
+                    let pane = s.panes.get(key);
+                    let custom_name = pane.and_then(|p| p.name.clone()).unwrap_or_default();
+                    let title = if custom_name.is_empty() {
+                        default_title.clone()
+                    } else {
+                        custom_name.clone()
+                    };
+                    TerminalTab {
+                        key: key.as_str().into(),
+                        title: title.into(),
+                        custom_name: custom_name.into(),
+                        default_title: default_title.into(),
+                        online: pane.is_some_and(|p| p.phase == "connected"),
+                        closable: !is_ai,
                     }
-                    .into(),
-                    online:s.panes.get(key).is_some_and(|p|p.phase=="connected"),
                 })
                 .collect::<Vec<_>>();
         // A selection-only update must keep the focused tab item alive.
@@ -905,6 +922,23 @@ impl Controller {
             }
         }
     }
+    fn rename_tab(&self, key: &str, name: &str) {
+        let Some(ui) = self.weak.upgrade() else {
+            return;
+        };
+        if ui.get_dialog_kind() != 0 || ui.get_terminal_busy() {
+            return;
+        }
+        ui.set_terminal_error("".into());
+        let device = self.state.borrow().device.clone();
+        if device.is_empty() {
+            return;
+        }
+        match self.services.terminal.rename(key, name, Some(&device)) {
+            Ok(_) => self.reload(),
+            Err(e) => self.error(&e.to_string()),
+        }
+    }
     fn action(&self,action:&str){self.action_for(action,None);}
     fn action_for(&self, action: &str,target:Option<&str>) {
         let Some(ui) = self.weak.upgrade() else {
@@ -926,6 +960,9 @@ impl Controller {
         let (key, device) = (target.map(str::to_owned).unwrap_or_else(||s.active.clone()), s.device.clone());
         let (cols, rows) = s.dimensions();
         drop(s);
+        if action == "remove" && key == portcanvas_core::terminal_pool::AI_TAB_KEY {
+            return;
+        }
         if matches!(action, "reset" | "remove") {
             *self.pending.borrow_mut() = Some((key, device, action == "remove"));
             ui.set_dialog_title(

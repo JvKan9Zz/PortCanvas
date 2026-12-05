@@ -87,6 +87,30 @@ async fn native_vt_over_shared_ssh_preserves_tabs_modes_resize_and_reconnect() -
         .as_str()
         .unwrap()
         .to_string();
+    let renamed = services.terminal.rename(&key, "雷达调试", Some(&device))?;
+    assert!(renamed["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tab| tab["key"] == key && tab["name"] == "雷达调试" && tab["title"] == "雷达调试" && tab["closable"] == true));
+    let _ai = services.terminal.ensure_ai(Some(&device))?;
+    let with_ai = services.terminal.list()?;
+    assert!(with_ai["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tab| tab["key"] == "ai" && tab["number"] == 0 && tab["closable"] == false));
+    assert!(services
+        .terminal
+        .remove("ai", Some(&device))
+        .await
+        .is_err());
+    let cleared = services.terminal.rename(&key, "   ", Some(&device))?;
+    assert!(cleared["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tab| tab["key"] == key && tab["name"] == "" && tab["title"] == "终端 2"));
     let two = services.terminal.get(&key, Some(&device))?;
     let a = Arc::new(Mutex::new(Terminal::new(80, 24)));
     let b = Arc::new(Mutex::new(Terminal::new(80, 24)));
@@ -193,10 +217,20 @@ async fn native_vt_over_shared_ssh_preserves_tabs_modes_resize_and_reconnect() -
         .values()
         .all(|v| *v == 1));
     services.terminal.remove(&key, Some(&device)).await?;
-    assert_eq!(
-        services.terminal.list()?["tabs"].as_array().unwrap().len(),
-        1
-    );
+    let after_remove = services.terminal.list()?;
+    let remaining_tabs = after_remove["tabs"].as_array().unwrap();
+    assert_eq!(remaining_tabs.len(), 2);
+    assert!(remaining_tabs.iter().any(|tab| tab["key"] == "main"));
+    assert!(remaining_tabs.iter().any(|tab| tab["key"] == "ai"));
+    // Creating a new terminal now reuses slot 2 rather than jumping to 3.
+    let recreated = services.terminal.create(Some(&device))?;
+    let recreated_key = recreated["key"].as_str().unwrap().to_string();
+    assert!(recreated["catalog"]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tab| tab["key"] == recreated_key && tab["number"] == 2 && tab["title"] == "终端 2"));
+    services.terminal.remove(&recreated_key, Some(&device)).await?;
     assert_eq!(one.snapshot()["phase"], "connected");
     assert_eq!(services.logs.terminal_snapshot("main")["phase"], "ready");
     one.reset(false).await?;

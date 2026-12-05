@@ -77,7 +77,7 @@ fn full_import_preserves_new_preferences_opaque_tabs_and_exact_rollback() {
     f.save(false, FILES[3], json!({"futureCatalog":true,"devices":{DEVICE:[{"key":"main","number":1,"futureTab":"kept"}]}}));
     f.media(false, VIDEO, b"old-target-video");
     f.save(true, FILES[2], json!({"language":"en","appearance":"dark","glassOpacity":0,"backgroundImage":IMAGE,"backgroundCrop":{"x":0.1,"y":0.2,"width":0.8,"height":0.7},"futureSetting":{"x":1}}));
-    f.save(true, FILES[3], json!({"devices":{DEVICE:[{"key":"main","number":1,"futureTab":"kept"},{"key":TAB,"number":2,"futureTab":"imported"}]}}));
+    f.save(true, FILES[3], json!({"devices":{DEVICE:[{"key":"main","number":1,"name":"主控调试","futureTab":"kept"},{"key":TAB,"number":2,"name":"日志观察","futureTab":"imported"}]}}));
     let mut image = b"\x89PNG\r\n\x1a\n".to_vec(); image.resize(11*1024*1024, 73);
     f.media(true, IMAGE, &image);
     let before = FILES.map(|name| fs::read(f.target.join(name)).unwrap());
@@ -89,7 +89,9 @@ fn full_import_preserves_new_preferences_opaque_tabs_and_exact_rollback() {
     assert_eq!(p["backgroundVolume"], 17); assert_eq!(p["futureSetting"]["x"], 1);
     assert_eq!(p["backgroundCrop"]["futureCrop"], true);
     let t = raw(&f.target.join(FILES[3]));
+    assert_eq!(t["devices"][DEVICE][0]["name"], "主控调试");
     assert_eq!(t["devices"][DEVICE][1]["key"], TAB);
+    assert_eq!(t["devices"][DEVICE][1]["name"], "日志观察");
     assert_eq!(t["devices"][DEVICE][1]["futureTab"], "imported"); assert_eq!(t["futureCatalog"], true);
     assert_eq!(fs::read(f.target.join("backgrounds").join(IMAGE)).unwrap(), image);
     for (index, name) in FILES.iter().enumerate() { assert_eq!(fs::read(f.source.join(name)).unwrap(), source[index]); }

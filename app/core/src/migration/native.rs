@@ -42,13 +42,15 @@ pub(super) fn merge_preferences(input: Option<&[u8]>, before: Option<&[u8]>) -> 
     Ok(bytes)
 }
 
+const TAB_FIELDS: &[&str] = &["key", "number", "name"];
+
 pub(super) fn terminals(bytes: &[u8]) -> Result<Value> {
     crate::terminal_pool::validate_catalog(bytes)?;
     let raw: Value = serde_json::from_slice(bytes)?;
     extensions::extra(&raw, &["devices"])?;
     for tabs in raw["devices"].as_object().context("终端设备列表无效。")?.values() {
         for tab in tabs.as_array().context("终端列表无效。")? {
-            extensions::extra(tab, &["key", "number"])?;
+            extensions::extra(tab, TAB_FIELDS)?;
         }
     }
     Ok(raw)
@@ -66,12 +68,20 @@ pub(super) fn merge_terminals(input: Option<&[u8]>, before: Option<&[u8]>) -> Re
             let current = devices.entry(device.clone()).or_insert(json!([])).as_array_mut().unwrap();
             for tab in tabs.as_array().unwrap() {
                 if let Some(existing) = current.iter_mut().find(|t| t["key"] == tab["key"]) {
-                    if existing["number"] != tab["number"] { bail!("终端编号冲突，未覆盖现有列表。"); }
-                    let mut extra = extensions::extra(existing, &["key", "number"])?;
-                    extensions::combine(&mut extra, extensions::extra(tab, &["key", "number"])?)?;
-                    existing.as_object_mut().unwrap().extend(extra);
+                    let is_ai = existing["key"] == crate::terminal_pool::AI_TAB_KEY;
+                    if !is_ai && existing["number"] != tab["number"] { bail!("终端编号冲突，未覆盖现有列表。"); }
+                    let mut extra = extensions::extra(existing, TAB_FIELDS)?;
+                    extensions::combine(&mut extra, extensions::extra(tab, TAB_FIELDS)?)?;
+                    let object = existing.as_object_mut().unwrap();
+                    if let Some(name) = tab.get("name").filter(|value| !value.is_null()) {
+                        object.insert("name".into(), name.clone());
+                    }
+                    object.extend(extra);
                 } else {
-                    if current.iter().any(|t| t["number"] == tab["number"]) { bail!("终端编号冲突，未覆盖现有列表。"); }
+                    let is_ai = tab["key"] == crate::terminal_pool::AI_TAB_KEY;
+                    if !is_ai && current.iter().any(|t| t["key"] != crate::terminal_pool::AI_TAB_KEY && t["number"] == tab["number"]) {
+                        bail!("终端编号冲突，未覆盖现有列表。");
+                    }
                     current.push(tab.clone());
                 }
             }
