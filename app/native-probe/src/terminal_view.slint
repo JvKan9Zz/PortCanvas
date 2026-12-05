@@ -3,12 +3,34 @@ import {ActionButton,ActionButton as Button,ActivityIndicator,AppColors} from "a
 import {DesktopTool} from "desktop_tool.slint";
 import {CommandEditor} from "command_editor.slint";
 import {FormInput} from "form_input.slint";
-component TerminalTool inherits DesktopTool { surfaced:true; }
+component TerminalTool inherits DesktopTool { surfaced:true; icon-only-width:36px; min-width:36px; }
+component ShimmerBar inherits Rectangle {
+    in property <float> sweep:0;
+    in property <color> base-color:AppColors.dark?#ffffff14:#536d8b1a;
+    in property <color> sheen-color:#ffffff;
+    in property <float> sheen-alpha:AppColors.dark?0.20:0.62;
+    clip:true;
+    background:root.base-color;
+    Rectangle {
+        visible:AppColors.motion;
+        x:(parent.width + self.width)*root.sweep - self.width;
+        y:0px;
+        width:max(56px,parent.width*0.42);
+        height:parent.height;
+        background:@linear-gradient(108deg,
+            root.sheen-color.with-alpha(0.0) 0%,
+            root.sheen-color.with-alpha(root.sheen-alpha*0.35) 32%,
+            root.sheen-color.with-alpha(root.sheen-alpha) 50%,
+            root.sheen-color.with-alpha(root.sheen-alpha*0.35) 68%,
+            root.sheen-color.with-alpha(0.0) 100%
+        );
+    }
+}
 export struct TerminalCell { column:int,row:int,text:string,ink:color,paper:color,wide:bool,bold:bool,underline:bool }
 export struct TerminalTab {key:string,title:string,custom-name:string,default-title:string,online:bool,closable:bool}
 export struct CompletionRow {label:string}
-export component TerminalView inherits VerticalBox {
-    padding:0px;spacing:8px;
+export component TerminalView inherits Rectangle {
+    background:transparent;
     in property <[TerminalTab]> tabs;
     in property <string> active;
     in property <int> active-index:-1;
@@ -62,6 +84,8 @@ export component TerminalView inherits VerticalBox {
     in property <bool> log-error;
     in property <bool> connected;
     in property <bool> busy;
+    in property <bool> loading:false;
+    in property <bool> drawer-visible:true;
     in property <bool> sending;
     in property <bool> enabled:true;
     in property <bool> english;
@@ -82,8 +106,35 @@ export component TerminalView inherits VerticalBox {
     callback editor-key(string,bool,bool,bool,bool)->bool;callback editor-focused(bool);callback choose-completion(int);
     callback connect-device();callback configure-program();callback run-program();
     property <bool> live:root.connected&&root.phase=="connected"&&!root.busy&&root.enabled;
+    property <bool> panel-skeleton:root.loading&&root.tabs.length==0;
+    property <bool> viewport-skeleton:root.loading||root.phase=="connecting"||root.busy;
+    property <bool> skeleton-active:root.panel-skeleton||root.viewport-skeleton;
+    property <int> shimmer-step:0;
+    property <float> shimmer-sweep:min(1.0,root.shimmer-step/44.0);
+    changed skeleton-active=>{if !root.skeleton-active{root.shimmer-step=0;}}
+    Timer {
+        interval:24ms;
+        running:root.drawer-visible&&root.skeleton-active&&AppColors.motion;
+        triggered=>{root.shimmer-step=root.shimmer-step>=58?0:root.shimmer-step+1;}
+    }
+    function scroll-tabs(dx: length, dy: length) {
+        tabs-scroll.viewport-x=max(
+            min(0px,tabs-scroll.visible-width - root.tabs-width),
+            min(0px,tabs-scroll.viewport-x+(dx!=0px?dx:dy))
+        );
+    }
+    property <bool> show-tool-labels:root.width>=(root.english?460px:380px);
+    property <bool> actions-open:false;
+    changed enabled=>{if !root.enabled{root.actions-open=false;actions-popup.close();}}
+    property <bool> completions-visible:root.completion-loading||root.completions.length>0;
+    property <float> completion-phase:root.completions-visible?1:0;
+    animate completion-phase {duration:AppColors.motion?140ms:0ms;}
+    VerticalBox {
+        visible:!root.panel-skeleton;
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        padding:0px;spacing:8px;
     HorizontalBox {visible:root.tabs.length>0;padding:0px;spacing:0px;height:root.tabs.length>0?36px:0px;vertical-stretch:0;
-        DesktopTool {visible:root.tabs-overflow;width:root.tabs-overflow?28px:0px;height:32px;show-text:false;label:root.tr("向前浏览终端",root.english);icon:@image-url("icons/chevron-right.svg");icon-angle:180deg;enabled:root.enabled&&tabs-scroll.viewport-x<0px;clicked=>{tabs-scroll.viewport-x=min(0px,tabs-scroll.viewport-x+max(root.tab-width+6px,tabs-scroll.visible-width - root.tab-width));}}
+        if root.tabs-overflow: DesktopTool {width:28px;height:32px;y:2px;icon-only-width:28px;show-text:false;label:root.tr("向前浏览终端",root.english);icon:@image-url("icons/chevron-right.svg");icon-angle:180deg;enabled:root.enabled&&tabs-scroll.viewport-x<0px;clicked=>{tabs-scroll.viewport-x=min(0px,tabs-scroll.viewport-x+max(root.tab-width+6px,tabs-scroll.visible-width - root.tab-width));}}
         tabs-keys:=FocusScope {horizontal-stretch:1;min-width:0px;preferred-width:0px;enabled:root.enabled&&!root.busy;key-pressed(event)=>{
             if root.active-index<0{return reject;}
             if event.text==Key.LeftArrow{root.select-tab(root.tabs[max(0,root.active-index - 1)].key);return accept;}
@@ -94,21 +145,36 @@ export component TerminalView inherits VerticalBox {
         tabs-scroll:=ScrollView {width:parent.width;height:36px;viewport-width:root.tabs-width;viewport-height:36px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
             changed visible-width=>{root.reveal-active-tab();}
             TouchArea {
-                width:root.tabs-width;height:36px;
-                scroll-event(event)=>{tabs-scroll.viewport-x=max(min(0px,tabs-scroll.visible-width - root.tabs-width),min(0px,tabs-scroll.viewport-x+(event.delta-x!=0px?event.delta-x:event.delta-y)));return accept;}
-            HorizontalBox {padding:0px;spacing:6px;width:root.tabs-width;height:36px;
-                for tab[index] in root.tabs:Rectangle {width:root.tab-item-width(index);horizontal-stretch:0;height:32px;border-radius:9px;border-width:1px;border-color:tab.key==root.active?AppColors.edge:transparent;background:tab.key==root.active?AppColors.field:tab-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
-                    if tab.closable: Rectangle {x:10px;y:14px;width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
-                    if tab.closable: Text {x:20px;width:parent.width - 52px;height:parent.height;text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
-                    if !tab.closable: HorizontalBox {x:0px;y:0px;width:parent.width;height:parent.height;padding-left:10px;padding-right:10px;padding-top:0px;padding-bottom:0px;spacing:6px;alignment:center;
+                x:0px;y:0px;width:max(tabs-scroll.visible-width,root.tabs-width);height:36px;
+                scroll-event(event)=>{root.scroll-tabs(event.delta-x,event.delta-y);return accept;}
+            }
+            HorizontalLayout {x:0px;y:2px;padding:0px;spacing:6px;width:root.tabs-width;height:32px;alignment:start;
+                for tab[index] in root.tabs:tab-rect:=Rectangle {
+                    property <bool> is-active:tab.key==root.active;
+                    property <bool> close-hovered:false;
+                    property <bool> tab-hovered:tab-touch.has-hover||self.close-hovered;
+                    width:root.tab-item-width(index);horizontal-stretch:0;height:32px;
+                    border-radius:9px;border-width:1px;
+                    border-color:self.is-active?AppColors.edge:self.tab-hovered?AppColors.edge.with-alpha(0.55):AppColors.edge.with-alpha(0);
+                    background:self.is-active?AppColors.field:self.tab-hovered?AppColors.field.with-alpha(AppColors.dark?0.65:0.62):AppColors.field.with-alpha(0);
+                    animate background,border-color {duration:AppColors.motion?140ms:0ms;}
+                    HorizontalLayout {
+                        x:0px;y:0px;width:parent.width;height:parent.height;
+                        padding-left:10px;padding-right:tab.closable?30px:10px;padding-top:0px;padding-bottom:0px;
+                        spacing:6px;alignment:tab.closable?start:center;
                         VerticalLayout {alignment:center;horizontal-stretch:0;
                             Rectangle {width:4px;height:4px;border-radius:3px;background:tab.online?#4f9e7d:AppColors.muted.with-alpha(0.45);}
                         }
-                        Text {text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;}
+                        Text {
+                            horizontal-stretch:tab.closable?1:0;
+                            text:tab.title;font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;
+                        }
                     }
                     tab-touch:=TouchArea {
                         x:0px;y:0px;width:tab.closable?parent.width - 30px:parent.width;height:parent.height;
                         enabled:root.enabled&&!root.busy;
+                        mouse-cursor:pointer;
+                        scroll-event(event)=>{root.scroll-tabs(event.delta-x,event.delta-y);return accept;}
                         clicked=>{tabs-keys.focus();root.select-tab(tab.key);}
                         double-clicked=>{if root.connected{root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);}}
                         pointer-event(event)=>{
@@ -117,29 +183,33 @@ export component TerminalView inherits VerticalBox {
                             }
                         }
                     }
-                    if tab.closable: DesktopTool {x:parent.width - 30px;width:30px;height:32px;show-text:false;label:root.tr("关闭终端",root.english)+" "+tab.title;icon:@image-url("icons/close.svg");enabled:root.enabled&&root.connected&&!root.busy;clicked=>{root.close-tab(tab.key);}}
+                    if tab.closable: DesktopTool {x:parent.width - 30px;width:30px;height:32px;icon-only-width:30px;show-text:false;label:root.tr("关闭终端",root.english)+" "+tab.title;icon:@image-url("icons/close.svg");enabled:root.enabled&&root.connected&&!root.busy;hover-changed(h)=>{tab-rect.close-hovered=h;}clicked=>{root.close-tab(tab.key);}}
                     forward-focus:tabs-keys;accessible-role:button;accessible-label:tab.title;accessible-checkable:true;accessible-checked:tab.key==root.active;accessible-action-default=>{tabs-keys.focus();root.select-tab(tab.key);}
                 }
             }
-            }
         }
         }
-        DesktopTool {visible:root.tabs-overflow;width:root.tabs-overflow?28px:0px;height:32px;show-text:false;label:root.tr("向后浏览终端",root.english);icon:@image-url("icons/chevron-right.svg");enabled:root.enabled&&tabs-scroll.viewport-x>tabs-scroll.visible-width - root.tabs-width;clicked=>{tabs-scroll.viewport-x=max(tabs-scroll.visible-width - root.tabs-width,tabs-scroll.viewport-x - max(root.tab-width+6px,tabs-scroll.visible-width - root.tab-width));}}
+        if root.tabs-overflow: DesktopTool {width:28px;height:32px;y:2px;icon-only-width:28px;show-text:false;label:root.tr("向后浏览终端",root.english);icon:@image-url("icons/chevron-right.svg");enabled:root.enabled&&tabs-scroll.viewport-x>tabs-scroll.visible-width - root.tabs-width;clicked=>{tabs-scroll.viewport-x=max(tabs-scroll.visible-width - root.tabs-width,tabs-scroll.viewport-x - max(root.tab-width+6px,tabs-scroll.visible-width - root.tab-width));}}
     }
-    property <bool> actions-open:false;
-    changed enabled=>{if !root.enabled{root.actions-open=false;actions-popup.close();}}
-    property <bool> completions-visible:root.completion-loading||root.completions.length>0;
-    property <float> completion-phase:root.completions-visible?1:0;
-    animate completion-phase {duration:AppColors.motion?140ms:0ms;}
     HorizontalBox {padding:0px;spacing:6px;height:36px;vertical-stretch:0;
-        ActionButton {horizontal-stretch:1;preferred-width:0px;primary:root.phase!="connected";busy:root.phase=="connecting";text:root.tr(!root.connected?(root.width<420px?"连接":"连接设备"):root.phase=="connected"?"断开":root.phase=="connecting"?(root.width<420px?"取消":"取消连接"):(root.width<420px?"连接":"连接终端"),root.english);enabled:root.enabled&&!root.busy&&(!root.connected||root.active!="");clicked=>{if !root.connected{root.connect-device();}else{root.resize-grid(grid.columns,grid.rows);root.action(root.phase=="connected"||root.phase=="connecting"?"stop":"start");}}}
-        TerminalTool {height:36px;show-text:root.width>=420px;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("reset");}}
-        TerminalTool {height:36px;show-text:root.width>=420px;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!="";clicked=>{root.action("clear");}}
-        TerminalTool {width:32px;height:36px;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.live&&!root.sending;clicked=>{root.run-program();}}
-        TerminalTool {width:32px;height:36px;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
-        Rectangle {width:32px;height:36px;horizontal-stretch:0;
-            TerminalTool {width:parent.width;height:36px;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:root.width<420px?@image-url("icons/more.svg"):@image-url("icons/chevron.svg");icon-angle:root.width<420px?0deg:root.actions-open?180deg:0deg;enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
-            actions-popup:=PopupWindow {x:0px;y:40px;width:180px;height:228px;forward-focus:menu-keys;
+        ActionButton {
+            horizontal-stretch:0;
+            min-width:root.width<340px?(root.english?78px:72px):(root.english?92px:84px);
+            preferred-width:root.phase=="connecting"?(root.english?112px:98px):root.width<340px?(root.english?82px:76px):(root.english?98px:88px);
+            primary:root.phase!="connected";
+            busy:root.phase=="connecting";
+            text:root.tr(!root.connected?"连接":root.phase=="connected"?"断开":root.phase=="connecting"?"取消":"连接",root.english);
+            enabled:root.enabled&&!root.busy&&(!root.connected||root.active!="");
+            clicked=>{if !root.connected{root.connect-device();}else{root.resize-grid(grid.columns,grid.rows);root.action(root.phase=="connected"||root.phase=="connecting"?"stop":"start");}}
+        }
+        Rectangle {background:transparent;horizontal-stretch:1;min-width:0px;}
+        TerminalTool {height:36px;show-text:root.show-tool-labels;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("reset");}}
+        TerminalTool {height:36px;show-text:root.show-tool-labels;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!="";clicked=>{root.action("clear");}}
+        TerminalTool {width:36px;height:36px;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.live&&!root.sending;clicked=>{root.run-program();}}
+        TerminalTool {width:36px;height:36px;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
+        Rectangle {width:36px;height:36px;horizontal-stretch:0;
+            TerminalTool {width:parent.width;height:36px;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:@image-url("icons/more.svg");enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
+            actions-popup:=PopupWindow {x:parent.width - 180px;y:40px;width:180px;height:228px;forward-focus:menu-keys;
                 Rectangle {border-radius:13px;background:AppColors.surface;border-width:1px;border-color:AppColors.edge;drop-shadow-offset-y:6px;drop-shadow-blur:24px;drop-shadow-color:#223a661f;}
                 menu-keys:=FocusScope {focus-changed-event=>{if !self.has-focus{root.actions-open=false;}}key-pressed(event)=>{if event.text==Key.Escape{actions-popup.close();root.actions-open=false;return accept;}return reject;}
                     VerticalBox {padding:6px;spacing:0px;
@@ -159,8 +229,8 @@ export component TerminalView inherits VerticalBox {
         status-label:=Text {x:22px;y:8px;width:parent.width - 34px;height:self.preferred-height;text:root.error!=""?root.error:root.log-error?root.log-status:root.tr(root.status,root.english);color:root.error!=""||root.log-error?AppColors.danger:AppColors.muted;font-size:12px;wrap:word-wrap;}
     }
     Rectangle {
-        min-height:120px;background:#181c24;border-radius:13px;
-        border-width:1px;border-color:#53657f;
+        min-height:120px;vertical-stretch:1;background:#181c24;border-radius:13px;
+        border-width:1px;border-color:#53657f;clip:true;
     terminal-scroll:=ScrollView {
         x:2px;y:2px;width:parent.width - 4px;height:parent.height - (root.horizontal-lines?14px:4px);
         viewport-width:root.horizontal-lines?max(self.visible-width,240*9px+16px):self.visible-width;
@@ -243,6 +313,35 @@ export component TerminalView inherits VerticalBox {
             clicked=>{terminal-scroll.viewport-x=-horizontal-track.range*max(0,min(1,(self.mouse-x - thumb.width/2)/max(1px,horizontal-track.travel)));}
         }
     }
+    if root.viewport-skeleton: Rectangle {
+        x:1px;y:1px;width:parent.width - 2px;height:parent.height - 2px;
+        border-radius:12px;background:#181c24;clip:true;
+        VerticalLayout {
+            padding:18px;spacing:13px;alignment:start;
+            HorizontalLayout {spacing:8px;alignment:start;
+                ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
+                ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff1c;sheen-color:#d8e6ff;sheen-alpha:0.30;}
+            }
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+            HorizontalLayout {spacing:8px;alignment:start;
+                ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
+                ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb3c;sheen-color:#ffffff;sheen-alpha:0.45;}
+            }
+            Rectangle {vertical-stretch:1;background:transparent;}
+            HorizontalLayout {spacing:8px;alignment:start;
+                ActivityIndicator {active:root.drawer-visible&&root.viewport-skeleton;ink:#7eb3ff;}
+                Text {
+                    text:root.tr(root.phase=="connecting"?"正在连接远端终端…":"正在准备终端…",root.english);
+                    color:#9fb0c7;font-size:12px;vertical-alignment:center;
+                }
+            }
+        }
+    }
     }
     Rectangle {height:root.expanded?120px:42px;vertical-stretch:0;background:transparent;
         HorizontalBox {padding:0px;spacing:8px;
@@ -281,6 +380,53 @@ export component TerminalView inherits VerticalBox {
         if root.completion-truncated:Text {text:root.tr("补全结果较多，请继续输入。",root.english);color:AppColors.ink;}
     }
             }
+        }
+    }
+    }
+    if root.panel-skeleton: VerticalBox {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        padding:0px;spacing:8px;
+        HorizontalLayout {
+            height:36px;spacing:6px;padding:0px;vertical-stretch:0;alignment:start;
+            ShimmerBar {width:84px;height:32px;y:2px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:128px;height:32px;y:2px;border-radius:9px;sweep:root.shimmer-sweep;}
+        }
+        HorizontalLayout {
+            height:36px;spacing:6px;padding:0px;vertical-stretch:0;
+            ShimmerBar {width:88px;height:36px;border-radius:10px;sweep:root.shimmer-sweep;}
+            Rectangle {background:transparent;horizontal-stretch:1;}
+            ShimmerBar {width:root.show-tool-labels?68px:36px;height:36px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:root.show-tool-labels?68px:36px;height:36px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:36px;height:36px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:36px;height:36px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:36px;height:36px;border-radius:9px;sweep:root.shimmer-sweep;}
+        }
+        ShimmerBar {height:32px;border-radius:9px;vertical-stretch:0;sweep:root.shimmer-sweep;}
+        Rectangle {
+            min-height:120px;vertical-stretch:1;background:#181c24;border-radius:13px;border-width:1px;border-color:#53657f;clip:true;
+            VerticalLayout {
+                padding:18px;spacing:13px;alignment:start;
+                HorizontalLayout {spacing:8px;alignment:start;
+                    ShimmerBar {width:62px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
+                    ShimmerBar {width:min(148px,max(48px,(parent.width - 36px)*0.44));height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#ffffff1c;sheen-color:#d8e6ff;sheen-alpha:0.30;}
+                }
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.86);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.64);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.78);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.50);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.72);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                ShimmerBar {width:max(48px,(parent.width - 36px)*0.58);height:11px;border-radius:5px;sweep:root.shimmer-sweep;base-color:#ffffff14;sheen-color:#d8e6ff;sheen-alpha:0.28;}
+                HorizontalLayout {spacing:8px;alignment:start;
+                    ShimmerBar {width:54px;height:12px;border-radius:6px;sweep:root.shimmer-sweep;base-color:#4f9e7d44;sheen-color:#a9f0cf;sheen-alpha:0.34;}
+                    ShimmerBar {width:10px;height:14px;border-radius:3px;sweep:root.shimmer-sweep;base-color:#d8dfeb3c;sheen-color:#ffffff;sheen-alpha:0.45;}
+                }
+            }
+        }
+        HorizontalLayout {
+            height:42px;spacing:8px;padding:0px;vertical-stretch:0;
+            ShimmerBar {horizontal-stretch:1;height:42px;border-radius:10px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:36px;height:36px;y:3px;border-radius:9px;sweep:root.shimmer-sweep;}
+            ShimmerBar {width:64px;height:36px;y:3px;border-radius:10px;sweep:root.shimmer-sweep;}
         }
     }
 }

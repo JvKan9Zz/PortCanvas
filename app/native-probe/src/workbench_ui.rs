@@ -312,7 +312,8 @@ slint::slint! {
         in-out property <bool> terminal-open:false;
         changed terminal-open=>{if root.terminal-open&&root.page==10{root.ai-sidebar-open=false;}}
         out property <bool> terminal-visible:root.page!=0&&root.terminal-open&&!root.stage-expanded;
-        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-reload();}else if !root.stage-expanded{main-focus.focus();}}
+        in-out property <bool> terminal-loading:false;
+        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-loading=true;root.terminal-open-sync();}else{root.terminal-loading=false;if !root.stage-expanded{main-focus.focus();}}}
         in property <bool> material-active:false;
         in property <bool> material-solid:false;
         in property <bool> high-contrast:false;changed high-contrast=>{AppColors.high-contrast=root.high-contrast;}
@@ -406,7 +407,7 @@ slint::slint! {
         in property <int> terminal-command-caret;
         in property <int> terminal-command-revision;
         out property <bool> terminal-completion-active:root.terminal-completion-loading||root.terminal-completions.length>0;
-        callback terminal-reload();callback terminal-flush();callback terminal-failure(string,string,string);callback terminal-sent(string,string,string);
+        callback terminal-reload();callback terminal-open-sync();callback terminal-flush();callback terminal-failure(string,string,string);callback terminal-sent(string,string,string);
         callback terminal-close-tab(string);callback terminal-select(string);callback terminal-rename-tab(string,string);callback terminal-action(string);callback terminal-copy();callback terminal-paste();
         callback terminal-scroll(int);callback terminal-selection(int,int,int,int);callback terminal-resize(int,int);
         callback terminal-committed(string);callback terminal-key(string,bool,bool,bool)->bool;
@@ -769,7 +770,7 @@ slint::slint! {
                 tabs:root.terminal-tabs;active:root.terminal-active;active-index:root.terminal-active-index;cells:root.terminal-cells;
                 cursor-column:root.terminal-cursor-column;cursor-row:root.terminal-cursor-row;cursor-visible:root.terminal-cursor-visible;
                 phase:root.terminal-phase;status:root.terminal-status;info:root.terminal-information;error:root.terminal-error;log-status:root.terminal-log-status;log-error:root.terminal-log-error;
-                connected:root.connected;busy:root.terminal-busy;sending:root.terminal-sending;enabled:root.can-interact;english:root.english;
+                connected:root.connected;busy:root.terminal-busy;loading:root.terminal-loading;drawer-visible:root.terminal-visible;sending:root.terminal-sending;enabled:root.can-interact;english:root.english;
                 history-lines:root.terminal-history-lines;
                 draft<=>root.terminal-draft;project<=>root.terminal-project;
                 completions:root.terminal-completions;completion-index:root.terminal-completion-index;
