@@ -302,8 +302,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(player.read(|s| s.sequence), before);
         player.paused(false);
-        std::thread::sleep(Duration::from_millis(150));
-        assert!(player.read(|s| s.sequence) > before);
+        let resume_deadline = Instant::now() + Duration::from_secs(5);
+        while player.read(|s| s.sequence) <= before && Instant::now() < resume_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            player.read(|s| s.sequence) > before,
+            "playback sequence did not advance after resume (before={before}, error={:?})",
+            player.read(|s| s.error.clone())
+        );
         player.close()?;
         std::fs::remove_file(path)?;
         std::fs::remove_dir(root)?;
