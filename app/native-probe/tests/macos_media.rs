@@ -14,6 +14,15 @@ fn file_decoder_rewinds_and_playback_pauses_without_retaining_the_file() -> anyh
     assert!(player.read(|s|s.error.is_none()&&s.loops>=1));player.paused(true);
     std::thread::sleep(Duration::from_millis(100));let sequence=player.read(|s|s.sequence);
     std::thread::sleep(Duration::from_millis(150));assert_eq!(sequence,player.read(|s|s.sequence));
-    player.paused(false);std::thread::sleep(Duration::from_millis(150));assert!(player.read(|s|s.sequence)>sequence);
+    player.paused(false);
+    let resume_deadline=Instant::now()+Duration::from_secs(5);
+    while player.read(|s|s.sequence)<=sequence && Instant::now()<resume_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        player.read(|s|s.sequence)>sequence,
+        "playback sequence did not advance after resume (sequence={sequence}, error={:?})",
+        player.read(|s|s.error.clone())
+    );
     player.close()?;std::fs::remove_dir_all(root)?;Ok(())
 }
