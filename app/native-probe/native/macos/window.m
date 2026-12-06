@@ -5,6 +5,22 @@
 @class PCChrome;
 static __weak PCChrome *pc_main_chrome;
 static __weak NSWindow *pc_main_window;
+static BOOL pc_in_draw_rect = NO;
+static IMP pc_orig_draw_rect = NULL;
+static void pc_draw_rect(id self, SEL _cmd, NSRect rect) {
+    BOOL prev = pc_in_draw_rect;
+    pc_in_draw_rect = YES;
+    if (pc_orig_draw_rect) ((void (*)(id, SEL, NSRect))pc_orig_draw_rect)(self, _cmd, rect);
+    pc_in_draw_rect = prev;
+}
+static void pc_install_draw_rect_hook(NSView *view) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method method = class_getInstanceMethod(object_getClass(view), @selector(drawRect:));
+        if (method) pc_orig_draw_rect = method_setImplementation(method, (IMP)pc_draw_rect);
+    });
+}
+int pc_window_in_display(void) { return ([NSThread isMainThread] && pc_in_draw_rect) ? 1 : 0; }
 static BOOL pc_reopen(id self,SEL selector,NSApplication *app,BOOL visible){
     if(!visible&&pc_main_window){[pc_main_window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];}return YES;
 }
@@ -57,6 +73,7 @@ static void pc_add(NSMenu *menu,NSString *title,SEL action,NSString *key,id targ
 void *pc_window_open(void *raw,void *context,void (*callback)(void*,int)) {@autoreleasepool {
     if(![NSThread isMainThread])return NULL;
     NSView *renderer=(__bridge NSView*)raw;NSWindow *window=renderer.window;if(!window)return NULL;
+    pc_install_draw_rect_hook(renderer);
     PCChrome *state=[PCChrome new];state.window=window;state.renderer=renderer;state.context=context;state.callback=callback;state.panels=[NSMutableArray new];state.quality=-1;
     window.styleMask|=NSWindowStyleMaskFullSizeContentView;
     window.titleVisibility=NSWindowTitleHidden;
@@ -64,7 +81,7 @@ void *pc_window_open(void *raw,void *context,void (*callback)(void*,int)) {@auto
     if(!window.toolbar){NSToolbar *toolbar=[[NSToolbar alloc]initWithIdentifier:@"PortCanvasUnifiedTitlebar"];toolbar.showsBaselineSeparator=NO;window.toolbar=toolbar;}
     window.toolbarStyle=NSWindowToolbarStyleUnified;
     NSView *content=window.contentView;
-    PCMaterialHost *host=[[PCMaterialHost alloc]initWithFrame:content.frame];host.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    PCMaterialHost *host=[[PCMaterialHost alloc]initWithFrame:content.frame];host.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;host.wantsLayer=YES;
     // winit's NSWindowDelegate assumes contentView is its own WinitView subclass.
     // Preserve that identity; the materials are a sibling below the transparent renderer.
     if(!content.superview)return NULL;
@@ -96,8 +113,10 @@ int pc_window_material(void *value,const float *rects,size_t count,int quality,f
     if(![NSThread isMainThread]||!value)return 0;PCChrome *state=(__bridge PCChrome*)value;
     if(NSApp.mainMenu!=state.menu){NSApp.mainMenu=state.menu;NSApp.windowsMenu=state.windowMenu;}
     int style=0;if(enabled&&quality>0){if(@available(macOS 26.0,*)){style=quality==2?2:1;}else{style=1;}}
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if(state.quality!=style){for(NSView *view in state.panels)[view removeFromSuperview];[state.panels removeAllObjects];state.quality=style;}
-    if(!style)return 0;
+    if(!style){[CATransaction commit];return 0;}
     while(state.panels.count>count){[state.panels.lastObject removeFromSuperview];[state.panels removeLastObject];}
     while(state.panels.count<count){NSView *view;
         if(@available(macOS 26.0,*)){if(style==2){NSGlassEffectView *glass=[pc_glass_class() new];glass.style=NSGlassEffectViewStyleRegular;glass.contentView=[NSView new];view=glass;}else{view=[PCVisualMaterial new];}}
@@ -110,13 +129,15 @@ int pc_window_material(void *value,const float *rects,size_t count,int quality,f
         view.appearance=[NSAppearance appearanceNamed:dark?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];view.alphaValue=r[5]>0?1:MAX(0,MIN(1,opacity));
         if(@available(macOS 26.0,*)){if([view isKindOfClass:NSGlassEffectView.class]){((NSGlassEffectView*)view).cornerRadius=r[4];continue;}}
         view.wantsLayer=YES;view.layer.cornerRadius=r[4];view.layer.masksToBounds=YES;
-    }return style;
+    }
+    [CATransaction commit];
+    return style;
 }}
 void pc_window_show(void *value){@autoreleasepool {if(value){NSWindow *window=((__bridge PCChrome*)value).window;[NSApp unhide:nil];if(window.miniaturized)[window deminiaturize:nil];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}}}
 void pc_window_hide(void *value){@autoreleasepool {if(value)[((__bridge PCChrome*)value).window orderOut:nil];}}
 // Layer-backed NSOpenGLView (_NSOpenGLViewBackingLayer) can retain the prior composited
-// frame after an off-display flushBuffer(). Schedule one official main-queue CoreAnimation
-// display commit once the current winit event handler unwinds.
+// frame after an off-display flushBuffer(). Schedule one official main-queue AppKit display
+// pass once the current winit event handler unwinds.
 void pc_window_commit(void *value){@autoreleasepool {
     if(!value||![NSThread isMainThread])return;
     PCChrome *state=(__bridge PCChrome*)value;
@@ -126,8 +147,6 @@ void pc_window_commit(void *value){@autoreleasepool {
         PCChrome *strong=weak;
         if(!strong||!strong.window.visible)return;
         [strong.renderer setNeedsDisplay:YES];
-        if(strong.renderer.layer){[strong.renderer.layer setNeedsDisplay];}
-        [CATransaction flush];
     });
 }}
 void pc_window_close(void *value){@autoreleasepool {PCChrome *state=CFBridgingRelease(value);for(NSView *view in state.panels)[view removeFromSuperview];[state.host removeFromSuperview];state.callback=NULL;state.context=NULL;}}
@@ -177,5 +196,8 @@ void pc_window_background(void *value,const uint8_t *pixels,uint32_t width,uint3
 }}
 void pc_window_color(void *value,float red,float green,float blue){@autoreleasepool {
     if(!value||![NSThread isMainThread])return;PCChrome *state=(__bridge PCChrome*)value;
-    state.host.wantsLayer=YES;state.host.layer.backgroundColor=[NSColor colorWithSRGBRed:red green:green blue:blue alpha:1].CGColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    state.host.layer.backgroundColor=[NSColor colorWithSRGBRed:red green:green blue:blue alpha:1].CGColor;
+    [CATransaction commit];
 }}

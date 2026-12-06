@@ -8,7 +8,7 @@ extern "C" {
     fn pc_window_background(value:*mut c_void,pixels:*const u8,width:u32,height:u32,crop:*const f32);
     fn pc_window_color(value:*mut c_void,red:f32,green:f32,blue:f32);
     fn pc_window_show(value:*mut c_void);
-    fn pc_window_hide(value:*mut c_void);fn pc_window_commit(value:*mut c_void);fn pc_window_close(value:*mut c_void);
+    fn pc_window_hide(value:*mut c_void);fn pc_window_commit(value:*mut c_void);fn pc_window_in_display()->i32;fn pc_window_close(value:*mut c_void);
     fn pc_window_cursor(view:*mut c_void,x:*mut f32,y:*mut f32)->i32;
 }
 fn view(window:&Window)->Option<*mut c_void>{match window.window_handle().ok()?.as_raw(){RawWindowHandle::AppKit(handle)=>Some(handle.ns_view.as_ptr()),_=>None}}
@@ -22,6 +22,7 @@ impl Chrome {
     pub fn show(&self){unsafe{pc_window_show(self.handle.as_ptr())}}
     pub fn hide(&self){unsafe{pc_window_hide(self.handle.as_ptr())}}
     pub fn commit_display(&self){unsafe{pc_window_commit(self.handle.as_ptr())}}
+    pub fn in_display()->bool{unsafe{pc_window_in_display()!=0}}
     pub fn report(&self)->serde_json::Value{serde_json::json!({"nativeSystemMaterial":true,"style":match self.style{2=>"NSGlassEffectView",1=>"NSVisualEffectView",_=>"solid"},"geometryUnits":"AppKit points"})}
 }
 impl Drop for Chrome{fn drop(&mut self){unsafe{pc_window_close(self.handle.as_ptr())}}}
