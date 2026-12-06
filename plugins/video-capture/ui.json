@@ -27,7 +27,20 @@
     "resolutionText": "—",
     "fpsText": "—",
     "pixelFormatText": "—",
-    "transformText": "0°"
+    "transformText": "0°",
+    "colorMode": 0,
+    "autoCalibrateOnStart": true,
+    "showColorTune": false,
+    "preSat": 100,
+    "preBright": 0,
+    "brightness": 0,
+    "contrast": 100,
+    "saturation": 100,
+    "hue": 0,
+    "tempShift": 0,
+    "tintShift": 0,
+    "colorText": "自动待机",
+    "colorParamText": "标准"
   },
   "primary": [
     {
@@ -155,6 +168,159 @@
       ]
     },
     {
+      "type": "control-card",
+      "id": "color-card",
+      "title": "色彩校对与对齐",
+      "titleEn": "Color Alignment",
+      "controls": [
+        {
+          "type": "select",
+          "id": "color-mode-select",
+          "label": "色彩对齐模式",
+          "labelEn": "Color Space Mode",
+          "stateKey": "colorMode",
+          "options": [
+            { "label": "自动校对对齐", "labelEn": "Auto Align", "value": 0 },
+            { "label": "原始直通", "labelEn": "Passthrough", "value": 1 },
+            { "label": "HDMI YCbCr → RGB (BT.709)", "labelEn": "HDMI YCbCr → RGB (BT.709)", "value": 2 },
+            { "label": "HDMI YCbCr → RGB (BT.601)", "labelEn": "HDMI YCbCr → RGB (BT.601)", "value": 3 },
+            { "label": "HDMI YCbCr → RGB (Full)", "labelEn": "HDMI YCbCr → RGB (Full)", "value": 4 },
+            { "label": "UV 色度互换", "labelEn": "Swap U/V Chroma", "value": 5 },
+            { "label": "RB 通道互换", "labelEn": "Swap R/B Channels", "value": 6 },
+            { "label": "色阶对齐 (16–235 → 0–255)", "labelEn": "Expand Range (16–235 → 0–255)", "value": 7 }
+          ]
+        },
+        {
+          "type": "button-row",
+          "id": "color-action-row",
+          "buttons": [
+            {
+              "type": "button",
+              "id": "auto-calibrate-color",
+              "label": "一键自动校对",
+              "labelEn": "Auto Calibrate",
+              "action": "auto_calibrate_color",
+              "primary": true,
+              "disabledWhen": { "key": "active", "truthy": false }
+            },
+            {
+              "type": "button",
+              "id": "reset-color",
+              "label": "重置色彩",
+              "labelEn": "Reset Color",
+              "action": "reset_color"
+            }
+          ]
+        },
+        {
+          "type": "checkbox",
+          "id": "auto-calibrate-on-start",
+          "label": "开启采集时自动校对",
+          "labelEn": "Auto-Calibrate on Start",
+          "stateKey": "autoCalibrateOnStart"
+        },
+        {
+          "type": "checkbox",
+          "id": "show-color-tune",
+          "label": "展开手动微调",
+          "labelEn": "Manual Fine-Tune",
+          "stateKey": "showColorTune"
+        },
+        {
+          "type": "slider",
+          "id": "pre-sat",
+          "label": "采集卡色度对齐",
+          "labelEn": "Card Chroma Align",
+          "stateKey": "preSat",
+          "min": 80,
+          "max": 180,
+          "step": 5,
+          "unit": "%",
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "pre-bright",
+          "label": "黑位对齐",
+          "labelEn": "Black Level Align",
+          "stateKey": "preBright",
+          "min": -30,
+          "max": 40,
+          "step": 1,
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-brightness",
+          "label": "亮度",
+          "labelEn": "Brightness",
+          "stateKey": "brightness",
+          "min": -50,
+          "max": 50,
+          "step": 1,
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-contrast",
+          "label": "对比度",
+          "labelEn": "Contrast",
+          "stateKey": "contrast",
+          "min": 50,
+          "max": 150,
+          "step": 5,
+          "unit": "%",
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-saturation",
+          "label": "饱和度",
+          "labelEn": "Saturation",
+          "stateKey": "saturation",
+          "min": 0,
+          "max": 200,
+          "step": 5,
+          "unit": "%",
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-hue",
+          "label": "色相",
+          "labelEn": "Hue",
+          "stateKey": "hue",
+          "min": -180,
+          "max": 180,
+          "step": 5,
+          "unit": "°",
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-temp",
+          "label": "色温",
+          "labelEn": "Temperature",
+          "stateKey": "tempShift",
+          "min": -40,
+          "max": 40,
+          "step": 2,
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        },
+        {
+          "type": "slider",
+          "id": "color-tint",
+          "label": "色调",
+          "labelEn": "Tint",
+          "stateKey": "tintShift",
+          "min": -40,
+          "max": 40,
+          "step": 2,
+          "visibleWhen": { "key": "showColorTune", "truthy": true }
+        }
+      ]
+    },
+    {
       "type": "kpi-grid",
       "id": "capture-kpi",
       "title": "采集状态",
@@ -164,7 +330,9 @@
         { "label": "分辨率", "labelEn": "Resolution", "valueKey": "resolutionText", "defaultValue": "—" },
         { "label": "实时帧率", "labelEn": "Live FPS", "valueKey": "fpsText", "defaultValue": "—" },
         { "label": "原生格式", "labelEn": "Source Format", "valueKey": "pixelFormatText", "defaultValue": "—" },
-        { "label": "旋转/翻转", "labelEn": "Transform", "valueKey": "transformText", "defaultValue": "0°" }
+        { "label": "色彩对齐", "labelEn": "Color Align", "valueKey": "colorText", "defaultValue": "自动待机" },
+        { "label": "旋转/翻转", "labelEn": "Transform", "valueKey": "transformText", "defaultValue": "0°" },
+        { "label": "对齐参数", "labelEn": "Align Params", "valueKey": "colorParamText", "defaultValue": "标准" }
       ]
     }
   ]
