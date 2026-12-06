@@ -11,76 +11,53 @@ uname -m
 id
 ls -ld /Applications
 
-echo "=== 1. Download live v0.8.4 DMG and v0.8.5 tar.gz from GitHub Releases ==="
 dl="$RUNNER_TEMP/probe-dl"
 mkdir -p "$dl"
 curl -fL --retry 3 -o "$dl/PortCanvas_0.8.4_universal.dmg" \
   "https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.8.4/PortCanvas_0.8.4_universal.dmg"
-curl -fL --retry 3 -o "$dl/PortCanvas_0.8.5_universal.app.tar.gz" \
-  "https://github.com/JvKan9Zz/PortCanvas/releases/download/updater-assets/PortCanvas_0.8.5_universal.app.tar.gz"
 
-echo "=== 2. Install v0.8.4 into /Applications/PortCanvas.app ==="
+echo "=== TEST 1: Real v0.8.4 -> v0.8.5 via macOS LaunchServices (open -n -a /Applications/PortCanvas.app) ==="
 rm -rf /Applications/PortCanvas.app /Applications/.PortCanvas-update-*
 mnt="$RUNNER_TEMP/mnt-084"
 mkdir -p "$mnt"
 hdiutil attach "$dl/PortCanvas_0.8.4_universal.dmg" -nobrowse -readonly -mountpoint "$mnt"
-ditto "$mnt/PortCanvas.app" /Applications/PortCanvas.app
+cp -R "$mnt/PortCanvas.app" /Applications/PortCanvas.app
 hdiutil detach "$mnt" -force || true
 
-echo "--- Inspect /Applications/PortCanvas.app (v0.8.4) ---"
-ls -ld /Applications/PortCanvas.app /Applications/PortCanvas.app/Contents
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/PortCanvas.app/Contents/Info.plist
-/usr/bin/codesign --verify --deep --strict --all-architectures /Applications/PortCanvas.app 2>&1 || echo "CODESIGN_VERIFY_084_FAILED=$?"
-/usr/bin/codesign --display --verbose=4 /Applications/PortCanvas.app 2>&1 || true
+# Launch via macOS LaunchServices (`open`), exactly like double-clicking in Finder / Launchpad!
+data_ls="$RUNNER_TEMP/probe-data-ls"
+mkdir -p "$data_ls"
+open -n -a /Applications/PortCanvas.app --env WCS_DATA_DIR="$data_ls"
+sleep 3
+pid="$(pgrep -n -f '/Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative' || true)"
+echo "LaunchServices PID=$pid"
+ps -p "${pid:-0}" -o pid,ppid,user,args || true
+xcrun swift .github/v086-proof/update_probe.swift update "$pid" "$out/ls-update-gui" || echo "LS_UPDATE_SWIFT_RC=$?"
 
-echo "--- Inspect extracted v0.8.5 tar.gz ---"
-ext="$RUNNER_TEMP/ext-085"
-mkdir -p "$ext"
-tar -xzf "$dl/PortCanvas_0.8.5_universal.app.tar.gz" -C "$ext"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ext/PortCanvas.app/Contents/Info.plist"
-/usr/bin/codesign --verify --deep --strict --all-architectures "$ext/PortCanvas.app" 2>&1 || echo "CODESIGN_VERIFY_085_FAILED=$?"
-/usr/bin/codesign --display --verbose=4 "$ext/PortCanvas.app" 2>&1 || true
-
-echo "=== 3. Run REAL UNMODIFIED GUI v0.8.4 -> v0.8.5 In-App Update ==="
-data="$RUNNER_TEMP/probe-data-084"
-mkdir -p "$data"
-WCS_DATA_DIR="$data" /Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative > "$out/v084-app.log" 2>&1 &
-pid=$!
-sleep 2
-xcrun swift .github/v086-proof/update_probe.swift update "$pid" "$out/update-gui" || echo "UPDATE_PROBE_SWIFT_RC=$?"
-
-echo "=== 4. Wait 25s for helper + replacement launch ==="
 for i in $(seq 1 25); do
   cur_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/PortCanvas.app/Contents/Info.plist 2>/dev/null || echo missing)"
   procs="$(pgrep -fl PortCanvasNative || true)"
-  stages="$(ls -la /Applications/.PortCanvas-update-* 2>/dev/null || true)"
-  echo "[t=${i}s] installed_ver=$cur_ver | procs=$(echo "$procs" | tr '\n' ';')"
+  stages="$(ls -d /Applications/.PortCanvas-update-* 2>/dev/null || true)"
+  echo "[LS t=${i}s] installed_ver=$cur_ver | procs=$(echo "$procs" | tr '\n' ';') | stages=$stages"
   if [[ "$cur_ver" == "0.8.5" ]] && echo "$procs" | grep -q "/Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative" && [[ -z "$stages" ]]; then
-    echo "SUCCESS: Replacement v0.8.5 launched and stage cleaned!"
+    echo "LS_UPDATE_RESULT=SUCCESS"
     break
   fi
   sleep 1
 done
-
-echo "--- Final installed version & stage/logs dump ---"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/PortCanvas.app/Contents/Info.plist || true
-ls -la /Applications/.PortCanvas-update-* 2>&1 || echo "No stage dirs left"
 for f in /Applications/.PortCanvas-update-*/helper.log; do
   if [[ -f "$f" ]]; then
-    echo "=== HELPER LOG ($f) ==="
+    echo "=== LS HELPER LOG ($f) ==="
     cat "$f"
   fi
 done
-echo "=== v084-app.log ==="
-cat "$out/v084-app.log" || true
-echo "=== debuglogs ==="
-find "$data" "$HOME/Library/Application Support/PortCanvas" -name '*.log' -maxdepth 3 2>/dev/null | while read -r lf; do
+find "$data_ls" -name '*.log' -maxdepth 3 2>/dev/null | while read -r lf; do
   echo "--- $lf ---"
   cat "$lf"
-done
+done || true
 pkill -9 -f PortCanvasNative || true
 
-echo "=== 5. Check Release v0.8.6 (cd08794 run 47641365120) under Reduce Motion ON ==="
+echo "=== TEST 2: Release v0.8.6 (cd08794 run 47641365120) single-click Terminal ZERO-hover ==="
 rm -rf /Applications/PortCanvas.app /Applications/.PortCanvas-update-*
 art="$RUNNER_TEMP/art-086"
 mkdir -p "$art"
@@ -92,19 +69,28 @@ hdiutil attach "$art"/PortCanvas_0.8.6_universal.dmg -nobrowse -readonly -mountp
 ditto "$mnt86/PortCanvas.app" /Applications/PortCanvas.app
 hdiutil detach "$mnt86" -force || true
 
-# Enable Reduce Motion via macOS Accessibility defaults
-defaults write com.apple.universalaccess reduceMotion -bool true
-killall cfprefsd || true
-sleep 1
-
-data86="$RUNNER_TEMP/probe-data-086-rm"
-mkdir -p "$data86"
-WCS_DATA_DIR="$data86" /Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative > "$out/v086-rm-app.log" 2>&1 &
-pid86=$!
+echo "--- Case 2A: Reduce Motion ON (default on macos-26 VM) ---"
+defaults write com.apple.universalaccess reduceMotion -bool true || true
+data_rm_on="$RUNNER_TEMP/probe-data-086-rm-on"
+mkdir -p "$data_rm_on"
+WCS_DATA_DIR="$data_rm_on" /Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative > "$out/v086-rm-on.log" 2>&1 &
+pid_rm_on=$!
 sleep 2
-xcrun swift .github/v086-proof/update_probe.swift reduce-motion "$pid86" "$out/rm-gui" || echo "RM_PROBE_SWIFT_RC=$?"
+xcrun swift .github/v086-proof/update_probe.swift reduce-motion "$pid_rm_on" "$out/rm-on-gui" || echo "RM_ON_RC=$?"
 pkill -9 -f PortCanvasNative || true
+
+echo "--- Case 2B: Reduce Motion OFF ---"
 defaults write com.apple.universalaccess reduceMotion -bool false || true
-echo "=== v086-rm-app.log ==="
-cat "$out/v086-rm-app.log" || true
-echo "=== PROBE FINISHED ==="
+data_rm_off="$RUNNER_TEMP/probe-data-086-rm-off"
+mkdir -p "$data_rm_off"
+WCS_DATA_DIR="$data_rm_off" /Applications/PortCanvas.app/Contents/MacOS/PortCanvasNative > "$out/v086-rm-off.log" 2>&1 &
+pid_rm_off=$!
+sleep 2
+xcrun swift .github/v086-proof/update_probe.swift reduce-motion "$pid_rm_off" "$out/rm-off-gui" || echo "RM_OFF_RC=$?"
+pkill -9 -f PortCanvasNative || true
+
+echo "=== v086-rm-on.log ==="
+cat "$out/v086-rm-on.log" || true
+echo "=== v086-rm-off.log ==="
+cat "$out/v086-rm-off.log" || true
+echo "=== ALL PROBES FINISHED ==="
