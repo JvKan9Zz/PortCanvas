@@ -5,9 +5,11 @@ out="$RUNNER_TEMP/portcanvas-v086-ab"
 mkdir -p "$out"
 exec > >(tee "$out/ab.log") 2>&1
 
-echo "=== Build arm64 PortCanvasNative (debug, cached) ==="
-cargo build --manifest-path app/native-probe/Cargo.toml --locked --features gui --bin PortCanvasNative
-bin="$CARGO_TARGET_DIR/debug/PortCanvasNative"
+echo "=== Build arm64 PortCanvasNative (release, hitting warm PR #84 cache) ==="
+cargo --config 'profile.release.build-override.strip="none"' build \
+  --manifest-path app/native-probe/Cargo.toml --locked --features gui --release \
+  --bin PortCanvasNative --target aarch64-apple-darwin
+bin="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/PortCanvasNative"
 ls -lh "$bin"
 
 seed_data() {
@@ -78,6 +80,8 @@ run_case() {
   done
   if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" || true; fi
   wait "$pid" || true
+  echo "[$label] application.log:"
+  cat "$ev/application.log" || true
   python3 - "$ev/shutdown.json" "$ev/visual.json" <<'PY'
 import json, sys
 s = json.loads(open(sys.argv[1], encoding="utf-8").read())
