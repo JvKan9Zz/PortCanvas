@@ -33,6 +33,14 @@ enum Input {
     Text(TerminalService, u64, String, Option<String>),
     Resize(TerminalService, u64, u32, u32),
 }
+struct PendingGuard {
+    serial: i32,
+    key: String,
+    device: String,
+    pane_id: u64,
+    payload: String,
+    draft: Option<String>,
+}
 pub struct Controller {
     weak: slint::Weak<Workbench>,
     self_weak: RefCell<Weak<Self>>,
@@ -54,6 +62,8 @@ pub struct Controller {
     grid_dirty: Cell<bool>,
     last_grid_render: Cell<Option<Instant>>,
     pending: RefCell<Option<(String, String, bool)>>,
+    guard_serial: Cell<i32>,
+    pending_guard: RefCell<Option<PendingGuard>>,
     editor_focused: Cell<bool>,
     edit_revision: Cell<i32>,
 }
@@ -217,6 +227,8 @@ impl Controller {
             grid_dirty: Cell::new(false),
             last_grid_render: Cell::new(None),
             pending: RefCell::new(None),
+            guard_serial: Cell::new(0),
+            pending_guard: RefCell::new(None),
             editor_focused: Cell::new(false),
             edit_revision: Cell::new(0),
         });
@@ -287,6 +299,20 @@ impl Controller {
         ui.on_terminal_key({
             let c = this.clone();
             move |key, ctrl, alt, shift| {
+                if !ctrl && !alt && matches!(key.as_str(), "\r" | "\n") {
+                    let prompt_cmd = c
+                        .state
+                        .borrow()
+                        .current()
+                        .and_then(|p| p.terminal.current_prompt_command());
+                    if prompt_cmd
+                        .as_deref()
+                        .is_some_and(portcanvas_core::terminal_guard::is_code_execution_command)
+                    {
+                        c.begin_guard("\r".into(), None, false);
+                        return true;
+                    }
+                }
                 let bytes = c
                     .state
                     .borrow()
@@ -303,7 +329,33 @@ impl Controller {
         ui.on_terminal_committed({
             let c = this.clone();
             move |value| {
-                c.send(value.into(), None);
+                let text = value.to_string();
+                if text.contains('\r') || text.contains('\n') {
+                    let candidate = c
+                        .state
+                        .borrow()
+                        .current()
+                        .and_then(|p| p.terminal.current_prompt_command())
+                        .map(|prefix| format!("{prefix}{text}"))
+                        .unwrap_or_else(|| text.clone());
+                    if portcanvas_core::terminal_guard::is_code_execution_command(&candidate) {
+                        c.begin_guard(text, None, false);
+                        return;
+                    }
+                }
+                c.send(text, None);
+            }
+        });
+        ui.on_terminal_guard_result({
+            let c = this.clone();
+            move |serial, blocked, title, message, error| {
+                c.finish_guard(
+                    serial,
+                    blocked,
+                    title.as_str(),
+                    message.as_str(),
+                    error.as_str(),
+                );
             }
         });
         ui.on_terminal_draft_edited({
@@ -404,7 +456,9 @@ impl Controller {
                     )
                 });
                 if let Some((value, draft)) = value {
-                    if c.send(value, Some(draft)) {
+                    if portcanvas_core::terminal_guard::is_code_execution_command(&draft) {
+                        c.begin_guard(value, Some(draft), false);
+                    } else if c.send(value, Some(draft)) {
                         if let Some(p) = c.state.borrow_mut().current_mut() {
                             p.sending = true;
                         }
@@ -469,13 +523,28 @@ impl Controller {
         ui.on_terminal_paste({
             let c = this.clone();
             move || match arboard::Clipboard::new().and_then(|mut clip| clip.get_text()) {
-                Ok(value) => {
-                    let value = c
-                        .state
-                        .borrow()
-                        .current()
-                        .map(|p| String::from_utf8(p.terminal.paste(&value)).unwrap());
+                Ok(raw_clip) => {
+                    let (value, prompt_prefix) = {
+                        let s = c.state.borrow();
+                        let paste = s
+                            .current()
+                            .map(|p| String::from_utf8(p.terminal.paste(&raw_clip)).unwrap());
+                        let prefix = s
+                            .current()
+                            .and_then(|p| p.terminal.current_prompt_command());
+                        (paste, prefix)
+                    };
                     if let Some(value) = value {
+                        if raw_clip.contains('\r') || raw_clip.contains('\n') {
+                            let candidate = prompt_prefix
+                                .map(|prefix| format!("{prefix}{raw_clip}"))
+                                .unwrap_or_else(|| raw_clip.clone());
+                            if portcanvas_core::terminal_guard::is_code_execution_command(&candidate)
+                            {
+                                c.begin_guard(value, None, false);
+                                return;
+                            }
+                        }
                         c.send(value, None);
                     }
                 }
@@ -550,10 +619,142 @@ impl Controller {
         let command=match program.command(){Ok(command)=>command,Err(error)=>{self.error(&text(&error.to_string(),ui.get_english()));return;}};
         let value=self.state.borrow().current().map(|p|String::from_utf8(p.terminal.command(&command)).unwrap());
         if let Some(value)=value{
-            if self.send(value,Some(command)){
-                if let Some(p)=self.state.borrow_mut().current_mut(){p.sending=true;}
+            self.begin_guard(value, Some(command), true);
+        }
+    }
+    fn begin_guard(&self, payload: String, draft: Option<String>, include_self: bool) {
+        if self.pending_guard.borrow().is_some() {
+            return;
+        }
+        let (key, device, pane_id) = {
+            let mut s = self.state.borrow_mut();
+            let active = s.active.clone();
+            let device = s.device.clone();
+            let Some(p) = s.panes.get_mut(&active) else { return };
+            if p.phase != "connected" {
+                return;
+            }
+            if draft.is_some() {
+                p.sending = true;
+            }
+            (active, device, p.id)
+        };
+        if draft.is_some() {
+            self.render();
+        }
+        let serial = self.guard_serial.get().wrapping_add(1);
+        self.guard_serial.set(serial);
+        let english = self.weak.upgrade().is_some_and(|ui| ui.get_english());
+        *self.pending_guard.borrow_mut() = Some(PendingGuard {
+            serial,
+            key: key.clone(),
+            device: device.clone(),
+            pane_id,
+            payload,
+            draft,
+        });
+        let services = self.services.clone();
+        let weak = self.weak.clone();
+        self.job(async move {
+            let check = async {
+                let (generation, connection) = services.devices.connection_with_generation()?;
+                anyhow::ensure!(
+                    connection.profile.terminal_name() == device,
+                    "设备连接已变化。"
+                );
+                let current_session = services
+                    .terminal
+                    .session_name_for_key(&connection.profile, &key);
+                let own_sessions = services.terminal.own_sessions(&connection.profile);
+                let conflicts = portcanvas_core::terminal_guard::check_active_execution(
+                    &connection,
+                    Some(&current_session),
+                    &own_sessions,
+                    include_self,
+                )
+                .await?;
+                anyhow::ensure!(
+                    services.devices.generation() == generation,
+                    "设备连接已变化。"
+                );
+                Ok::<_, anyhow::Error>(conflicts)
+            }
+            .await;
+            let (blocked, title, message, error) = match check {
+                Ok(conflicts) if !conflicts.is_empty() => {
+                    let (title, message) =
+                        portcanvas_core::terminal_guard::format_conflict_dialog(&conflicts, english);
+                    (true, title, message, String::new())
+                }
+                Ok(_) => (false, String::new(), String::new(), String::new()),
+                Err(err) => (false, String::new(), String::new(), err.to_string()),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.invoke_terminal_guard_result(
+                    serial,
+                    blocked,
+                    title.into(),
+                    message.into(),
+                    error.into(),
+                );
+            });
+        });
+    }
+    fn finish_guard(&self, serial: i32, blocked: bool, title: &str, message: &str, error: &str) {
+        let guard = {
+            let mut slot = self.pending_guard.borrow_mut();
+            if slot.as_ref().is_none_or(|g| g.serial != serial) {
+                return;
+            }
+            slot.take().unwrap()
+        };
+        if !error.is_empty() {
+            if guard.draft.is_some() {
+                if let Some(p) = self.state.borrow_mut().panes.get_mut(&guard.key) {
+                    if p.id == guard.pane_id {
+                        p.sending = false;
+                    }
+                }
                 self.render();
             }
+            self.error(error);
+            return;
+        }
+        if blocked {
+            if guard.draft.is_some() {
+                if let Some(p) = self.state.borrow_mut().panes.get_mut(&guard.key) {
+                    if p.id == guard.pane_id {
+                        p.sending = false;
+                    }
+                }
+                self.render();
+            }
+            if let Some(ui) = self.weak.upgrade() {
+                if ui.get_dialog_kind() == 0 {
+                    ui.set_dialog_title(title.into());
+                    ui.set_dialog_message(message.into());
+                    ui.set_dialog_kind(21);
+                } else {
+                    self.error(message);
+                }
+            }
+            return;
+        }
+        let has_draft = guard.draft.is_some();
+        let sent = self.send_for(
+            &guard.key,
+            &guard.device,
+            guard.pane_id,
+            guard.payload,
+            guard.draft,
+        );
+        if !sent && has_draft {
+            if let Some(p) = self.state.borrow_mut().panes.get_mut(&guard.key) {
+                if p.id == guard.pane_id {
+                    p.sending = false;
+                }
+            }
+            self.render();
         }
     }
     fn open_sync(&self) {
@@ -572,6 +773,10 @@ impl Controller {
         }
         let reveal_ms = if ui.get_material_solid() { 0 } else { 360 };
         self.reveal_pending.set(reveal_ms > 0);
+        if reveal_ms == 0 {
+            self.reload();
+            return;
+        }
         let reload_target = self.self_weak.borrow().clone();
         self.open_timer.start(
             slint::TimerMode::SingleShot,
@@ -596,6 +801,7 @@ impl Controller {
                             if let Some(ui) = c.weak.upgrade() {
                                 if ui.get_terminal_loading() {
                                     ui.set_terminal_loading(false);
+                                    ui.window().request_redraw();
                                 }
                             }
                         }
@@ -614,6 +820,14 @@ impl Controller {
                     .map(|(key, p)| (key.clone(), p.id))
                     .collect::<Vec<_>>();
                 s.sync(&catalog);
+                if self.pending_guard.borrow().as_ref().is_some_and(|g| {
+                    g.device != s.device
+                        || s.panes
+                            .get(&g.key)
+                            .is_none_or(|p| p.phase != "connected" || p.id != g.pane_id)
+                }) {
+                    *self.pending_guard.borrow_mut() = None;
+                }
                 let (cols, rows) = s.dimensions();
                 // The grid can change while SSH/tmux is still attaching. Its
                 // debounced resize cannot be sent until that stream is ready.
@@ -732,6 +946,7 @@ impl Controller {
         self.render_grid();
         if ui.get_terminal_loading() && !self.reveal_pending.get() {
             ui.set_terminal_loading(false);
+            ui.window().request_redraw();
         }
     }
     fn render_editor(&self, apply: bool) {
@@ -976,20 +1191,40 @@ impl Controller {
         }
     }
     fn send(&self, value: String, draft: Option<String>) -> bool {
+        let (active, device, p_id) = {
+            let s = self.state.borrow();
+            let active = s.active.clone();
+            let device = s.device.clone();
+            let Some(p) = s.panes.get(&active) else { return false };
+            if p.phase != "connected" {
+                return false;
+            }
+            (active, device, p.id)
+        };
+        self.send_for(&active, &device, p_id, value, draft)
+    }
+    fn send_for(
+        &self,
+        key: &str,
+        device: &str,
+        expected_id: u64,
+        value: String,
+        draft: Option<String>,
+    ) -> bool {
         let mut s = self.state.borrow_mut();
-        let active = s.active.clone();
-        let device = s.device.clone();
-        let Some(p) = s.panes.get_mut(&active) else { return false };
-        if p.phase != "connected" {
+        if s.device != device {
             return false;
         }
-        let p_id = p.id;
+        let Some(p) = s.panes.get_mut(key) else { return false };
+        if p.phase != "connected" || p.id != expected_id {
+            return false;
+        }
         let scrolled_up = p.terminal.scrollback().1 > 0;
         let result = (|| {
             anyhow::ensure!(value.len() <= 65536, "单次输入过长，请分段粘贴。");
-            let service = self.services.terminal.get(&active, Some(&device))?;
+            let service = self.services.terminal.get(key, Some(device))?;
             self.input
-                .try_send(Input::Text(service, p_id, value, draft))
+                .try_send(Input::Text(service, expected_id, value, draft))
                 .context("终端输入队列繁忙，请重试。")?;
             Ok::<_, anyhow::Error>(())
         })();
@@ -1035,6 +1270,10 @@ impl Controller {
             return;
         }
         ui.set_terminal_error("".into());
+        if action == "interrupt" {
+            self.send("\u{3}".into(), None);
+            return;
+        }
         if action == "clear" {
             if let Some(p) = self.state.borrow_mut().current_mut() {
                 p.terminal.clear();
@@ -1254,6 +1493,7 @@ impl Controller {
         self.open_timer.stop();
         self.reveal_timer.stop();
         self.reveal_pending.set(false);
+        *self.pending_guard.borrow_mut() = None;
         self.input_stop.cancel();
         for packet in self.packets.lock().unwrap().drain(..) {
             packet.service.ack(packet.id, packet.sequence);

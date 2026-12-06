@@ -779,6 +779,7 @@ pub fn run() -> Result<()> {
         move |accepted| {
             if let Some(ui) = weak.upgrade() {
                 let kind = ui.get_dialog_kind();
+                if kind==21{ui.set_dialog_kind(0);return;}
                 if kind==20{plugins.respond_import(accepted);return;}
                 if kind==19{ui.set_dialog_kind(0);return;}
                 if kind==18{plugins.respond(accepted);return;}

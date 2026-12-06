@@ -32,6 +32,8 @@ pub struct Counts {
     pub terminal_eof: AtomicUsize,
     pub sessions: Mutex<BTreeMap<String, usize>>,
     pub completions: Mutex<Vec<serde_json::Value>>,
+    pub run_guard_requests: Mutex<Vec<serde_json::Value>>,
+    pub active_executions: Mutex<Vec<serde_json::Value>>,
     pub desktop: Arc<desktop_protocol::Counts>,
     pub files: Arc<files_protocol::Counts>,
     pub delay_initial_frame: std::sync::atomic::AtomicBool,
@@ -192,6 +194,14 @@ impl server::Handler for Handler {
                 serde_json::json!({"items":items,"truncated":prefix=="many","cwd":"/fixture"})
                     .to_string()
                     + "\n"
+            } else if kind == "run-guard" {
+                self.counts
+                    .run_guard_requests
+                    .lock()
+                    .unwrap()
+                    .push(value.clone());
+                let active = self.counts.active_executions.lock().unwrap().clone();
+                serde_json::json!({"active": active}).to_string() + "\n"
             } else if kind == "logs" {
                 let name = value["session"].as_str().unwrap().to_string();
                 let mut sessions = self.counts.sessions.lock().unwrap();

@@ -155,9 +155,40 @@ pub async fn fetch(
     progress: impl Fn(usize, Option<u64>, usize) + Send + Sync,
 ) -> Result<Vec<u8>> {
     if let Some(ext) = external_downloader().filter(|p| p.executable.is_file()) {
-        return fetch_via_external(&ext, url, &progress).await;
+        match fetch_via_external(&ext, url, &progress).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(_) => {
+                // Fall back to the built-in downloader if the external plugin worker fails
+                // (e.g. CDN 128-thread throttling or platform execution restrictions).
+            }
+        }
     }
     fetch_builtin(client, url, progress).await
+}
+
+async fn stream_response(
+    response: reqwest::Response,
+    progress: &(impl Fn(usize, Option<u64>, usize) + Send + Sync),
+) -> Result<Vec<u8>> {
+    let response = response.error_for_status()?;
+    let total = response.content_length();
+    anyhow::ensure!(
+        total.is_none_or(|size| size <= MAX_PACKAGE_BYTES),
+        "更新包超过 256 MiB 限制。"
+    );
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    progress(0, total, 1);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        anyhow::ensure!(
+            bytes.len() as u64 + chunk.len() as u64 <= MAX_PACKAGE_BYTES,
+            "更新包超过 256 MiB 限制。"
+        );
+        bytes.extend_from_slice(&chunk);
+        progress(chunk.len(), total, 1);
+    }
+    Ok(bytes)
 }
 
 pub async fn fetch_builtin(
@@ -190,28 +221,17 @@ pub async fn fetch_builtin(
                 .send()
                 .await?
         };
-        let response = response.error_for_status()?;
-        let total = response.content_length();
-        anyhow::ensure!(
-            total.is_none_or(|size| size <= MAX_PACKAGE_BYTES),
-            "更新包超过 256 MiB 限制。"
-        );
-        let mut bytes = Vec::new();
-        let mut stream = response.bytes_stream();
-        progress(0, total, 1);
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            anyhow::ensure!(
-                bytes.len() as u64 + chunk.len() as u64 <= MAX_PACKAGE_BYTES,
-                "更新包超过 256 MiB 限制。"
-            );
-            bytes.extend_from_slice(&chunk);
-            progress(chunk.len(), total, 1);
-        }
-        return Ok(bytes);
+        return stream_response(response, &progress).await;
     }
     let size = range.unwrap().2;
     anyhow::ensure!(size <= MAX_PACKAGE_BYTES, "更新包超过 256 MiB 限制。");
+    // Reuse the resolved post-redirect CDN URL for range slices (if scheme matches) so
+    // parallel fetches don't re-hit the origin redirector 32 times.
+    let target_url = if probe.url().scheme() == url.scheme() {
+        probe.url().clone()
+    } else {
+        url.clone()
+    };
     let validator = probe
         .headers()
         .get(ETAG)
@@ -226,51 +246,125 @@ pub async fn fetch_builtin(
         .context("没有足够内存下载更新。")?;
     bytes.resize(capacity, 0);
     progress(0, Some(size), CONNECTIONS);
+
+    enum SliceErr {
+        Integrity(anyhow::Error),
+        Transient(anyhow::Error),
+    }
+
     let mut requests = FuturesUnordered::new();
     for (start, end) in ranges(size) {
         let client = &client;
         let validator = validator.clone();
+        let target_url = target_url.clone();
+        let origin_url = url.clone();
         let progress = &progress;
         requests.push(async move {
-            let mut request = client
-                .get(url.clone())
-                .header(RANGE, format!("bytes={start}-{end}"))
-                .header(ACCEPT_ENCODING, "identity");
-            if let Some(validator) = validator {
-                request = request.header(IF_RANGE, validator);
+            let expected_len = end - start + 1;
+            let mut reported: u64 = 0;
+            let mut last_err: Option<anyhow::Error> = None;
+            for attempt in 0..3u32 {
+                if attempt > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * u64::from(attempt))).await;
+                }
+                // On retry, try the original URL once in case a signed CDN URL expired.
+                let fetch_url = if attempt == 2 { &origin_url } else { &target_url };
+                let mut request = client
+                    .get(fetch_url.clone())
+                    .header(RANGE, format!("bytes={start}-{end}"))
+                    .header(ACCEPT_ENCODING, "identity");
+                if let Some(validator) = &validator {
+                    request = request.header(IF_RANGE, validator.clone());
+                }
+                let response = match request.send().await {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        last_err = Some(anyhow::Error::new(err).context("更新分段下载失败。"));
+                        continue;
+                    }
+                };
+                if response.status() != StatusCode::PARTIAL_CONTENT {
+                    last_err = Some(anyhow::anyhow!(
+                        "更新服务器未返回请求的分段（HTTP {}），请重新下载。",
+                        response.status().as_u16()
+                    ));
+                    continue;
+                }
+                let actual = response
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(content_range);
+                if actual != Some((start, end, size)) {
+                    return Err(SliceErr::Integrity(anyhow::anyhow!(
+                        "更新分段范围不匹配，请重新下载。"
+                    )));
+                }
+                let mut part = Vec::with_capacity(expected_len as usize);
+                let mut stream = response.bytes_stream();
+                let mut stream_err: Option<anyhow::Error> = None;
+                while let Some(chunk) = stream.next().await {
+                    match chunk {
+                        Ok(chunk) => {
+                            if part.len() as u64 + chunk.len() as u64 > expected_len {
+                                return Err(SliceErr::Integrity(anyhow::anyhow!(
+                                    "更新分段长度不匹配。"
+                                )));
+                            }
+                            part.extend_from_slice(&chunk);
+                            let total_now = part.len() as u64;
+                            if total_now > reported {
+                                let delta = (total_now - reported) as usize;
+                                reported = total_now;
+                                progress(delta, Some(size), CONNECTIONS);
+                            }
+                        }
+                        Err(err) => {
+                            stream_err = Some(anyhow::Error::new(err).context("更新分段读取中断。"));
+                            break;
+                        }
+                    }
+                }
+                if let Some(err) = stream_err {
+                    last_err = Some(err);
+                    continue;
+                }
+                if part.len() as u64 != expected_len {
+                    last_err = Some(anyhow::anyhow!("更新分段下载不完整。"));
+                    continue;
+                }
+                return Ok((start, part));
             }
-            let response = request.send().await.context("更新分段下载失败。")?;
-            anyhow::ensure!(
-                response.status() == StatusCode::PARTIAL_CONTENT,
-                "更新服务器未返回请求的分段，请重新下载。"
-            );
-            let actual = response
-                .headers()
-                .get(CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(content_range);
-            anyhow::ensure!(
-                actual == Some((start, end, size)),
-                "更新分段范围不匹配，请重新下载。"
-            );
-            let mut part = Vec::new();
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                anyhow::ensure!(
-                    part.len() as u64 + chunk.len() as u64 <= end - start + 1,
-                    "更新分段长度不匹配。"
-                );
-                part.extend_from_slice(&chunk);
-                progress(chunk.len(), Some(size), CONNECTIONS);
-            }
-            anyhow::ensure!(part.len() as u64 == end - start + 1, "更新分段下载不完整。");
-            Ok::<_, anyhow::Error>((start, part))
+            Err(SliceErr::Transient(
+                last_err.unwrap_or_else(|| anyhow::anyhow!("更新分段下载失败。")),
+            ))
         });
     }
+    let mut transient_err: Option<anyhow::Error> = None;
     while let Some(result) = requests.next().await {
-        let (start, part) = result?;
-        bytes[start as usize..start as usize + part.len()].copy_from_slice(&part);
+        match result {
+            Ok((start, part)) => {
+                bytes[start as usize..start as usize + part.len()].copy_from_slice(&part);
+            }
+            Err(SliceErr::Integrity(err)) => return Err(err),
+            Err(SliceErr::Transient(err)) => {
+                transient_err = Some(err);
+                break;
+            }
+        }
+    }
+    if transient_err.is_some() {
+        // Parallel range requests hit a proxy/CDN transient rejection; fall back cleanly to a
+        // single verified GET stream so macOS/Windows updates still succeed reliably.
+        drop(requests);
+        drop(bytes);
+        let response = client
+            .get(url.clone())
+            .header(ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .context("无法连接更新下载服务。")?;
+        return stream_response(response, &progress).await;
     }
     Ok(bytes)
 }
@@ -295,8 +389,12 @@ mod tests {
                         .and_then(|value|value.split_once('-')).map(|(a,b)|(a.parse::<usize>().unwrap(),b.parse::<usize>().unwrap()));
                     let (response,content)=if mode>0 && range.is_some() {
                         let (start,end)=range.unwrap();
-                        let reported=if mode==2 && end>0 {start+1}else{start};
-                        (format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {reported}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len(),end-start+1),&body[start..=end])
+                        if mode == 3 && !(start == 0 && end == 0) {
+                            ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(), &body[0..0])
+                        } else {
+                            let reported=if mode==2 && end>0 {start+1}else{start};
+                            (format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {reported}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len(),end-start+1),&body[start..=end])
+                        }
                     }else{(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()),&body[..])};
                     let _=socket.write_all(response.as_bytes()).await;let _=socket.write_all(content).await;
                 });
@@ -322,6 +420,13 @@ mod tests {
         let (url,server,_)=fixture(2).await;
         let result=fetch(&client_builder().no_proxy().build().unwrap(),&url,|_,_,_|{}).await;
         server.abort();assert!(result.is_err());
+    }
+    #[tokio::test]
+    async fn shared_download_falls_back_to_single_stream_when_parallel_ranges_hit_503() {
+        let (url, server, expected) = fixture(3).await;
+        let result = fetch(&client_builder().no_proxy().build().unwrap(), &url, |_, _, _| {}).await;
+        server.abort();
+        assert_eq!(result.unwrap(), expected);
     }
     #[test]
     fn partitions_cover_every_byte_once_including_uneven_files() {

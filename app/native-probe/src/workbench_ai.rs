@@ -2228,6 +2228,40 @@ impl Controller {
         target: &str,
     ) -> Result<WorkbenchOutput> {
         let generation = self.services.devices.generation();
+        if let ToolRequest::RunTerminalCommand { command, .. } = request {
+            let trimmed = command.trim();
+            if portcanvas_core::terminal_guard::is_code_execution_command(trimmed) {
+                if let Ok((conn_gen, conn)) = self.services.devices.connection_with_generation() {
+                    if conn_gen == generation {
+                        let ai_session = self.services.terminal.session_name_for_key(
+                            &conn.profile,
+                            portcanvas_core::terminal_pool::AI_TAB_KEY,
+                        );
+                        let own_sessions = self.services.terminal.own_sessions(&conn.profile);
+                        let guard = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
+                            res = portcanvas_core::terminal_guard::check_active_execution(
+                                &conn,
+                                Some(&ai_session),
+                                &own_sessions,
+                                true,
+                            ) => res,
+                        };
+                        if let Ok(conflicts) = guard {
+                            if !conflicts.is_empty() {
+                                anyhow::bail!(
+                                    "{}",
+                                    portcanvas_core::terminal_guard::format_ai_conflict_error(
+                                        &conflicts
+                                    )
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let effective_high_risk = request.high_risk_with_remote(remote);
         let terminal_approval = match request {
             ToolRequest::RunTerminalCommand { command, cwd, .. } => {

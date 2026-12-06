@@ -313,7 +313,7 @@ slint::slint! {
         changed terminal-open=>{if root.terminal-open&&root.page==10{root.ai-sidebar-open=false;}}
         out property <bool> terminal-visible:root.page!=0&&root.terminal-open&&!root.stage-expanded;
         in-out property <bool> terminal-loading:false;
-        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{root.terminal-loading=true;root.terminal-open-sync();}else{root.terminal-loading=false;root.terminal-open-sync();if !root.stage-expanded{main-focus.focus();}}}
+        changed terminal-visible=>{root.terminal-cancel-completion();if root.terminal-visible{if !root.material-solid{root.terminal-loading=true;}root.terminal-open-sync();}else{root.terminal-loading=false;root.terminal-open-sync();if !root.stage-expanded{main-focus.focus();}}}
         in property <bool> material-active:false;
         in property <bool> material-solid:false;
         in property <bool> high-contrast:false;changed high-contrast=>{AppColors.high-contrast=root.high-contrast;}
@@ -333,12 +333,13 @@ slint::slint! {
         out property <MaterialRect> material-terminal-rect:{x:terminal-panel.x/1px,y:terminal-panel.y/1px,width:terminal-panel.width/1px,height:terminal-panel.height/1px,radius:terminal-panel.border-radius/1px};
         out property <ChromeLayout> chrome-layout:{nav:nav-pill.y/1px,drawer:root.drawer-space/1px,drawer-x:terminal-panel.x/1px,settings-y:settings-panel.y/1px,settings-opacity:root.settings-progress,settings-tab:settings-pill.y/1px,page:root.page-phase,dialog-y:modal-panel.y/1px,dialog-opacity:root.dialog-phase,advanced:root.observed-advanced,connection-height:root.observed-connection,busy-phase:root.observed-busy-phase,busy-wave:root.observed-busy-wave,busy:root.observed-busy?1:0,select-phase:select-host.phase,select-y:select-host.menu-top/1px,select-height:select-host.revealed-height/1px};
         property <int> nav-index:root.page==5?1:root.page==6?2:root.page==3?3:root.page==8?4:root.page==10?5:root.page==9?6:0;
-        property <bool> compact-content:root.terminal-visible&&root.width<1360px;
         property <length> drawer-preferred:-1px;
         property <bool> drawer-resizing:false;
         property <length> drawer-maximum:max(320px,root.width - 692px);
         property <length> drawer-width:min(root.drawer-maximum,max(320px,root.drawer-preferred<0px?min(580px,max(360px,(root.width - 132px)*0.4)):root.drawer-preferred));
         property <length> drawer-space:root.page!=0&&root.terminal-open?root.drawer-width+14px:0px;
+        property <length> work-area-target-width:root.stage-expanded?root.width - 24px:root.width - (root.native-macos?119px:132px) - (root.terminal-visible?root.drawer-width+14px:0px);
+        property <bool> compact-content:root.work-area-target-width<860px;
         animate drawer-space {duration:AppColors.motion&&!root.drawer-resizing?320ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
         in property <image> bg-frame;in property <bool> bg-has-frame;in property <bool> bg-custom;in property <color> bg-color:#eaf0f8;
         in property <int> bg-width;in property <int> bg-height;in property <bool> bg-busy;in property <bool> bg-cancellable;
@@ -415,6 +416,7 @@ slint::slint! {
         callback terminal-editor-key(string,bool,bool,bool,bool)->bool;callback terminal-editor-focused(bool);
         callback terminal-choose-completion(int);callback terminal-cancel-completion();
         callback terminal-completion-result(string,string,string,string,string);
+        callback terminal-guard-result(int,bool,string,string,string);
         in property <[LogRow]> log-rows;
         in property <[string]> log-projects;
         in property <[string]> log-days;
@@ -498,8 +500,11 @@ slint::slint! {
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
         main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy&&!root.ai-high-risk-visible;
-            nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.body-top;width:84px;height:parent.height - root.body-top - 16px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                VerticalBox {padding-left:9px;padding-right:9px;padding-top:10px;padding-bottom:10px;spacing:12px;
+            nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?6px:16px;y:root.native-macos?5px:root.body-top;width:root.native-macos?85px:84px;height:root.native-macos?parent.height - 21px:parent.height - root.body-top - 16px;border-radius:root.native-macos?16px:24px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
+                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:10px;padding-bottom:10px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:12px;
+                    if root.native-macos&&!root.window-is-fullscreen:Rectangle {height:50px;vertical-stretch:0;background:transparent;
+                        Rectangle {x:3px;y:40px;width:parent.width - 6px;height:1px;background:AppColors.edge;}
+                    }
                     Rectangle {height:442px;vertical-stretch:0;background:transparent;
                         nav-pill:=Rectangle {transform-origin:{x:self.width/2,y:self.height/2};transform-scale:root.nav-index==0?nav-devices.press-scale:root.nav-index==1?nav-desktop.press-scale:root.nav-index==2?nav-files.press-scale:root.nav-index==3?nav-logs.press-scale:root.nav-index==4?nav-monitor.press-scale:root.nav-index==5?nav-ai.press-scale:nav-plugins.press-scale;y:root.nav-index*64px;width:parent.width;height:58px;border-radius:16px;background:AppColors.soft;animate y {duration:AppColors.motion?220ms:0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}}
                         VerticalBox {padding:0px;spacing:6px;
@@ -512,22 +517,22 @@ slint::slint! {
                             nav-plugins:=NavButton {text:root.english?"Plugins":"插件";icon:@image-url("icons/plugins.svg");shared-selection:true;selected:root.page==9;enabled:root.can-interact;clicked=>{root.page=9;}}
                         }
                     }
-                    Rectangle {vertical-stretch:1;background:transparent;}
+                    Rectangle {min-height:8px;vertical-stretch:1;background:transparent;}
                     settings-entry:=NavButton {text:root.english?"Settings":"设置";icon:@image-url("icons/settings.svg");selected:root.settings-open;enabled:root.can-interact;clicked=>{root.settings-open=true;}}
                 }
             }
-            header-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.native-macos?6px:12px;width:parent.width - 32px;height:46px;border-radius:16px;material:root.material-header;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                HorizontalBox {padding-left:root.native-macos?82px:14px;padding-right:root.custom-caption?8px:10px;padding-top:0px;padding-bottom:0px;spacing:10px;
-                    header-brand:=Rectangle {width:174px;horizontal-stretch:0;background:transparent;
-                        Image {x:0px;y:(parent.height - self.height)/2;source:@image-url("../assets/portcanvas.png");image-fit:contain;width:28px;height:28px;}
-                        Image {x:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:138px;height:30px;}
+            header-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?103px:16px;y:root.native-macos?5px:12px;width:parent.width - (root.native-macos?119px:32px);height:root.native-macos?41px:46px;border-radius:root.native-macos?14px:16px;material:root.material-header;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
+                HorizontalBox {padding-left:14px;padding-right:root.custom-caption?8px:10px;padding-top:0px;padding-bottom:0px;spacing:10px;
+                    header-brand:=Rectangle {width:root.native-macos?164px:174px;horizontal-stretch:0;background:transparent;
+                        Image {x:0px;y:(parent.height - self.height)/2;source:@image-url("../assets/portcanvas.png");image-fit:contain;width:root.native-macos?26px:28px;height:root.native-macos?26px:28px;}
+                        Image {x:root.native-macos?34px:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:root.native-macos?130px:138px;height:root.native-macos?28px:30px;}
                     }
                     if root.update-phase=="available":Rectangle {width:update-button.preferred-width;horizontal-stretch:0;background:transparent;
-                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
+                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
                     }
                     header-drag:=Rectangle {background:transparent;horizontal-stretch:1;}
                     if root.page!=0:Rectangle {width:96px;horizontal-stretch:0;background:transparent;
-                        ActionButton {y:(parent.height - self.height)/2;height:30px;border-radius:9px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
+                        ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
                     }
                     Rectangle {width:header-status.preferred-width;horizontal-stretch:0;background:transparent;
                         header-status:=ConnectionBadge {y:(parent.height - self.height)/2;text:root.tr(root.connection-status,root.english);phase:root.connected?2:root.busy?1:root.error!=""?3:0;}
@@ -540,7 +545,7 @@ slint::slint! {
                     }
                 }
             }
-            work-area:=MaterialPanel {material:root.material-work;active:root.use-material-frame&&!root.stage-expanded;strength:root.bg-material;solid:root.material-solid;x:116px;y:root.body-top;width:parent.width - 132px - root.drawer-space;height:parent.height - root.body-top - 16px;
+            work-area:=MaterialPanel {material:root.material-work;active:root.use-material-frame&&!root.stage-expanded;strength:root.bg-material;solid:root.material-solid;x:root.native-macos?103px:116px;y:root.body-top;width:parent.width - (root.native-macos?119px:132px) - root.drawer-space;height:parent.height - root.body-top - 16px;
                 flat:root.stage-expanded;border-radius:24px;
                 states [expanded when root.stage-expanded:{
                     x:12px;y:root.native-macos?6px:12px;width:parent.width - 24px;height:parent.height - (root.native-macos?18px:24px);border-radius:14px;
@@ -1132,10 +1137,10 @@ slint::slint! {
                             }
                         }
                         if root.painted-dialog==15&&root.file-error!="":Text {text:root.file-error;color:AppColors.danger;wrap:word-wrap;}
-                        HorizontalBox {padding:0px;padding-top:root.painted-dialog==16?20px:0px;spacing:root.painted-dialog==19?0px:8px;
+                        HorizontalBox {padding:0px;padding-top:root.painted-dialog==16?20px:0px;spacing:root.painted-dialog==19||root.painted-dialog==21?0px:8px;
                             Rectangle {background:transparent;horizontal-stretch:1;}
-                            cancel-response:=ActionButton {enabled:!root.system-executing&&!root.migration-executing&&!(root.painted-dialog==15&&root.file-mutating);text:root.tr(root.painted-dialog==12?"保持当前":"取消",root.english);primary:false;clicked=>{root.respond(false);}}
-                            Rectangle {visible:root.painted-dialog!=19;width:root.painted-dialog==19?0px:confirm-response.preferred-width;height:confirm-response.height;horizontal-stretch:0;clip:true;background:transparent;
+                            cancel-response:=ActionButton {enabled:!root.system-executing&&!root.migration-executing&&!(root.painted-dialog==15&&root.file-mutating);text:root.tr(root.painted-dialog==21?"知道了":root.painted-dialog==12?"保持当前":"取消",root.english);primary:root.painted-dialog==21;clicked=>{root.respond(false);}}
+                            Rectangle {visible:root.painted-dialog!=19&&root.painted-dialog!=21;width:root.painted-dialog==19||root.painted-dialog==21?0px:confirm-response.preferred-width;height:confirm-response.height;horizontal-stretch:0;clip:true;background:transparent;
                                 confirm-response:=ActionButton {busy:root.painted-dialog==15&&root.file-mutating;enabled:!root.system-executing&&!root.migration-executing&&(root.painted-dialog!=16||(root.terminal-phase=="connected"&&!root.terminal-sending))&&(root.painted-dialog!=15||(!root.file-mutating&&root.file-folder-name!=""));text:root.tr(root.painted-dialog==20?"确认安装":root.painted-dialog==18?"确认卸载":root.painted-dialog==17?"退出":root.painted-dialog==16?"保存并运行":root.painted-dialog==15?"创建":root.painted-dialog==13?"安装并重启":root.painted-dialog==12?(root.material-suggestion-target==1?"切换到均衡":"切换到轻量"):root.painted-dialog==2?"信任并连接":root.painted-dialog==3?"清理所选":(root.painted-dialog==4||root.painted-dialog==9)?"确认重启":root.painted-dialog==5?"确认关闭":root.painted-dialog==6?"确认覆盖":root.painted-dialog==7?"确认删除":root.painted-dialog==10?"确认导入":root.painted-dialog==11?"确认恢复":"确认移除",root.english);primary:root.painted-dialog==20||root.painted-dialog==16||root.painted-dialog==15||root.painted-dialog==2||root.painted-dialog==8||root.painted-dialog==10||root.painted-dialog==13;danger:root.painted-dialog==3||root.painted-dialog==4||root.painted-dialog==5||root.painted-dialog==6||root.painted-dialog==7||root.painted-dialog==9||root.painted-dialog==11||root.painted-dialog==18;clicked=>{root.respond(true);}}
                             }
                             FocusScope {width:0px;height:0px;enabled:root.painted-dialog!=8&&root.painted-dialog!=14;changed has-focus=>{if self.has-focus{cancel-response.focus();}}}

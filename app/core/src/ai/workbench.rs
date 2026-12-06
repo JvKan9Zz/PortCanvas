@@ -424,7 +424,30 @@ impl WorkbenchBridge for ServicesWorkbench {
                     let tabs = tabs["tabs"].as_array().into_iter().flatten().map(|tab| {
                         json!({"key": tab["key"], "title": tab["title"], "phase": tab["state"]["phase"]})
                     }).collect::<Vec<_>>();
-                    json!(tabs)
+                    let other_active = if let Ok(connection) = services.devices.connection() {
+                        let own = services.terminal.own_sessions(&connection.profile);
+                        crate::terminal_guard::check_active_execution(&connection, None, &own, true)
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|item| {
+                                json!({
+                                    "source": item.source,
+                                    "sourceLabel": item.source.label(false),
+                                    "session": item.session,
+                                    "pid": item.pid,
+                                    "command": item.command,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    json!({
+                        "isolation": "per_computer",
+                        "tabs": tabs,
+                        "otherActiveExecutions": other_active,
+                    })
                 }
                 ToolRequest::ReadTerminalOutput { terminal_tab } => {
                     let (generation, connection) = services.devices.connection_with_generation()?;
@@ -474,6 +497,22 @@ impl WorkbenchBridge for ServicesWorkbench {
                     );
                     let (generation, connection) = services.devices.connection_with_generation()?;
                     let device_key = connection.profile.terminal_name();
+                    if crate::terminal_guard::is_code_execution_command(command_trimmed) {
+                        let ai_session = services
+                            .terminal
+                            .session_name_for_key(&connection.profile, AI_TAB_KEY);
+                        let own_sessions = services.terminal.own_sessions(&connection.profile);
+                        let conflicts = crate::terminal_guard::check_active_execution(
+                            &connection,
+                            Some(&ai_session),
+                            &own_sessions,
+                            true,
+                        )
+                        .await?;
+                        if !conflicts.is_empty() {
+                            bail!("{}", crate::terminal_guard::format_ai_conflict_error(&conflicts));
+                        }
+                    }
                     let (terminal, terminal_id) = if let Some(controls) = &self.controls {
                         if let Some(id) = controls.ensure_ai_terminal(generation).await? {
                             let service = services.terminal.get(AI_TAB_KEY, Some(&device_key))?;

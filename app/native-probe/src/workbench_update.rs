@@ -95,7 +95,18 @@ impl Controller {
         let Some(ui)=self.ui.upgrade() else{return};
         ui.set_dialog_kind(0);if !accepted{return;}
         let result=self.begin_install(&ui);
-        if let Err(error)=result{let mut s=self.state.lock().unwrap();s.phase="error".into();s.message=error.to_string();drop(s);self.render();}
+        if let Err(error)=result{
+            debug_log::error("update", &format!("install error: {error:#}"));
+            let display = match error.source() {
+                Some(cause) => format!("{error}（{cause}）"),
+                None => error.to_string(),
+            };
+            let mut s=self.state.lock().unwrap();
+            s.phase="error".into();
+            s.message=display;
+            drop(s);
+            self.render();
+        }
     }
     fn begin_install(&self,ui:&Workbench)->Result<()>{
         ensure!(!ui.get_file_mutating()&&!ui.get_migration_busy()&&!ui.get_system_busy()&&!ui.get_busy(),"请先完成正在进行的操作。");

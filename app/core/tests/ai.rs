@@ -1639,7 +1639,10 @@ async fn services_workbench_reads_saved_names_and_filters_logs_without_rewriting
     assert!(!devices.to_string().contains("bmV2ZXItcmV0dXJu"));
     assert!(!devices.to_string().contains("fixture-private-key-file"));
     assert_eq!(observe(ToolRequest::GetDiscoverySnapshot).await?["status"], "idle");
-    assert_eq!(observe(ToolRequest::ListTerminalTabs).await?[0]["key"], "main");
+    let tabs_info = observe(ToolRequest::ListTerminalTabs).await?;
+    assert_eq!(tabs_info["isolation"], "per_computer");
+    assert_eq!(tabs_info["tabs"][0]["key"], "main");
+    assert_eq!(tabs_info["otherActiveExecutions"], json!([]));
     assert_eq!(observe(ToolRequest::GetDesktopStatus).await?["desktop"], "disconnected");
 
     let list = observe(ToolRequest::ListRunLogs {
