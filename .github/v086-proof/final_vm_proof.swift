@@ -118,7 +118,11 @@ func run() throws {
     guard let app = NSRunningApplication(processIdentifier: pid) else {
         throw ProofError("Process \(pid) not found")
     }
-    app.activate(options: [.activateAllWindows])
+    for _ in 0..<25 {
+        app.activate(options: [.activateAllWindows])
+        if app.isActive { break }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
     var win: Window?
     for _ in 0..<80 {
         if let w = mainWindow(for: pid) { win = w; break }
