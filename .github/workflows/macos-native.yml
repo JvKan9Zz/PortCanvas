@@ -1,4 +1,4 @@
-name: PortCanvas v0.8.6 macOS VM CPU & commit diagnostic
+name: PortCanvas v0.8.6 macOS VM A/B fix verification
 
 on:
   workflow_dispatch:
@@ -8,27 +8,38 @@ permissions:
   contents: read
 
 jobs:
-  diag-arm64:
+  ab-test-arm64:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.90.0'
+      CARGO_INCREMENTAL: '0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 5
-      - name: Download PR #84 v0.8.6 macOS Universal artifact
-        uses: actions/download-artifact@v4
+      - name: Configure isolated paths and Rust toolchain
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/portcanvas-target" >> "$GITHUB_ENV"
+          rustup toolchain install 1.90.0 --profile minimal
+      - uses: actions/cache@v4
         with:
-          name: PortCanvas-macOS-universal-test
-          github-token: ${{ github.token }}
-          run-id: 47618807229
-          path: ${{ runner.temp }}/portcanvas-v086-pkg
-      - name: Profile v0.8.5 vs v0.8.6 idle CPU and terminal commit behavior (arm64)
-        run: bash .github/v086-proof/diag.sh "${{ runner.temp }}/portcanvas-v086-pkg"
-      - name: Preserve diagnostic profiles
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/portcanvas-target
+          key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          restore-keys: |
+            macos26-${{ runner.arch }}-universal-rust190-
+      - name: Build single-arch arm64 PortCanvasNative and run A/B real-window + idle CPU test
+        run: bash .github/v086-proof/ab_test.sh
+      - name: Preserve A/B screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PortCanvas-v0.8.6-diag-arm64
-          path: ${{ runner.temp }}/portcanvas-v086-diag/
+          name: PortCanvas-v0.8.6-ab-arm64
+          path: ${{ runner.temp }}/portcanvas-v086-ab/
           if-no-files-found: error
           retention-days: 7

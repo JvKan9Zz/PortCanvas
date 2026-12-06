@@ -201,16 +201,34 @@ func run() throws {
     }
     let termOCR = try capture(termWin, path: evidence.appendingPathComponent("05-terminal-drawer-v086.png"))
     let termText = recognized(termOCR)
-    let drawerVisibleBeforeHover = termText.contains("清屏") || termText.contains("重启") || termText.contains("输入命令") || termText.contains("连接设备后") || termText.contains("运行程序") || termText.contains("AI终端") || termText.contains("发送")
+    let isTerminalShown: (String) -> Bool = { t in
+        t.contains("连接设备后") || t.contains("清屏") || t.contains("重启") || t.contains("输入命令") || t.contains("运行程序") || t.contains("AI终端") || t.contains("会话栏")
+    }
+    let drawerVisibleBeforeHover = isTerminalShown(termText)
     stamp("Terminal drawer after SINGLE click with ZERO hover flush: visible=\(drawerVisibleBeforeHover)")
 
-    // 6. Idle stability probe: sit untouched for 3.0s and sample %CPU + cumulative CPU time
+    // 6. Idle stability probe: sit untouched for 3.0s and sample %CPU + cumulative CPU time BEFORE any hover
     var idleSamples: [String] = []
     for i in 0..<4 {
         idleSamples.append(sampleCpu(pid))
         if i < 3 { Thread.sleep(forTimeInterval: 1.0) }
     }
     stamp("Idle CPU samples (pcpu time over 3s): \(idleSamples.joined(separator: " | "))")
+
+    // 7. Diagnostic hoverFlush only if drawer didn't show before hover
+    var drawerVisibleAfterHover = drawerVisibleBeforeHover
+    if !drawerVisibleBeforeHover {
+        let devPt = CGPoint(x: termWin.bounds.minX + 48, y: termWin.bounds.minY + 84)
+        let neutral = CGPoint(x: termWin.bounds.minX + 200, y: termWin.bounds.minY + 120)
+        stamp("hoverFlush(terminal-diag) moving to dev nav without clicking")
+        moveMouse(devPt)
+        Thread.sleep(forTimeInterval: 0.25)
+        moveMouse(neutral)
+        Thread.sleep(forTimeInterval: 0.60)
+        let termOCR2 = try capture(termWin, path: evidence.appendingPathComponent("05b-terminal-after-hover-v086.png"))
+        drawerVisibleAfterHover = isTerminalShown(recognized(termOCR2))
+        stamp("Terminal drawer after hoverFlush (NO 2nd click): visible=\(drawerVisibleAfterHover)")
+    }
 
     let report: [String: Any] = [
         "arch": arch,
@@ -225,6 +243,7 @@ func run() throws {
         "logsCleanSelectedFull": logsCleanSelectedFull,
         "assistantTranscript": assistantOk,
         "terminalDrawerBeforeHover": drawerVisibleBeforeHover,
+        "terminalDrawerAfterHover": drawerVisibleAfterHover,
         "idleCpuSamples": idleSamples,
     ]
     let json = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
