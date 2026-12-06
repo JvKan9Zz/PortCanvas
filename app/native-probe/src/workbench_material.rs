@@ -231,7 +231,14 @@ impl Controller {
                         });
                     }
                 }
-                slint::RenderingState::RenderingTeardown => render.release(),
+                slint::RenderingState::RenderingTeardown => {
+                    #[cfg(target_os="macos")]
+                    {
+                        render.present_timer.stop();
+                        render.present_committed_at.set(None);
+                    }
+                    render.release();
+                }
                 _ => {}
             })
             .map_err(|e| anyhow::anyhow!("原生绘制通知不可用：{e:?}"))?;
@@ -390,11 +397,6 @@ impl Controller {
         }
     }
     fn release(&self) {
-        #[cfg(target_os="macos")]
-        {
-            self.present_timer.stop();
-            self.present_committed_at.set(None);
-        }
         if let Some(gpu) = self.gpu.borrow_mut().take() {
             unsafe {
                 gpu.destroy();
@@ -624,7 +626,8 @@ impl Controller {
                 if c.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
                     return;
                 }
-                if let Some(chrome) = c.chrome.borrow().as_ref() {
+                let chrome = c.chrome.borrow();
+                if let Some(chrome) = chrome.as_ref() {
                     c.present_committed_at.set(Some(Instant::now()));
                     chrome.commit_display();
                 }
