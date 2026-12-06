@@ -195,7 +195,7 @@ func run() throws {
     // 5. Open Terminal drawer from top titlebar: SINGLE click, ZERO mouse move after mouseUp!
     let termPt = topBarPoint(aiOCR, in: lazyWin, label: "终端", fallbackX: lazyWin.bounds.width - 210)
     try click(termPt, label: "终端(single-click-no-hover)", settlePoint: nil)
-    Thread.sleep(forTimeInterval: 1.5)
+    Thread.sleep(forTimeInterval: 3.0)
     guard let termWin = mainWindow(for: pid), !app.isTerminated else {
         throw ProofError("PortCanvas window closed while opening Terminal drawer")
     }

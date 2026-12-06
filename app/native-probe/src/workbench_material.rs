@@ -631,16 +631,12 @@ impl Controller {
     }
     #[cfg(target_os="macos")]
     fn schedule_macos_present(self: &Rc<Self>) {
-        let mode = std::env::var("PORTCANVAS_TEST_COMMIT_MODE").unwrap_or_else(|_| "setneeds".into());
-        if mode == "none" {
-            return;
-        }
         if self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
             self.present_timer.stop();
             return;
         }
         if let Some(at) = self.present_committed_at.take() {
-            if at.elapsed() < Duration::from_millis(250) {
+            if at.elapsed() < Duration::from_millis(1500) {
                 return;
             }
         }
@@ -650,19 +646,13 @@ impl Controller {
             Duration::from_millis(24),
             move || {
                 let Some(c) = weak.upgrade() else { return };
-                let Some(ui) = c.ui.upgrade() else { return };
-                if ui.get_native_hidden() {
-                    return;
-                }
-                if mode == "redraw" {
-                    c.present_committed_at.set(Some(Instant::now()));
-                    ui.window().request_redraw();
+                if c.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
                     return;
                 }
                 let chrome = c.chrome.borrow();
                 if let Some(chrome) = chrome.as_ref() {
                     c.present_committed_at.set(Some(Instant::now()));
-                    chrome.commit_display(if mode == "display" { 2 } else { 1 });
+                    chrome.commit_display();
                 }
             },
         );

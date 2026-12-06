@@ -98,8 +98,5 @@ print("RESULT:", json.dumps({
 PY
 }
 
-run_case "none" "PORTCANVAS_TEST_COMMIT_MODE=none"
-run_case "setneeds" "PORTCANVAS_TEST_COMMIT_MODE=setneeds"
-run_case "redraw" "PORTCANVAS_TEST_COMMIT_MODE=redraw"
-run_case "display" "PORTCANVAS_TEST_COMMIT_MODE=display"
-echo "================ A/B DONE ================"
+run_case "clean-final" ""
+echo "================ CLEAN FINAL DONE ================"
