@@ -259,3 +259,115 @@ async fn native_vt_over_shared_ssh_preserves_tabs_modes_resize_and_reconnect() -
     )?;
     Ok(())
 }
+
+#[tokio::test]
+async fn separate_clients_on_same_device_isolate_tmux_sessions_and_send_interrupt() -> Result<()> {
+    let fixture = support::Fixture::new().await?;
+    let root = PathBuf::from(std::env::var_os("WCS_TEST_ROOT").unwrap())
+        .join(format!("terminal-isolation-{}", uuid::Uuid::new_v4()));
+    let client_a_root = root.join("client-a");
+    let client_b_root = root.join("client-b");
+    std::fs::create_dir_all(&client_a_root)?;
+    std::fs::create_dir_all(&client_b_root)?;
+    let services_a = Services::new(
+        Paths {
+            plugins: None,
+            data: client_a_root.join("data"),
+            documents: client_a_root.clone(),
+            local_files: client_a_root.clone(),
+            portable: true,
+        },
+        Arc::new(|_, _| {}),
+        None,
+    )?;
+    let services_b = Services::new(
+        Paths {
+            plugins: None,
+            data: client_b_root.join("data"),
+            documents: client_b_root.clone(),
+            local_files: client_b_root.clone(),
+            portable: true,
+        },
+        Arc::new(|_, _| {}),
+        None,
+    )?;
+    for services in [&services_a, &services_b] {
+        let fingerprint = fixture.fingerprint.clone();
+        services
+            .connect(
+                fixture.profile.clone(),
+                zeroize::Zeroizing::new("synthetic-only".into()),
+                Arc::new(move |identity, _| {
+                    let matches = identity.fingerprint == fingerprint;
+                    Box::pin(async move { Ok(matches) })
+                }),
+            )
+            .await?;
+    }
+    let dev_a = services_a.terminal.list()?["deviceKey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dev_b = services_b.terminal.list()?["deviceKey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(dev_a, dev_b, "both clients target the exact same device profile");
+
+    let term_a = services_a.terminal.get("main", Some(&dev_a))?;
+    let term_b = services_b.terminal.get("main", Some(&dev_b))?;
+    let session_a = term_a.name(&fixture.profile);
+    let session_b = term_b.name(&fixture.profile);
+    assert_ne!(
+        session_a, session_b,
+        "different computers/installs on the same LAN must not share a tmux session"
+    );
+
+    let grid_a = Arc::new(Mutex::new(Terminal::new(80, 24)));
+    let grid_b = Arc::new(Mutex::new(Terminal::new(80, 24)));
+    let id_a = ready(&term_a, grid_a.clone()).await?;
+    let id_b = ready(&term_b, grid_b.clone()).await?;
+
+    term_a.write(id_a, "CLIENT-A-ONLY\r".into()).await?;
+    term_b.write(id_b, "CLIENT-B-ONLY\r".into()).await?;
+    until("isolated client echoes", || {
+        grid_a.lock().unwrap().text().contains("CLIENT-A-ONLY")
+            && grid_b.lock().unwrap().text().contains("CLIENT-B-ONLY")
+    })
+    .await;
+    assert!(!grid_a.lock().unwrap().text().contains("CLIENT-B-ONLY"));
+    assert!(!grid_b.lock().unwrap().text().contains("CLIENT-A-ONLY"));
+
+    // Instant Ctrl+C (\x03) interrupt reaches only client A's remote session.
+    term_a.write(id_a, "\u{3}".into()).await?;
+    until("ctrl-c delivered to client A", || {
+        fixture
+            .counts
+            .input
+            .lock()
+            .unwrap()
+            .values()
+            .any(|bytes| bytes.contains(&0x03))
+    })
+    .await;
+    let inputs = fixture.counts.input.lock().unwrap();
+    let ctrl_c_sessions = inputs
+        .iter()
+        .filter(|(_, bytes)| bytes.contains(&0x03))
+        .count();
+    assert_eq!(ctrl_c_sessions, 1);
+    drop(inputs);
+
+    services_a.shutdown().await;
+    services_b.shutdown().await;
+    until("all isolated PTYs released", || {
+        fixture
+            .counts
+            .active
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

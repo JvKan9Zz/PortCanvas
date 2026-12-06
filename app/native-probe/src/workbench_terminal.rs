@@ -1035,6 +1035,10 @@ impl Controller {
             return;
         }
         ui.set_terminal_error("".into());
+        if action == "interrupt" {
+            self.send("\u{3}".into(), None);
+            return;
+        }
         if action == "clear" {
             if let Some(p) = self.state.borrow_mut().current_mut() {
                 p.terminal.clear();

@@ -131,6 +131,10 @@ impl Services {
             paths.data.join("log-settings.json"),
             default_log_root.clone(),
         )?;
+        let namespace = match namespace.filter(|value| !value.trim().is_empty()) {
+            Some(explicit) => Some(explicit),
+            None => Some(crate::terminal::client_namespace(&paths.data)?),
+        };
         let terminal = TerminalPool::new(
             devices.clone(),
             logs.clone(),
@@ -350,6 +354,28 @@ mod tests {
         let expected = if cfg!(target_os="macos") {p.data.join("logs")} else {legacy};
         let services = Services::new(p, Arc::new(|_, _| {}), None)?;
         assert_eq!(services.default_log_root, expected);
+        Ok(())
+    }
+    #[test]
+    fn services_assigns_isolated_persistent_terminal_namespaces_by_default() -> Result<()> {
+        let p1 = paths(true);
+        let p1_clone = Paths {
+            data: p1.data.clone(),
+            plugins: None,
+            documents: p1.documents.clone(),
+            local_files: p1.local_files.clone(),
+            portable: true,
+        };
+        let p2 = paths(true);
+        let s1 = Services::new(p1, Arc::new(|_, _| {}), None)?;
+        let s1_reopened = Services::new(p1_clone, Arc::new(|_, _| {}), None)?;
+        let s2 = Services::new(p2, Arc::new(|_, _| {}), None)?;
+        let ns1 = crate::terminal::client_namespace(&s1.profiles.lock().unwrap().directory)?;
+        let ns1_reopened =
+            crate::terminal::client_namespace(&s1_reopened.profiles.lock().unwrap().directory)?;
+        let ns2 = crate::terminal::client_namespace(&s2.profiles.lock().unwrap().directory)?;
+        assert_eq!(ns1, ns1_reopened);
+        assert_ne!(ns1, ns2);
         Ok(())
     }
 }

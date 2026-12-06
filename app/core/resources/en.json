@@ -990,6 +990,7 @@
   "组件 {package} 的大小或 SHA-256 校验失败，请重新下载。": "The size or SHA-256 check failed for {package}. Download it again.",
   "组件仍无法启动，请检查设备基础库和系统版本。": "The component still cannot start. Check the device system version and base libraries.",
   "组件准备失败：{command}；请检查树莓派联网和软件源。": "Component preparation failed: {command}. Check the device network and package repositories.",
+  "终止当前程序 (Ctrl+C)": "Stop running program (Ctrl+C)",
   "终端": "Terminal",
   "终端 {n}": "Terminal {n}",
   "终端 {n}远端输入": "Terminal {n} remote input",

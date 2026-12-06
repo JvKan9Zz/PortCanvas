@@ -333,12 +333,13 @@ slint::slint! {
         out property <MaterialRect> material-terminal-rect:{x:terminal-panel.x/1px,y:terminal-panel.y/1px,width:terminal-panel.width/1px,height:terminal-panel.height/1px,radius:terminal-panel.border-radius/1px};
         out property <ChromeLayout> chrome-layout:{nav:nav-pill.y/1px,drawer:root.drawer-space/1px,drawer-x:terminal-panel.x/1px,settings-y:settings-panel.y/1px,settings-opacity:root.settings-progress,settings-tab:settings-pill.y/1px,page:root.page-phase,dialog-y:modal-panel.y/1px,dialog-opacity:root.dialog-phase,advanced:root.observed-advanced,connection-height:root.observed-connection,busy-phase:root.observed-busy-phase,busy-wave:root.observed-busy-wave,busy:root.observed-busy?1:0,select-phase:select-host.phase,select-y:select-host.menu-top/1px,select-height:select-host.revealed-height/1px};
         property <int> nav-index:root.page==5?1:root.page==6?2:root.page==3?3:root.page==8?4:root.page==10?5:root.page==9?6:0;
-        property <bool> compact-content:root.terminal-visible&&root.width<1360px;
         property <length> drawer-preferred:-1px;
         property <bool> drawer-resizing:false;
         property <length> drawer-maximum:max(320px,root.width - 692px);
         property <length> drawer-width:min(root.drawer-maximum,max(320px,root.drawer-preferred<0px?min(580px,max(360px,(root.width - 132px)*0.4)):root.drawer-preferred));
         property <length> drawer-space:root.page!=0&&root.terminal-open?root.drawer-width+14px:0px;
+        property <length> work-area-target-width:root.stage-expanded?root.width - 24px:root.width - (root.native-macos?119px:132px) - (root.terminal-visible?root.drawer-width+14px:0px);
+        property <bool> compact-content:root.work-area-target-width<860px;
         animate drawer-space {duration:AppColors.motion&&!root.drawer-resizing?320ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
         in property <image> bg-frame;in property <bool> bg-has-frame;in property <bool> bg-custom;in property <color> bg-color:#eaf0f8;
         in property <int> bg-width;in property <int> bg-height;in property <bool> bg-busy;in property <bool> bg-cancellable;
