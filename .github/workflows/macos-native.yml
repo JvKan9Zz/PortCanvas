@@ -1,4 +1,4 @@
-name: PortCanvas v0.8.6 macOS VM A/B fix verification
+name: PortCanvas v0.8.6 macOS Update and ReduceMotion Probe
 
 on:
   workflow_dispatch:
@@ -8,39 +8,23 @@ permissions:
   contents: read
 
 jobs:
-  ab-test-arm64:
+  update-probe-arm64:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 20
     env:
-      RUSTUP_TOOLCHAIN: '1.90.0'
-      CARGO_INCREMENTAL: '0'
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      GH_TOKEN: ${{ github.token }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 5
-      - name: Configure isolated paths and Rust toolchain
-        run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/portcanvas-target" >> "$GITHUB_ENV"
-          rustup toolchain install 1.90.0 --profile minimal
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/portcanvas-target
-          key: macos26-${{ runner.arch }}-ab-fast-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
-          restore-keys: |
-            macos26-${{ runner.arch }}-ab-fast-rust190-
-            macos26-${{ runner.arch }}-universal-rust190-
-      - name: Build fast arm64 PortCanvasNative (opt-level=2, no LTO) and run 4-mode real-window + idle CPU test
-        run: bash .github/v086-proof/ab_test.sh
-      - name: Preserve A/B screenshots and logs
+          fetch-depth: 1
+      - name: Run live v0.8.4->v0.8.5 in-app update probe + v0.8.6 Reduce Motion gate
+        run: bash .github/v086-proof/update_probe.sh
+      - name: Upload probe logs and screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PortCanvas-v0.8.6-ab-arm64
-          path: ${{ runner.temp }}/portcanvas-v086-ab/
+          name: PortCanvas-v0.8.6-update-probe
+          path: ${{ runner.temp }}/portcanvas-v086-update-probe/
           if-no-files-found: error
           retention-days: 7
