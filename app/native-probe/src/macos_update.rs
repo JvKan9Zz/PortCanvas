@@ -460,6 +460,11 @@ fn installed_bundle(executable: &Path) -> Result<PathBuf> {
         .and_then(Path::parent)
         .and_then(Path::parent)
         .context("无法确定应用包路径。")?;
+    let app_str = app.to_string_lossy();
+    ensure!(
+        !app_str.contains("/AppTranslocation/") && !app_str.starts_with("/Volumes/"),
+        "当前正从只读磁盘镜像或系统隔离路径运行，无法原地更新；请先将 PortCanvas.app 拖入「应用程序」(Applications) 文件夹后重新打开再更新。"
+    );
     ensure!(
         app.extension().is_some_and(|v| v == "app") && app.join(EXECUTABLE) == executable,
         "此开发构建请先安装完整的 PortCanvas.app。"
@@ -592,7 +597,7 @@ pub fn start_update(
                     return Ok(());
                 }
                 ensure!(
-                    began.elapsed() < Duration::from_secs(30),
+                    began.elapsed() < Duration::from_secs(60),
                     "更新助手未响应，应用未退出。"
                 );
                 std::thread::sleep(Duration::from_millis(25));

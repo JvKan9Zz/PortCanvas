@@ -416,6 +416,7 @@ slint::slint! {
         callback terminal-editor-key(string,bool,bool,bool,bool)->bool;callback terminal-editor-focused(bool);
         callback terminal-choose-completion(int);callback terminal-cancel-completion();
         callback terminal-completion-result(string,string,string,string,string);
+        callback terminal-guard-result(int,bool,string,string,string);
         in property <[LogRow]> log-rows;
         in property <[string]> log-projects;
         in property <[string]> log-days;
@@ -1136,10 +1137,10 @@ slint::slint! {
                             }
                         }
                         if root.painted-dialog==15&&root.file-error!="":Text {text:root.file-error;color:AppColors.danger;wrap:word-wrap;}
-                        HorizontalBox {padding:0px;padding-top:root.painted-dialog==16?20px:0px;spacing:root.painted-dialog==19?0px:8px;
+                        HorizontalBox {padding:0px;padding-top:root.painted-dialog==16?20px:0px;spacing:root.painted-dialog==19||root.painted-dialog==21?0px:8px;
                             Rectangle {background:transparent;horizontal-stretch:1;}
-                            cancel-response:=ActionButton {enabled:!root.system-executing&&!root.migration-executing&&!(root.painted-dialog==15&&root.file-mutating);text:root.tr(root.painted-dialog==12?"保持当前":"取消",root.english);primary:false;clicked=>{root.respond(false);}}
-                            Rectangle {visible:root.painted-dialog!=19;width:root.painted-dialog==19?0px:confirm-response.preferred-width;height:confirm-response.height;horizontal-stretch:0;clip:true;background:transparent;
+                            cancel-response:=ActionButton {enabled:!root.system-executing&&!root.migration-executing&&!(root.painted-dialog==15&&root.file-mutating);text:root.tr(root.painted-dialog==21?"知道了":root.painted-dialog==12?"保持当前":"取消",root.english);primary:root.painted-dialog==21;clicked=>{root.respond(false);}}
+                            Rectangle {visible:root.painted-dialog!=19&&root.painted-dialog!=21;width:root.painted-dialog==19||root.painted-dialog==21?0px:confirm-response.preferred-width;height:confirm-response.height;horizontal-stretch:0;clip:true;background:transparent;
                                 confirm-response:=ActionButton {busy:root.painted-dialog==15&&root.file-mutating;enabled:!root.system-executing&&!root.migration-executing&&(root.painted-dialog!=16||(root.terminal-phase=="connected"&&!root.terminal-sending))&&(root.painted-dialog!=15||(!root.file-mutating&&root.file-folder-name!=""));text:root.tr(root.painted-dialog==20?"确认安装":root.painted-dialog==18?"确认卸载":root.painted-dialog==17?"退出":root.painted-dialog==16?"保存并运行":root.painted-dialog==15?"创建":root.painted-dialog==13?"安装并重启":root.painted-dialog==12?(root.material-suggestion-target==1?"切换到均衡":"切换到轻量"):root.painted-dialog==2?"信任并连接":root.painted-dialog==3?"清理所选":(root.painted-dialog==4||root.painted-dialog==9)?"确认重启":root.painted-dialog==5?"确认关闭":root.painted-dialog==6?"确认覆盖":root.painted-dialog==7?"确认删除":root.painted-dialog==10?"确认导入":root.painted-dialog==11?"确认恢复":"确认移除",root.english);primary:root.painted-dialog==20||root.painted-dialog==16||root.painted-dialog==15||root.painted-dialog==2||root.painted-dialog==8||root.painted-dialog==10||root.painted-dialog==13;danger:root.painted-dialog==3||root.painted-dialog==4||root.painted-dialog==5||root.painted-dialog==6||root.painted-dialog==7||root.painted-dialog==9||root.painted-dialog==11||root.painted-dialog==18;clicked=>{root.respond(true);}}
                             }
                             FocusScope {width:0px;height:0px;enabled:root.painted-dialog!=8&&root.painted-dialog!=14;changed has-focus=>{if self.has-focus{cancel-response.focus();}}}

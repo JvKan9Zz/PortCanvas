@@ -208,6 +208,108 @@ impl Terminal {
             (content.cursor.point.line.0 + content.display_offset as i32).max(0) as usize,
         )
     }
+    /// Extract the command typed on the current primary-screen shell prompt line (joining soft-wrapped rows).
+    /// Returns `None` in alternate-screen TUI apps (vim/htop/less), REPL prompts, or when no shell prompt is present.
+    pub fn current_prompt_command(&self) -> Option<String> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let cols = self.term.columns();
+        let rows = self.term.screen_lines();
+        if cols == 0 || rows == 0 {
+            return None;
+        }
+        let grid = self.term.grid();
+        let cursor_line = grid.cursor.point.line.0;
+        let min_line = -(grid.history_size() as i32);
+        let max_line = (rows as i32) - 1;
+        if cursor_line < min_line || cursor_line > max_line {
+            return None;
+        }
+        let last_col = Column(cols - 1);
+        let mut start = cursor_line;
+        while start > min_line && cursor_line - start < 16 {
+            if grid[Line(start - 1)][last_col].flags.contains(Flags::WRAPLINE) {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut end = cursor_line;
+        while end < max_line && end - cursor_line < 16 {
+            if grid[Line(end)][last_col].flags.contains(Flags::WRAPLINE) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let mut logical = String::new();
+        for row in start..=end {
+            let mut row_text = String::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &grid[Line(row)][Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_text.push(cell.c);
+                if let Some(extra) = cell.zerowidth() {
+                    row_text.extend(extra);
+                }
+            }
+            if row == end {
+                logical.push_str(row_text.trim_end());
+            } else {
+                logical.push_str(&row_text);
+            }
+        }
+        extract_prompt_command(&logical)
+    }
+}
+
+fn extract_prompt_command(line: &str) -> Option<String> {
+    let trimmed = line.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let leading = trimmed.trim_start();
+    if leading.starts_with(">>> ")
+        || leading.starts_with("... ")
+        || leading.starts_with("(gdb) ")
+        || leading.starts_with("(Pdb) ")
+        || leading.starts_with("In [")
+    {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for marker in ["$ ", "# ", "❯ ", "➜ "] {
+        if let Some(pos) = trimmed.find(marker) {
+            let before = &trimmed[..pos];
+            if before.contains('\'') || before.contains('"') || before.contains('`') {
+                continue;
+            }
+            let valid_prefix = before.trim().is_empty()
+                || before.contains('@')
+                || before.contains(':')
+                || before.contains('~')
+                || before.contains('/')
+                || before.contains(']')
+                || before.contains(')');
+            if !valid_prefix {
+                continue;
+            }
+            let cmd = trimmed[pos + marker.len()..].trim();
+            if cmd.is_empty() {
+                continue;
+            }
+            if best.is_none_or(|(prev, _)| pos < prev) {
+                best = Some((pos, cmd));
+            }
+        }
+    }
+    best.map(|(_, cmd)| cmd.to_owned())
 }
 
 fn color(value: Color, foreground: bool) -> [u8; 3] {
@@ -386,5 +488,38 @@ mod tests {
         assert!(!term.cursor_visible());
         assert_eq!(term.paste("x"), b"\x1b[200~x\x1b[201~");
         assert!(term.responses().is_empty());
+    }
+    #[test]
+    fn current_prompt_command_handles_prompts_wrapped_lines_and_alt_screen() {
+        let mut term = Terminal::new(30, 6);
+        term.feed(b"bcsh@robot:~/work$ python3 /home/bcsh/very_long_match_script.py");
+        assert_eq!(
+            term.current_prompt_command().as_deref(),
+            Some("python3 /home/bcsh/very_long_match_script.py")
+        );
+
+        let mut root_term = Terminal::new(60, 4);
+        root_term.feed(b"(venv) root@car:/home/bcsh# ./run_bot.sh");
+        assert_eq!(
+            root_term.current_prompt_command().as_deref(),
+            Some("./run_bot.sh")
+        );
+
+        // Alternate screen (vim/htop) must always return None.
+        root_term.feed(b"\x1b[?1049h\x1b[Hbcsh@robot:~$ python3 main.py");
+        assert_eq!(root_term.current_prompt_command(), None);
+        root_term.feed(b"\x1b[?1049l");
+        assert_eq!(
+            root_term.current_prompt_command().as_deref(),
+            Some("./run_bot.sh")
+        );
+
+        // Python REPL and plain interactive prompts must return None.
+        let mut repl = Terminal::new(40, 4);
+        repl.feed(b">>> python3 main.py");
+        assert_eq!(repl.current_prompt_command(), None);
+        let mut interactive = Terminal::new(40, 4);
+        interactive.feed(b"Enter choice [y/n]: yes");
+        assert_eq!(interactive.current_prompt_command(), None);
     }
 }

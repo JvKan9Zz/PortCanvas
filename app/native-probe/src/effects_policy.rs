@@ -28,18 +28,37 @@ impl SystemEffects {
         }
     }
     pub fn notice(self) -> &'static str {
-        if self.high_contrast {
-            "Windows 高对比度已开启，当前显示不透明基础材质。"
-        } else if self.transparency_off {
-            "Windows 透明效果已关闭，当前显示不透明基础材质。"
-        } else if self.animations_off {
-            "Windows 动画效果已关闭，当前显示不透明基础材质。"
-        } else if self.unavailable {
-            "系统效果状态不可用，当前显示不透明基础材质。"
-        } else if self.energy_saver || self.low_battery {
-            "节能或低电量状态：当前使用轻量材质。"
-        } else {
-            ""
+        #[cfg(target_os = "macos")]
+        {
+            if self.high_contrast {
+                "系统高对比度已开启，当前显示不透明基础材质。"
+            } else if self.transparency_off {
+                "系统降低透明度已开启，当前显示不透明基础材质。"
+            } else if self.animations_off {
+                "系统减少动态效果已开启，当前显示不透明基础材质。"
+            } else if self.unavailable {
+                "系统效果状态不可用，当前显示不透明基础材质。"
+            } else if self.energy_saver || self.low_battery {
+                "节能或低电量状态：当前使用轻量材质。"
+            } else {
+                ""
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.high_contrast {
+                "Windows 高对比度已开启，当前显示不透明基础材质。"
+            } else if self.transparency_off {
+                "Windows 透明效果已关闭，当前显示不透明基础材质。"
+            } else if self.animations_off {
+                "Windows 动画效果已关闭，当前显示不透明基础材质。"
+            } else if self.unavailable {
+                "系统效果状态不可用，当前显示不透明基础材质。"
+            } else if self.energy_saver || self.low_battery {
+                "节能或低电量状态：当前使用轻量材质。"
+            } else {
+                ""
+            }
         }
     }
 }

@@ -735,7 +735,7 @@ impl ToolSpec {
             spec("connect_device", "Connect to a saved device by device_id or device_name using its saved credentials and trusted host key.", &[string("device_id"), string("device_name")]),
             spec("disconnect_device", "Disconnect the currently connected SSH device.", &[]),
             spec("get_discovery_snapshot", "Read results of the user's last LAN discovery.", &[]),
-            spec("list_terminal_tabs", "List the current workbench terminal tabs.", &[]),
+            spec("list_terminal_tabs", "List this computer's isolated terminal tabs along with read-only board-wide otherActiveExecutions when a device is connected.", &[]),
             spec("list_run_logs", "List recent program logs, optionally filtered by device and project keys.", &[string("device"), string("project"), ("limit", "integer", false)]),
             spec("read_run_log", "Read the redacted tail of a program log by ID. Set query to return matching lines only.", &[("id", "string", true), string("query")]),
             spec("get_desktop_status", "Get the current remote desktop status.", &[]),
@@ -758,12 +758,12 @@ impl ToolSpec {
                 spec("get_device_metrics", "Read one device performance sample over the current SSH connection.", &[]),
                 spec(
                     "run_terminal_command",
-                    "Run a command or launch a program in the dedicated background 'AI Terminal' tmux tab. Default timeout 30s, max 600s. Requires explicit confirmation in Smart/AskAll modes; auto-runs in Full mode.",
+                    "Run a command or launch a program in this computer's isolated background 'AI Terminal' tmux tab. Default timeout 30s, max 600s. Code-launching commands are automatically blocked (without popping up a dialog) if another computer or terminal is already running code on the device—report the conflict directly to the user. Requires explicit confirmation in Smart/AskAll modes; auto-runs in Full mode.",
                     &[("command", "string", true), string("cwd"), ("timeout_seconds", "integer", false)],
                 ),
                 spec(
                     "stop_terminal_command",
-                    "Send Ctrl+C (SIGINT) to interrupt the currently running command in the dedicated 'AI Terminal' tab.",
+                    "Send Ctrl+C (SIGINT) ONLY to interrupt the currently running command in this computer's dedicated 'AI Terminal' tab (never affects other computers' terminals).",
                     &[],
                 ),
                 spec(

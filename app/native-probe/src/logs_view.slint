@@ -10,7 +10,7 @@ component LogSelectionBox inherits CheckBox {
     changed selected=>{root.checked=root.selected;}
 }
 export component LogsView inherits VerticalBox {
-    property <float> split:root.compact?0.32:0.44;
+    property <float> split:root.compact?0.42:0.44;
     property <bool> stacked-filters:root.width<580px;
     property <bool> narrow-filters:!root.compact&&!root.stacked-filters&&root.width<960px;
     property <bool> has-filters:root.project-index>0||root.day-index>0||root.status-index>0;
@@ -81,14 +81,14 @@ export component LogsView inherits VerticalBox {
                 }
                 Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
                 if root.rows.length==0:Rectangle {vertical-stretch:1;background:transparent;
-                    VerticalBox {x:24px;y:0px;width:max(0px,parent.width - 48px);height:parent.height;padding:0px;spacing:10px;alignment:center;
-                        HorizontalBox {padding:0px;alignment:center;vertical-stretch:0;
+                    VerticalBox {x:24px;y:0px;width:max(0px,parent.width - 48px);height:parent.height;padding:0px;spacing:parent.height<140px?4px:10px;alignment:center;
+                        if parent.height>=140px:HorizontalBox {padding:0px;alignment:center;vertical-stretch:0;
                             Rectangle {width:48px;height:48px;border-radius:14px;background:AppColors.accent.with-alpha(0.09);border-width:1px;border-color:AppColors.accent.with-alpha(0.18);
                                 Image {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:22px;height:22px;source:@image-url("icons/logs.svg");colorize:AppColors.accent;}
                             }
                         }
                         Text {text:root.tr(root.has-filters?"未找到匹配日志":root.origin-index==1?"暂无 AI 日志":"暂无日志",root.english);color:AppColors.ink;font-size:15px;font-weight:AppColors.bold-weight;horizontal-alignment:center;vertical-stretch:0;}
-                        Text {text:root.tr(root.has-filters?"当前筛选条件下没有日志记录，可调整条件或重置筛选。":root.origin-index==1?"AI 助手在「AI 终端」执行命令后，相关运行日志会自动记录在这里。":"在终端或一键启动运行程序后，本机运行日志会自动记录在这里。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
+                        if parent.height>=84px:Text {text:root.tr(root.has-filters?"当前筛选条件下没有日志记录，可调整条件或重置筛选。":root.origin-index==1?"AI 助手在「AI 终端」执行命令后，相关运行日志会自动记录在这里。":"在终端或一键启动运行程序后，本机运行日志会自动记录在这里。",root.english);color:AppColors.muted;font-size:12px;wrap:word-wrap;horizontal-alignment:center;vertical-stretch:0;}
                         if root.has-filters:HorizontalBox {padding-top:4px;alignment:center;vertical-stretch:0;
                             ActionButton {text:root.tr("重置筛选",root.english);icon:@image-url("icons/restart.svg");has-icon:true;enabled:root.enabled;clicked=>{root.project-index=0;root.day-index=0;root.status-index=0;root.filter(root.origin-index,0,0,0);}}
                         }

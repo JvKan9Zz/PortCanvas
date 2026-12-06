@@ -14,6 +14,7 @@ pub mod session;
 pub mod desktop;
 pub mod desktop_settings;
 pub mod terminal;
+pub mod terminal_guard;
 pub mod terminal_pool;
 pub mod files;
 pub mod log_protocol;
