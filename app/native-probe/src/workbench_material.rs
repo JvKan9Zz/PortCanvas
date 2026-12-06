@@ -67,7 +67,6 @@ pub struct Controller {
     #[cfg(target_os="macos")] native_material_active: Cell<bool>,
     #[cfg(target_os="macos")] chrome: RefCell<Option<portcanvas_native_probe::macos_window::Chrome>>,
     #[cfg(target_os="macos")] present_timer: slint::Timer,
-    #[cfg(target_os="macos")] present_committed_at: Cell<Option<Instant>>,
     render_count: Cell<u64>,
     pixels: RefCell<Option<SharedPixelBuffer<Rgba8Pixel>>>,
     revision: Cell<u64>,
@@ -121,7 +120,6 @@ impl Controller {
             #[cfg(target_os="macos")] native_material_active: Cell::new(false),
     #[cfg(target_os="macos")] chrome: RefCell::new(None),
             #[cfg(target_os="macos")] present_timer: Default::default(),
-            #[cfg(target_os="macos")] present_committed_at: Cell::new(None),
             render_count: Cell::new(0),
             pixels: RefCell::new(None),
             revision: Cell::new(0),
@@ -242,10 +240,7 @@ impl Controller {
                 }
                 slint::RenderingState::RenderingTeardown => {
                     #[cfg(target_os="macos")]
-                    {
-                        render.present_timer.stop();
-                        render.present_committed_at.set(None);
-                    }
+                    render.present_timer.stop();
                     render.release();
                 }
                 _ => {}
@@ -620,10 +615,7 @@ impl Controller {
         if hidden {
             self.reset_monitor();
             #[cfg(target_os="macos")]
-            {
-                self.present_timer.stop();
-                self.present_committed_at.set(None);
-            }
+            self.present_timer.stop();
         }
         if std::env::var_os("PORTCANVAS_WORKBENCH_REPORT").is_some() {
             self.visibility.borrow_mut().push(serde_json::json!({"hidden":hidden,"desktopExpanded":self.ui.upgrade().is_some_and(|ui|ui.get_desktop_expanded()),"sourceUploads":self.uploads.get(),"materialPasses":self.passes.get(),"heartbeatTicks":self.ticks.get()}));
@@ -631,19 +623,18 @@ impl Controller {
     }
     #[cfg(target_os="macos")]
     fn schedule_macos_present(self: &Rc<Self>) {
-        if self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
+        // Frames rendered inside -[WinitView drawRect:] are already inside CoreAnimation's
+        // display pass; only off-display winit redraws need a follow-up setNeedsDisplay kick.
+        if portcanvas_native_probe::macos_window::Chrome::in_display()
+            || self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden())
+        {
             self.present_timer.stop();
             return;
-        }
-        if let Some(at) = self.present_committed_at.take() {
-            if at.elapsed() < Duration::from_millis(1500) {
-                return;
-            }
         }
         let weak = Rc::downgrade(self);
         self.present_timer.start(
             slint::TimerMode::SingleShot,
-            Duration::from_millis(24),
+            Duration::from_millis(16),
             move || {
                 let Some(c) = weak.upgrade() else { return };
                 if c.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
@@ -651,7 +642,6 @@ impl Controller {
                 }
                 let chrome = c.chrome.borrow();
                 if let Some(chrome) = chrome.as_ref() {
-                    c.present_committed_at.set(Some(Instant::now()));
                     chrome.commit_display();
                 }
             },
@@ -664,10 +654,7 @@ impl Controller {
     pub fn shutdown(&self) {
         self.reset_monitor();
         #[cfg(target_os="macos")]
-        {
-            self.present_timer.stop();
-            self.present_committed_at.set(None);
-        }
+        self.present_timer.stop();
         if let Some(mut os) = self.os.borrow_mut().take() {
             *self.unsubscribe_errors.borrow_mut() = os.close();
         }

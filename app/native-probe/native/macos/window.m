@@ -5,6 +5,22 @@
 @class PCChrome;
 static __weak PCChrome *pc_main_chrome;
 static __weak NSWindow *pc_main_window;
+static BOOL pc_in_draw_rect = NO;
+static IMP pc_orig_draw_rect = NULL;
+static void pc_draw_rect(id self, SEL _cmd, NSRect rect) {
+    BOOL prev = pc_in_draw_rect;
+    pc_in_draw_rect = YES;
+    if (pc_orig_draw_rect) ((void (*)(id, SEL, NSRect))pc_orig_draw_rect)(self, _cmd, rect);
+    pc_in_draw_rect = prev;
+}
+static void pc_install_draw_rect_hook(NSView *view) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method method = class_getInstanceMethod(object_getClass(view), @selector(drawRect:));
+        if (method) pc_orig_draw_rect = method_setImplementation(method, (IMP)pc_draw_rect);
+    });
+}
+int pc_window_in_display(void) { return ([NSThread isMainThread] && pc_in_draw_rect) ? 1 : 0; }
 static BOOL pc_reopen(id self,SEL selector,NSApplication *app,BOOL visible){
     if(!visible&&pc_main_window){[pc_main_window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];}return YES;
 }
@@ -57,6 +73,7 @@ static void pc_add(NSMenu *menu,NSString *title,SEL action,NSString *key,id targ
 void *pc_window_open(void *raw,void *context,void (*callback)(void*,int)) {@autoreleasepool {
     if(![NSThread isMainThread])return NULL;
     NSView *renderer=(__bridge NSView*)raw;NSWindow *window=renderer.window;if(!window)return NULL;
+    pc_install_draw_rect_hook(renderer);
     PCChrome *state=[PCChrome new];state.window=window;state.renderer=renderer;state.context=context;state.callback=callback;state.panels=[NSMutableArray new];state.quality=-1;
     window.styleMask|=NSWindowStyleMaskFullSizeContentView;
     window.titleVisibility=NSWindowTitleHidden;
