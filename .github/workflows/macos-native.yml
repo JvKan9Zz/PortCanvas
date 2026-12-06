@@ -1,4 +1,4 @@
-name: PortCanvas v0.8.6 macOS VM visual proof
+name: PortCanvas v0.8.6 macOS VM CPU & commit diagnostic
 
 on:
   workflow_dispatch:
@@ -8,9 +8,9 @@ permissions:
   contents: read
 
 jobs:
-  visual-proof-arm64:
+  diag-arm64:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,38 +22,13 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 47618807229
           path: ${{ runner.temp }}/portcanvas-v086-pkg
-      - name: Mount v0.8.6 DMG, launch PortCanvas.app and verify screenshots (arm64)
-        run: bash .github/v086-proof/launch.sh arm64 "${{ runner.temp }}/portcanvas-v086-pkg"
-      - name: Preserve arm64 screenshots and logs
+      - name: Profile v0.8.5 vs v0.8.6 idle CPU and terminal commit behavior (arm64)
+        run: bash .github/v086-proof/diag.sh "${{ runner.temp }}/portcanvas-v086-pkg"
+      - name: Preserve diagnostic profiles
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PortCanvas-v0.8.6-macOS-VM-proof-arm64
-          path: ${{ runner.temp }}/portcanvas-v086-proof/
+          name: PortCanvas-v0.8.6-diag-arm64
+          path: ${{ runner.temp }}/portcanvas-v086-diag/
           if-no-files-found: error
-          retention-days: 14
-
-  visual-proof-intel:
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 5
-      - name: Download PR #84 v0.8.6 macOS Universal artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: PortCanvas-macOS-universal-test
-          github-token: ${{ github.token }}
-          run-id: 47618807229
-          path: ${{ runner.temp }}/portcanvas-v086-pkg
-      - name: Mount v0.8.6 DMG, launch PortCanvas.app and verify screenshots (x86_64)
-        run: bash .github/v086-proof/launch.sh x86_64 "${{ runner.temp }}/portcanvas-v086-pkg"
-      - name: Preserve x86_64 screenshots and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: PortCanvas-v0.8.6-macOS-VM-proof-x86_64
-          path: ${{ runner.temp }}/portcanvas-v086-proof/
-          if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
