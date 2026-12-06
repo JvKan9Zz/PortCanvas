@@ -5,11 +5,10 @@ out="$RUNNER_TEMP/portcanvas-v086-ab"
 mkdir -p "$out"
 exec > >(tee "$out/ab.log") 2>&1
 
-echo "=== Build arm64 PortCanvasNative (fast dev no-debuginfo + 32MB main stack) ==="
-RUSTFLAGS="-C link-arg=-Wl,-stack_size,0x2000000" \
-  cargo --config 'profile.dev.debug=0' \
-  build --manifest-path app/native-probe/Cargo.toml --locked --features gui \
-  --bin PortCanvasNative
+echo "=== Build arm64 PortCanvasNative (fast dev no-debuginfo + 32MB main stack on bin only) ==="
+cargo --config 'profile.dev.debug=0' \
+  rustc --manifest-path app/native-probe/Cargo.toml --locked --features gui \
+  --bin PortCanvasNative -- -C link-arg=-Wl,-stack_size,0x2000000
 bin="$CARGO_TARGET_DIR/debug/PortCanvasNative"
 ls -lh "$bin"
 
