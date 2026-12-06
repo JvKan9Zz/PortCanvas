@@ -5,9 +5,12 @@ out="$RUNNER_TEMP/portcanvas-v086-ab"
 mkdir -p "$out"
 exec > >(tee "$out/ab.log") 2>&1
 
-echo "=== Build arm64 PortCanvasNative (release, hitting warm PR #84 cache) ==="
-cargo --config 'profile.release.build-override.strip="none"' build \
-  --manifest-path app/native-probe/Cargo.toml --locked --features gui --release \
+echo "=== Build arm64 PortCanvasNative (fast opt-level=2, no LTO, 8 codegen units) ==="
+cargo --config 'profile.release.build-override.strip="none"' \
+  --config 'profile.release.lto=false' \
+  --config 'profile.release.codegen-units=8' \
+  --config 'profile.release.opt-level=2' \
+  build --manifest-path app/native-probe/Cargo.toml --locked --features gui --release \
   --bin PortCanvasNative --target aarch64-apple-darwin
 bin="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/PortCanvasNative"
 ls -lh "$bin"
@@ -98,6 +101,8 @@ print("RESULT:", json.dumps({
 PY
 }
 
-run_case "no-commit" "PORTCANVAS_TEST_NO_COMMIT=1"
-run_case "with-commit" ""
+run_case "none" "PORTCANVAS_TEST_COMMIT_MODE=none"
+run_case "setneeds" "PORTCANVAS_TEST_COMMIT_MODE=setneeds"
+run_case "redraw" "PORTCANVAS_TEST_COMMIT_MODE=redraw"
+run_case "display" "PORTCANVAS_TEST_COMMIT_MODE=display"
 echo "================ A/B DONE ================"

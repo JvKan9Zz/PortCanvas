@@ -10,7 +10,7 @@ permissions:
 jobs:
   ab-test-arm64:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: '1.90.0'
       CARGO_INCREMENTAL: '0'
@@ -30,10 +30,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ${{ runner.temp }}/portcanvas-target
-          key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          key: macos26-${{ runner.arch }}-ab-fast-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
           restore-keys: |
+            macos26-${{ runner.arch }}-ab-fast-rust190-
             macos26-${{ runner.arch }}-universal-rust190-
-      - name: Build single-arch arm64 PortCanvasNative and run A/B real-window + idle CPU test
+      - name: Build fast arm64 PortCanvasNative (opt-level=2, no LTO) and run 4-mode real-window + idle CPU test
         run: bash .github/v086-proof/ab_test.sh
       - name: Preserve A/B screenshots and logs
         if: always()
