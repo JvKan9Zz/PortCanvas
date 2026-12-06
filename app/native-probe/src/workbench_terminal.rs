@@ -773,6 +773,10 @@ impl Controller {
         }
         let reveal_ms = if ui.get_material_solid() { 0 } else { 360 };
         self.reveal_pending.set(reveal_ms > 0);
+        if reveal_ms == 0 {
+            self.reload();
+            return;
+        }
         let reload_target = self.self_weak.borrow().clone();
         self.open_timer.start(
             slint::TimerMode::SingleShot,

@@ -53,6 +53,7 @@ static Class pc_glass_class(void){
 @property id launched;
 @property void *context;
 @property void (*callback)(void*,int);
+@property uint64_t commitGen;
 @end
 @implementation PCChrome
 - (void)dealloc{if(self.launched)[NSNotificationCenter.defaultCenter removeObserver:self.launched];}
@@ -134,22 +135,28 @@ int pc_window_material(void *value,const float *rects,size_t count,int quality,f
     return style;
 }}
 void pc_window_show(void *value){@autoreleasepool {if(value){NSWindow *window=((__bridge PCChrome*)value).window;[NSApp unhide:nil];if(window.miniaturized)[window deminiaturize:nil];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}}}
-void pc_window_hide(void *value){@autoreleasepool {if(value)[((__bridge PCChrome*)value).window orderOut:nil];}}
+void pc_window_hide(void *value){@autoreleasepool {if(value){PCChrome *state=(__bridge PCChrome*)value;state.commitGen++;[state.window orderOut:nil];}}}
+void pc_window_cancel_commit(void *value){@autoreleasepool {if(value&&[NSThread isMainThread]){((__bridge PCChrome*)value).commitGen++;}}}
 // Layer-backed NSOpenGLView (_NSOpenGLViewBackingLayer) can retain the prior composited
-// frame after an off-display flushBuffer(). Schedule one official main-queue AppKit display
-// pass once the current winit event handler unwinds.
+// frame after an off-display flushBuffer(). Coalesce off-display frames on a short GCD
+// delay and drive one synchronous displayIfNeeded + CATransaction flush outside winit's
+// event handler; pc_in_draw_rect prevents re-scheduling so idle CPU settles to 0.0%.
 void pc_window_commit(void *value){@autoreleasepool {
-    if(!value||![NSThread isMainThread])return;
+    if(!value||![NSThread isMainThread]||pc_in_draw_rect)return;
     PCChrome *state=(__bridge PCChrome*)value;
     if(!state.window.visible)return;
+    uint64_t gen=++state.commitGen;
     __weak PCChrome *weak=state;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         PCChrome *strong=weak;
-        if(!strong||!strong.window.visible)return;
+        if(!strong||!strong.window.visible||pc_in_draw_rect||strong.commitGen!=gen)return;
         [strong.renderer setNeedsDisplay:YES];
+        if(strong.renderer.layer){[strong.renderer.layer setNeedsDisplay];}
+        [strong.renderer displayIfNeeded];
+        [CATransaction flush];
     });
 }}
-void pc_window_close(void *value){@autoreleasepool {PCChrome *state=CFBridgingRelease(value);for(NSView *view in state.panels)[view removeFromSuperview];[state.host removeFromSuperview];state.callback=NULL;state.context=NULL;}}
+void pc_window_close(void *value){@autoreleasepool {PCChrome *state=CFBridgingRelease(value);state.commitGen++;for(NSView *view in state.panels)[view removeFromSuperview];[state.host removeFromSuperview];state.callback=NULL;state.context=NULL;}}
 int pc_window_cursor(void *raw,float *x,float *y){@autoreleasepool {
     if(![NSThread isMainThread])return 0;NSView *view=(__bridge NSView*)raw;if(!view.window)return 0;
     NSPoint point=[view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
