@@ -62,7 +62,11 @@ pub struct Controller {
     ui: slint::Weak<Workbench>,
     #[cfg(target_os="macos")] first_draw_acknowledged: Cell<bool>,
     #[cfg(target_os="macos")] native_background: Cell<Option<(u64,[f32;4])>>,
+    #[cfg(target_os="macos")] native_color: Cell<Option<slint::Color>>,
+    #[cfg(target_os="macos")] native_material_state: RefCell<Option<(Vec<[u32;6]>,i32,u32,bool,bool)>>,
+    #[cfg(target_os="macos")] native_material_active: Cell<bool>,
     #[cfg(target_os="macos")] chrome: RefCell<Option<portcanvas_native_probe::macos_window::Chrome>>,
+    render_count: Cell<u64>,
     pixels: RefCell<Option<SharedPixelBuffer<Rgba8Pixel>>>,
     revision: Cell<u64>,
     uploaded: Cell<u64>,
@@ -110,7 +114,11 @@ impl Controller {
             ui: ui.as_weak(),
             #[cfg(target_os="macos")] first_draw_acknowledged: Cell::new(false),
             #[cfg(target_os="macos")] native_background: Cell::new(None),
+            #[cfg(target_os="macos")] native_color: Cell::new(None),
+            #[cfg(target_os="macos")] native_material_state: RefCell::new(None),
+            #[cfg(target_os="macos")] native_material_active: Cell::new(false),
     #[cfg(target_os="macos")] chrome: RefCell::new(None),
+            render_count: Cell::new(0),
             pixels: RefCell::new(None),
             revision: Cell::new(0),
             uploaded: Cell::new(0),
@@ -192,6 +200,7 @@ impl Controller {
                     render.bindings.borrow_mut().take();
                 }
                 slint::RenderingState::BeforeRendering => {
+                    render.render_count.set(render.render_count.get() + 1);
                     if render.record_geometry {render.frame_started.set(Some(Instant::now()));}
                     render.draw(api);
                     if render.ui.upgrade().is_some_and(|ui| ui.get_blur_workbench()) {
@@ -205,6 +214,8 @@ impl Controller {
                     if !render.first_draw_acknowledged.replace(true) {
                         if let Err(error)=portcanvas_native_probe::macos_update::acknowledge_launch(){eprintln!("Update launch acknowledgement: {error:#}");}
                     }
+                    #[cfg(target_os="macos")]
+                    render.schedule_macos_present();
                     if let Some(ui)=render.ui.upgrade() {
                         if ui.get_settings_preparing() {ui.set_settings_preparing(false);ui.window().request_redraw();}
                     }
@@ -225,7 +236,13 @@ impl Controller {
                         });
                     }
                 }
-                slint::RenderingState::RenderingTeardown => render.release(),
+                slint::RenderingState::RenderingTeardown => {
+                    #[cfg(target_os="macos")]
+                    if let Some(chrome) = render.chrome.borrow().as_ref() {
+                        chrome.cancel_commit();
+                    }
+                    render.release();
+                }
                 _ => {}
             })
             .map_err(|e| anyhow::anyhow!("原生绘制通知不可用：{e:?}"))?;
@@ -420,6 +437,10 @@ impl Controller {
             if ui.get_painted_dialog()!=0{panels.push(ui.get_material_dialog_rect());}
             let rects=panels.iter().enumerate().map(|(n,r)|[r.x,r.y,r.width,r.height,r.radius,if n>=ordinary{1.0}else{0.0}]).collect::<Vec<_>>();
             let enabled=!self.policy.get().solid()&&!ui.get_native_hidden();
+            let quality = self.policy.get().effective(ui.get_glass_quality());
+            let opacity = ui.get_bg_material() / 100.;
+            let dark = ui.get_material_tint().red() < 128;
+            let color = if ui.get_bg_custom(){ui.get_bg_color()}else{ui.get_material_tint()};
             if let Some(chrome)=self.chrome.borrow().as_ref(){
                 let crop=[ui.get_bg_saved_crop_x(),ui.get_bg_saved_crop_y(),ui.get_bg_saved_crop_width(),ui.get_bg_saved_crop_height()];
                 let key=(self.revision.get(),crop);
@@ -428,9 +449,19 @@ impl Controller {
                     chrome.background(pixels.as_ref().map(|p|(p.as_bytes(),p.width(),p.height())),crop);
                     self.native_background.set(Some(key));self.uploads.set(self.uploads.get()+u64::from(pixels.is_some()));
                 }
-                chrome.color(if ui.get_bg_custom(){ui.get_bg_color()}else{ui.get_material_tint()});
+                if self.native_color.replace(Some(color)) != Some(color) {
+                    chrome.color(color);
+                }
             }
-            let active=self.chrome.borrow_mut().as_mut().is_some_and(|chrome|chrome.update(&rects,self.policy.get().effective(ui.get_glass_quality()),ui.get_bg_material()/100.,ui.get_material_tint().red()<128,enabled));
+            let mat_state = (rects.iter().map(|r| r.map(f32::to_bits)).collect::<Vec<_>>(), quality, opacity.to_bits(), dark, enabled);
+            let active = if self.native_material_state.borrow().as_ref() != Some(&mat_state) {
+                let updated = self.chrome.borrow_mut().as_mut().is_some_and(|chrome|chrome.update(&rects,quality,opacity,dark,enabled));
+                *self.native_material_state.borrow_mut() = Some(mat_state);
+                self.native_material_active.set(updated);
+                updated
+            } else {
+                self.native_material_active.get()
+            };
             if ui.get_native_material()!=active {ui.set_native_material(active);}
             if active {self.release();ui.set_material_active(false);return;}
         }
@@ -574,7 +605,7 @@ impl Controller {
     pub fn report(&self) -> serde_json::Value {
         #[cfg(target_os="macos")] let native_material=self.chrome.borrow().as_ref().map(|c|c.report());
         #[cfg(not(target_os="macos"))] let native_material:Option<serde_json::Value>=None;
-        serde_json::json!({"sourceUploads":self.uploads.get(),"materialPasses":self.passes.get(),
+        serde_json::json!({"sourceUploads":self.uploads.get(),"materialPasses":self.passes.get(),"renderCount":self.render_count.get(),
             "qualityPasses":self.quality_passes.each_ref().map(Cell::get),"visibility":*self.visibility.borrow(),
             "released":self.released.get(),"driver":*self.driver.borrow(),"error":*self.error.borrow(),
             "nativeMaterial":native_material,"policy":self.policy.get(),"os":self.os_report,"subscriptionsReleased":self.os.borrow().is_none()&&self.unsubscribe_errors.borrow().is_empty(),"unsubscribeErrors":*self.unsubscribe_errors.borrow(),
@@ -583,9 +614,30 @@ impl Controller {
     pub fn visibility(&self, hidden: bool) {
         if hidden {
             self.reset_monitor();
+            #[cfg(target_os="macos")]
+            if let Some(chrome) = self.chrome.borrow().as_ref() {
+                chrome.cancel_commit();
+            }
         }
         if std::env::var_os("PORTCANVAS_WORKBENCH_REPORT").is_some() {
             self.visibility.borrow_mut().push(serde_json::json!({"hidden":hidden,"desktopExpanded":self.ui.upgrade().is_some_and(|ui|ui.get_desktop_expanded()),"sourceUploads":self.uploads.get(),"materialPasses":self.passes.get(),"heartbeatTicks":self.ticks.get()}));
+        }
+    }
+    #[cfg(target_os="macos")]
+    fn schedule_macos_present(&self) {
+        // Frames rendered inside -[WinitView drawRect:] are already inside CoreAnimation's
+        // display pass; only off-display winit redraws need a coalesced AppKit display commit.
+        if portcanvas_native_probe::macos_window::Chrome::in_display() {
+            return;
+        }
+        if self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
+            if let Some(chrome) = self.chrome.borrow().as_ref() {
+                chrome.cancel_commit();
+            }
+            return;
+        }
+        if let Some(chrome) = self.chrome.borrow().as_ref() {
+            chrome.commit_display();
         }
     }
     #[cfg(target_os="macos")]
@@ -594,6 +646,10 @@ impl Controller {
     pub fn hide_window(&self){if let Some(chrome)=self.chrome.borrow().as_ref(){chrome.hide();}}
     pub fn shutdown(&self) {
         self.reset_monitor();
+        #[cfg(target_os="macos")]
+        if let Some(chrome) = self.chrome.borrow().as_ref() {
+            chrome.cancel_commit();
+        }
         if let Some(mut os) = self.os.borrow_mut().take() {
             *self.unsubscribe_errors.borrow_mut() = os.close();
         }

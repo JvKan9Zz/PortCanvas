@@ -194,6 +194,33 @@ impl TerminalPool {
         let mut entries=self.entries.lock().unwrap();
         Ok(entries.entry(format!("{device}:{key}")).or_insert_with(||TerminalService::new(self.devices.clone(),self.namespace.clone(),Some(self.logs.clone()),key.into(),device,self.ids.clone())).clone())
     }
+    pub fn session_name_for_key(&self, profile: &crate::profiles::Profile, key: &str) -> String {
+        crate::terminal::session_name_for(profile, self.namespace.as_deref(), key)
+    }
+    pub fn own_sessions(&self, profile: &crate::profiles::Profile) -> Vec<String> {
+        let device = profile.terminal_name();
+        let mut keys = std::collections::BTreeSet::new();
+        keys.insert("main".to_owned());
+        keys.insert(AI_TAB_KEY.to_owned());
+        if let Ok(mut cache) = self.catalog_cache.lock() {
+            if let Ok(catalog) = self.read_catalog_locked(&mut cache) {
+                for tab in catalog.tabs(&device) {
+                    keys.insert(tab.key);
+                }
+            }
+        }
+        if let Ok(entries) = self.entries.lock() {
+            let prefix = format!("{device}:");
+            for full in entries.keys() {
+                if let Some(key) = full.strip_prefix(&prefix) {
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        keys.into_iter()
+            .map(|key| crate::terminal::session_name_for(profile, self.namespace.as_deref(), &key))
+            .collect()
+    }
     pub fn list(&self)->Result<Value>{
         let Ok(device)=self.device(None) else {return Ok(json!({"deviceKey":"","tabs":[{"key":"main","number":1,"name":"","title":"终端 1","closable":true,"state":{"key":"main","id":0,"phase":"disconnected","message":"连接设备后可打开终端。"}}]}));};
         let tabs={let mut cache=self.catalog_cache.lock().unwrap();self.read_catalog_locked(&mut cache)?.tabs(&device)};

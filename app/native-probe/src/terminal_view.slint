@@ -3,7 +3,7 @@ import {ActionButton,ActionButton as Button,ActivityIndicator,AppColors} from "a
 import {DesktopTool} from "desktop_tool.slint";
 import {CommandEditor} from "command_editor.slint";
 import {FormInput} from "form_input.slint";
-component TerminalTool inherits DesktopTool { surfaced:true; icon-only-width:36px; min-width:36px; }
+component TerminalTool inherits DesktopTool { surfaced:true; icon-only-width:36px; min-width:32px; }
 component ShimmerBar inherits Rectangle {
     in property <float> sweep:0;
     in property <color> base-color:AppColors.dark?#ffffff1a:#536d8b26;
@@ -123,7 +123,8 @@ export component TerminalView inherits Rectangle {
             min(0px,tabs-scroll.viewport-x+(dx!=0px?dx:dy))
         );
     }
-    property <bool> show-tool-labels:root.width>=(root.english?460px:380px);
+    property <bool> show-tool-labels:root.width>=(root.english?502px:422px);
+    property <length> tool-size:root.width<360px?32px:36px;
     property <bool> actions-open:false;
     changed enabled=>{if !root.enabled{root.actions-open=false;actions-popup.close();}}
     property <bool> completions-visible:root.completion-loading||root.completions.length>0;
@@ -191,11 +192,11 @@ export component TerminalView inherits Rectangle {
         }
         if root.tabs-overflow: DesktopTool {width:28px;height:32px;y:2px;icon-only-width:28px;show-text:false;label:root.tr("向后浏览终端",root.english);icon:@image-url("icons/chevron-right.svg");enabled:root.enabled&&tabs-scroll.viewport-x>tabs-scroll.visible-width - root.tabs-width;clicked=>{tabs-scroll.viewport-x=max(tabs-scroll.visible-width - root.tabs-width,tabs-scroll.viewport-x - max(root.tab-width+6px,tabs-scroll.visible-width - root.tab-width));}}
     }
-    HorizontalBox {padding:0px;spacing:6px;height:36px;vertical-stretch:0;
+    HorizontalBox {padding:0px;spacing:root.width<360px?4px:6px;height:36px;vertical-stretch:0;
         ActionButton {
             horizontal-stretch:0;
-            min-width:root.width<340px?(root.english?78px:72px):(root.english?92px:84px);
-            preferred-width:root.phase=="connecting"?(root.english?112px:98px):root.width<340px?(root.english?82px:76px):(root.english?98px:88px);
+            min-width:root.width<360px?(root.english?72px:68px):(root.english?92px:84px);
+            preferred-width:root.phase=="connecting"?(root.english?112px:98px):root.width<360px?(root.english?74px:70px):(root.english?98px:88px);
             primary:root.phase!="connected";
             busy:root.phase=="connecting";
             text:root.tr(!root.connected?"连接":root.phase=="connected"?"断开":root.phase=="connecting"?"取消":"连接",root.english);
@@ -203,12 +204,13 @@ export component TerminalView inherits Rectangle {
             clicked=>{if !root.connected{root.connect-device();}else{root.resize-grid(grid.columns,grid.rows);root.action(root.phase=="connected"||root.phase=="connecting"?"stop":"start");}}
         }
         Rectangle {background:transparent;horizontal-stretch:1;min-width:0px;}
-        TerminalTool {height:36px;show-text:root.show-tool-labels;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("reset");}}
-        TerminalTool {height:36px;show-text:root.show-tool-labels;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!="";clicked=>{root.action("clear");}}
-        TerminalTool {width:36px;height:36px;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.live&&!root.sending;clicked=>{root.run-program();}}
-        TerminalTool {width:36px;height:36px;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
-        Rectangle {width:36px;height:36px;horizontal-stretch:0;
-            TerminalTool {width:parent.width;height:36px;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:@image-url("icons/more.svg");enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
+        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("reset");}}
+        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!="";clicked=>{root.action("clear");}}
+        TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.live&&!root.sending;clicked=>{root.run-program();}}
+        TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;danger:true;label:root.tr("终止当前程序 (Ctrl+C)",root.english);icon:@image-url("icons/stop.svg");enabled:root.live;clicked=>{root.action("interrupt");}}
+        TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
+        Rectangle {width:root.tool-size;height:36px;horizontal-stretch:0;
+            TerminalTool {width:parent.width;height:36px;icon-only-width:root.tool-size;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:@image-url("icons/more.svg");enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
             actions-popup:=PopupWindow {x:parent.width - 180px;y:40px;width:180px;height:228px;forward-focus:menu-keys;
                 Rectangle {border-radius:13px;background:AppColors.surface;border-width:1px;border-color:AppColors.edge;drop-shadow-offset-y:6px;drop-shadow-blur:24px;drop-shadow-color:#223a661f;}
                 menu-keys:=FocusScope {focus-changed-event=>{if !self.has-focus{root.actions-open=false;}}key-pressed(event)=>{if event.text==Key.Escape{actions-popup.close();root.actions-open=false;return accept;}return reject;}

@@ -36,6 +36,11 @@ if not exists:
 # PortCanvas's native primary scrollback instead of an empty alternate screen.
 run(['set-option','-s','terminal-overrides','xterm*:XT:smcup@:rmcup@'],False)
 run(['set-option','-t',target,'history-limit','5000'],False)
+# Follow the most recently active client instead of tmux 3.0a's default `smallest`,
+# so a stale or narrower attach never locks the window into a dot-padded box.
+run(['set-window-option','-g','window-size','latest'],False)
+run(['set-window-option','-t',target+':0','window-size','latest'],False)
+run(['set-window-option','-g','aggressive-resize','on'],False)
 run(['set-option','-t',target+':0','status','off'])
 pane=run(['display-message','-p','-t',target+':0','#{pane_id}']).stdout.strip()
 if not re.fullmatch(r'%\d+',pane):

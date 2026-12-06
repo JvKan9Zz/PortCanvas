@@ -33,6 +33,107 @@ pub fn session_name(profile: &Profile, namespace: Option<&str>) -> String {
 pub fn session_name_for(profile:&Profile,namespace:Option<&str>,key:&str)->String {
     if key=="main"{session_name(profile,namespace)}else{session_name(profile,Some(&format!("{}:terminal:{key}",namespace.unwrap_or_default())))}
 }
+fn load_or_create_install_id(file: &std::path::Path) -> Result<String> {
+    if let Ok(raw) = std::fs::read_to_string(file) {
+        if let Ok(parsed) = uuid::Uuid::parse_str(raw.trim()) {
+            return Ok(parsed.hyphenated().to_string());
+        }
+    }
+    let parent = file.parent().context("终端客户端标识目录无效。")?;
+    std::fs::create_dir_all(parent)?;
+    let generated = uuid::Uuid::new_v4().hyphenated().to_string();
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write;
+    temp.write_all(generated.as_bytes())?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(file) {
+        Ok(_) => Ok(generated),
+        Err(err) => {
+            if let Ok(raw) = std::fs::read_to_string(file) {
+                if let Ok(parsed) = uuid::Uuid::parse_str(raw.trim()) {
+                    return Ok(parsed.hyphenated().to_string());
+                }
+            }
+            err.file.persist(file).map_err(|e| e.error)?;
+            Ok(generated)
+        }
+    }
+}
+#[cfg(windows)]
+fn os_machine_token() -> String {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let root: Vec<u16> = format!("{}\\", drive.trim_end_matches(['\\', '/']))
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut serial: u32 = 0;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let computer = std::env::var("COMPUTERNAME")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let user = std::env::var("USERNAME")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let profile = std::env::var("USERPROFILE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    format!("win:{computer}:{user}:{profile}:{ok}:{serial:08x}")
+}
+#[cfg(unix)]
+fn os_machine_token() -> String {
+    let mut buf = [0u8; 256];
+    let host = unsafe {
+        if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 {
+            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..len])
+                .trim()
+                .to_ascii_lowercase()
+        } else {
+            String::new()
+        }
+    };
+    let machine_id = std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let user = std::env::var("USER")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let uid = unsafe { libc::getuid() };
+    format!("unix:{host}:{machine_id}:{user}:{home}:{uid}")
+}
+fn client_namespace_with_host(data_dir: &std::path::Path, host_token: &str) -> Result<String> {
+    let install_id = load_or_create_install_id(&data_dir.join("terminal-client.id"))?;
+    let host_hash: String = Sha256::digest(host_token.as_bytes())
+        .iter()
+        .take(8)
+        .map(|n| format!("{n:02x}"))
+        .collect();
+    Ok(format!("client:{host_hash}:{install_id}"))
+}
+/// Stable per-computer and per-installation namespace so multiple computers on the same LAN
+/// connecting to the same device never share or collide on tmux sessions, even when a portable
+/// data folder is copied to another machine or settings are imported via migration.
+pub fn client_namespace(data_dir: &std::path::Path) -> Result<String> {
+    client_namespace_with_host(data_dir, &os_machine_token())
+}
 pub fn dimensions(cols: u32, rows: u32) -> Result<()> {
     if !(2..=1000).contains(&cols) || !(1..=500).contains(&rows) {
         bail!("终端尺寸无效。");
@@ -460,5 +561,46 @@ mod tests {
         assert!(cmd.ends_with("exec tmux -u -L wcs-terminal -f /dev/null attach-session -t =wcs-a96d1d05b24621e4-logs"));
         let single_row = attach_command("wcs-a96d1d05b24621e4-logs", 1);
         assert!(single_row.contains("-lt 0"));
+        // Never pass `-d` to attach-session: logs.rs shares the session with a `-C` control client.
+        assert!(!cmd.contains("attach-session -d"));
+        let bootstrap = include_str!("../resources/log-bootstrap.py");
+        assert!(bootstrap.contains("'window-size','latest'"));
+    }
+    #[test]
+    fn client_namespace_isolates_machines_and_copied_portable_folders() {
+        let data: crate::profiles::ProfileData =
+            serde_json::from_str(include_str!("../tests/fixtures/devices.json")).unwrap();
+        let p = data.devices[0].clone();
+        let sandbox = tempfile::tempdir_in(
+            std::env::var_os("WCS_TEST_ROOT").expect("isolated WCS_TEST_ROOT"),
+        )
+        .unwrap();
+        let pc_a = sandbox.path().join("pc-a");
+        let pc_b = sandbox.path().join("pc-b");
+
+        let ns_a1 = client_namespace_with_host(&pc_a, "host-alpha").unwrap();
+        let ns_a2 = client_namespace_with_host(&pc_a, "host-alpha").unwrap();
+        assert_eq!(ns_a1, ns_a2, "same machine + data dir must keep persistent sessions");
+
+        let ns_b = client_namespace_with_host(&pc_b, "host-beta").unwrap();
+        assert_ne!(ns_a1, ns_b);
+
+        // Even if pc_a's portable folder (including terminal-client.id) is copied to pc_b's machine:
+        let ns_copied_to_b = client_namespace_with_host(&pc_a, "host-beta").unwrap();
+        assert_ne!(ns_a1, ns_copied_to_b);
+
+        // Resulting session names must satisfy log-bootstrap.py / completion.py strict regex.
+        let valid = regex::Regex::new(r"^wcs-[a-f0-9]{16}-logs$").unwrap();
+        let sess_a = session_name_for(&p, Some(&ns_a1), "main");
+        let sess_b = session_name_for(&p, Some(&ns_b), "main");
+        let sess_copied = session_name_for(&p, Some(&ns_copied_to_b), "main");
+        let sess_ai_a = session_name_for(&p, Some(&ns_a1), "ai");
+        let sess_ai_b = session_name_for(&p, Some(&ns_b), "ai");
+        for name in [&sess_a, &sess_b, &sess_copied, &sess_ai_a, &sess_ai_b] {
+            assert!(valid.is_match(name), "invalid tmux session name: {name}");
+        }
+        assert_ne!(sess_a, sess_b);
+        assert_ne!(sess_a, sess_copied);
+        assert_ne!(sess_ai_a, sess_ai_b);
     }
 }
