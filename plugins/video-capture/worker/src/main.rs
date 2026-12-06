@@ -1,13 +1,16 @@
 //! PortCanvas Video Capture Worker (`pc-worker-v1`)
 //! Native low-latency Windows MediaFoundation capture card / webcam worker.
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     io::{self, BufRead, Write},
     net::TcpStream,
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -349,6 +352,1024 @@ fn convert_frame_to_rgba(
     }
 }
 
+const COLOR_MODE_AUTO: i64 = 0;
+const COLOR_MODE_PASSTHROUGH: i64 = 1;
+const COLOR_MODE_YCBCR_709_LIM: i64 = 2;
+const COLOR_MODE_YCBCR_601_LIM: i64 = 3;
+const COLOR_MODE_YCBCR_709_FULL: i64 = 4;
+const COLOR_MODE_SWAP_UV: i64 = 5;
+const COLOR_MODE_SWAP_RB: i64 = 6;
+const COLOR_MODE_EXPAND_LIMITED: i64 = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolvedColorMode {
+    Passthrough,
+    YCbCr709Limited,
+    YCbCr601Limited,
+    YCbCr709Full,
+    SwapUv,
+    SwapRb,
+    ExpandLimited,
+}
+
+impl ResolvedColorMode {
+    fn from_explicit(mode: i64) -> Option<Self> {
+        match mode {
+            COLOR_MODE_PASSTHROUGH => Some(Self::Passthrough),
+            COLOR_MODE_YCBCR_709_LIM => Some(Self::YCbCr709Limited),
+            COLOR_MODE_YCBCR_601_LIM => Some(Self::YCbCr601Limited),
+            COLOR_MODE_YCBCR_709_FULL => Some(Self::YCbCr709Full),
+            COLOR_MODE_SWAP_UV => Some(Self::SwapUv),
+            COLOR_MODE_SWAP_RB => Some(Self::SwapRb),
+            COLOR_MODE_EXPAND_LIMITED => Some(Self::ExpandLimited),
+            _ => None,
+        }
+    }
+
+    fn to_mode_index(self) -> i64 {
+        match self {
+            Self::Passthrough => COLOR_MODE_PASSTHROUGH,
+            Self::YCbCr709Limited => COLOR_MODE_YCBCR_709_LIM,
+            Self::YCbCr601Limited => COLOR_MODE_YCBCR_601_LIM,
+            Self::YCbCr709Full => COLOR_MODE_YCBCR_709_FULL,
+            Self::SwapUv => COLOR_MODE_SWAP_UV,
+            Self::SwapRb => COLOR_MODE_SWAP_RB,
+            Self::ExpandLimited => COLOR_MODE_EXPAND_LIMITED,
+        }
+    }
+
+    fn short_label(self) -> &'static str {
+        match self {
+            Self::Passthrough => "原始直通",
+            Self::YCbCr709Limited => "YCbCr 709",
+            Self::YCbCr601Limited => "YCbCr 601",
+            Self::YCbCr709Full => "YCbCr Full",
+            Self::SwapUv => "UV 互换",
+            Self::SwapRb => "RB 互换",
+            Self::ExpandLimited => "色阶扩展",
+        }
+    }
+
+    fn is_ycbcr(self) -> bool {
+        matches!(
+            self,
+            Self::YCbCr709Limited | Self::YCbCr601Limited | Self::YCbCr709Full
+        )
+    }
+}
+
+fn default_100() -> i64 {
+    100
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ColorConfig {
+    #[serde(default)]
+    color_mode: i64,
+    #[serde(default = "default_true")]
+    auto_calibrate_on_start: bool,
+    #[serde(default = "default_100")]
+    pre_sat: i64,
+    #[serde(default)]
+    pre_bright: i64,
+    #[serde(default)]
+    brightness: i64,
+    #[serde(default = "default_100")]
+    contrast: i64,
+    #[serde(default = "default_100")]
+    saturation: i64,
+    #[serde(default)]
+    hue: i64,
+    #[serde(default)]
+    temp_shift: i64,
+    #[serde(default)]
+    tint_shift: i64,
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self {
+            color_mode: COLOR_MODE_AUTO,
+            auto_calibrate_on_start: true,
+            pre_sat: 100,
+            pre_bright: 0,
+            brightness: 0,
+            contrast: 100,
+            saturation: 100,
+            hue: 0,
+            temp_shift: 0,
+            tint_shift: 0,
+        }
+    }
+}
+
+impl ColorConfig {
+    fn passthrough_with_auto_start(auto_calibrate_on_start: bool) -> Self {
+        Self {
+            color_mode: COLOR_MODE_PASSTHROUGH,
+            auto_calibrate_on_start,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn passthrough() -> Self {
+        Self::passthrough_with_auto_start(true)
+    }
+
+    fn clamped(mut self) -> Self {
+        self.color_mode = self.color_mode.clamp(COLOR_MODE_AUTO, COLOR_MODE_EXPAND_LIMITED);
+        self.pre_sat = self.pre_sat.clamp(80, 180);
+        self.pre_bright = self.pre_bright.clamp(-30, 40);
+        self.brightness = self.brightness.clamp(-50, 50);
+        self.contrast = self.contrast.clamp(50, 150);
+        self.saturation = self.saturation.clamp(0, 200);
+        self.hue = self.hue.clamp(-180, 180);
+        self.temp_shift = self.temp_shift.clamp(-40, 40);
+        self.tint_shift = self.tint_shift.clamp(-40, 40);
+        self
+    }
+
+    fn has_fine_tune(&self) -> bool {
+        self.brightness != 0
+            || self.contrast != 100
+            || self.saturation != 100
+            || self.hue != 0
+            || self.temp_shift != 0
+            || self.tint_shift != 0
+    }
+
+    fn summary_texts(&self, auto_resolved: Option<ResolvedColorMode>) -> (String, String) {
+        let mode_text = if self.color_mode == COLOR_MODE_AUTO {
+            match auto_resolved {
+                Some(m) => format!("自动 · {}", m.short_label()),
+                None => "自动待机".to_owned(),
+            }
+        } else {
+            ResolvedColorMode::from_explicit(self.color_mode)
+                .unwrap_or(ResolvedColorMode::Passthrough)
+                .short_label()
+                .to_owned()
+        };
+
+        let resolved = if self.color_mode == COLOR_MODE_AUTO {
+            auto_resolved.unwrap_or(ResolvedColorMode::Passthrough)
+        } else {
+            ResolvedColorMode::from_explicit(self.color_mode)
+                .unwrap_or(ResolvedColorMode::Passthrough)
+        };
+
+        let mut parts: Vec<String> = Vec::new();
+        if resolved.is_ycbcr() && (self.pre_sat != 100 || self.pre_bright != 0) {
+            parts.push(format!("色度 {}%", self.pre_sat));
+            parts.push(format!("黑位 {:+}", self.pre_bright));
+        }
+        if self.has_fine_tune() {
+            parts.push("已微调".to_owned());
+        }
+        let param_text = if parts.is_empty() {
+            "标准".to_owned()
+        } else {
+            parts.join(" · ")
+        };
+        (mode_text, param_text)
+    }
+
+    fn to_state_patch(&self, auto_resolved: Option<ResolvedColorMode>) -> Value {
+        let (color_text, param_text) = self.summary_texts(auto_resolved);
+        json!({
+            "colorMode": self.color_mode,
+            "autoCalibrateOnStart": self.auto_calibrate_on_start,
+            "preSat": self.pre_sat,
+            "preBright": self.pre_bright,
+            "brightness": self.brightness,
+            "contrast": self.contrast,
+            "saturation": self.saturation,
+            "hue": self.hue,
+            "tempShift": self.temp_shift,
+            "tintShift": self.tint_shift,
+            "colorText": color_text,
+            "colorParamText": param_text
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AffineColor3x3 {
+    m: [[f64; 3]; 3],
+    b: [f64; 3],
+}
+
+impl AffineColor3x3 {
+    fn identity() -> Self {
+        Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            b: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn then(self, next: Self) -> Self {
+        let mut m = [[0.0; 3]; 3];
+        let mut b = [0.0; 3];
+        for i in 0..3 {
+            b[i] = next.b[i];
+            for k in 0..3 {
+                b[i] += next.m[i][k] * self.b[k];
+                for j in 0..3 {
+                    m[i][j] += next.m[i][k] * self.m[k][j];
+                }
+            }
+        }
+        Self { m, b }
+    }
+
+    fn pre_procamp_undo(pre_sat_pct: i64, pre_bright: i64) -> Self {
+        if pre_sat_pct == 100 && pre_bright == 0 {
+            return Self::identity();
+        }
+        let rgb_to_yuv = Self {
+            m: [
+                [0.299000, 0.587000, 0.114000],
+                [-0.168736, -0.331264, 0.500000],
+                [0.500000, -0.418688, -0.081312],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        let inv_sat = 100.0 / (pre_sat_pct.clamp(50, 250) as f64);
+        let undo = Self {
+            m: [[1.0, 0.0, 0.0], [0.0, inv_sat, 0.0], [0.0, 0.0, inv_sat]],
+            b: [-(pre_bright as f64), 0.0, 0.0],
+        };
+        let yuv_to_rgb = Self {
+            m: [
+                [1.0, 0.0, 1.402000],
+                [1.0, -0.344136, -0.714136],
+                [1.0, 1.772000, 0.0],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        rgb_to_yuv.then(undo).then(yuv_to_rgb)
+    }
+
+    /// Converts HDMI YCbCr transmitted on `(R=Cr, G=Y, B=Cb)` lanes into true RGB.
+    fn ycbcr_lanes_to_rgb(
+        y_scale: f64,
+        y0: f64,
+        r_cr: f64,
+        g_cb: f64,
+        g_cr: f64,
+        b_cb: f64,
+    ) -> Self {
+        Self {
+            m: [
+                [r_cr, y_scale, 0.0],
+                [g_cr, y_scale, g_cb],
+                [0.0, y_scale, b_cb],
+            ],
+            b: [
+                -y_scale * y0 - 128.0 * r_cr,
+                -y_scale * y0 - 128.0 * (g_cr + g_cb),
+                -y_scale * y0 - 128.0 * b_cb,
+            ],
+        }
+    }
+
+    fn swap_uv() -> Self {
+        let rgb_to_yuv = Self {
+            m: [
+                [0.299000, 0.587000, 0.114000],
+                [-0.168736, -0.331264, 0.500000],
+                [0.500000, -0.418688, -0.081312],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        let swap = Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            b: [0.0, 0.0, 0.0],
+        };
+        let yuv_to_rgb = Self {
+            m: [
+                [1.0, 0.0, 1.402000],
+                [1.0, -0.344136, -0.714136],
+                [1.0, 1.772000, 0.0],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        rgb_to_yuv.then(swap).then(yuv_to_rgb)
+    }
+
+    fn swap_rb() -> Self {
+        Self {
+            m: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            b: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn expand_limited_range() -> Self {
+        let s = 255.0 / 219.0;
+        let off = -16.0 * s;
+        Self {
+            m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]],
+            b: [off, off, off],
+        }
+    }
+
+    fn hue_saturation(hue_deg: i64, sat_pct: i64) -> Self {
+        if hue_deg == 0 && sat_pct == 100 {
+            return Self::identity();
+        }
+        let rgb_to_709 = Self {
+            m: [
+                [0.212600, 0.715200, 0.072200],
+                [-0.114572, -0.385428, 0.500000],
+                [0.500000, -0.454153, -0.045847],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        let rad = (hue_deg as f64).to_radians();
+        let sat = (sat_pct.clamp(0, 250) as f64) / 100.0;
+        let c = rad.cos() * sat;
+        let s = rad.sin() * sat;
+        let rot = Self {
+            m: [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+            b: [0.0, 0.0, 0.0],
+        };
+        let y709_to_rgb = Self {
+            m: [
+                [1.0, 0.0, 1.574800],
+                [1.0, -0.187324, -0.468124],
+                [1.0, 1.855600, 0.0],
+            ],
+            b: [0.0, 0.0, 0.0],
+        };
+        rgb_to_709.then(rot).then(y709_to_rgb)
+    }
+
+    fn white_balance(temp_shift: i64, tint_shift: i64) -> Self {
+        if temp_shift == 0 && tint_shift == 0 {
+            return Self::identity();
+        }
+        let temp = (temp_shift as f64) * 0.006;
+        let tint = (tint_shift as f64) * 0.006;
+        let r_g = (1.0 + temp + 0.5 * tint).clamp(0.5, 1.5);
+        let g_g = (1.0 - tint).clamp(0.5, 1.5);
+        let b_g = (1.0 - temp + 0.5 * tint).clamp(0.5, 1.5);
+        let luma = (0.2126 * r_g + 0.7152 * g_g + 0.0722 * b_g).max(0.5);
+        Self {
+            m: [
+                [r_g / luma, 0.0, 0.0],
+                [0.0, g_g / luma, 0.0],
+                [0.0, 0.0, b_g / luma],
+            ],
+            b: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn brightness_contrast(brightness: i64, contrast_pct: i64) -> Self {
+        if brightness == 0 && contrast_pct == 100 {
+            return Self::identity();
+        }
+        let c = (contrast_pct.clamp(20, 250) as f64) / 100.0;
+        let off = 128.0 * (1.0 - c) + (brightness as f64) * 2.0;
+        Self {
+            m: [[c, 0.0, 0.0], [0.0, c, 0.0], [0.0, 0.0, c]],
+            b: [off, off, off],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FixedColorMatrix {
+    identity: bool,
+    m: [[i32; 3]; 3],
+    b: [i32; 3],
+}
+
+impl FixedColorMatrix {
+    fn from_config(cfg: &ColorConfig, resolved: ResolvedColorMode) -> Self {
+        if resolved == ResolvedColorMode::Passthrough && !cfg.has_fine_tune() {
+            return Self {
+                identity: true,
+                m: [[4096, 0, 0], [0, 4096, 0], [0, 0, 4096]],
+                b: [2048, 2048, 2048],
+            };
+        }
+
+        let mut xform = match resolved {
+            ResolvedColorMode::Passthrough => AffineColor3x3::identity(),
+            ResolvedColorMode::YCbCr709Limited => {
+                AffineColor3x3::pre_procamp_undo(cfg.pre_sat, cfg.pre_bright).then(
+                    AffineColor3x3::ycbcr_lanes_to_rgb(
+                        1.16438356,
+                        16.0,
+                        1.79274107,
+                        -0.21324861,
+                        -0.53290933,
+                        2.11240179,
+                    ),
+                )
+            }
+            ResolvedColorMode::YCbCr601Limited => {
+                AffineColor3x3::pre_procamp_undo(cfg.pre_sat, cfg.pre_bright).then(
+                    AffineColor3x3::ycbcr_lanes_to_rgb(
+                        1.16438356,
+                        16.0,
+                        1.59602678,
+                        -0.39176229,
+                        -0.81296765,
+                        2.01723214,
+                    ),
+                )
+            }
+            ResolvedColorMode::YCbCr709Full => {
+                AffineColor3x3::pre_procamp_undo(cfg.pre_sat, cfg.pre_bright).then(
+                    AffineColor3x3::ycbcr_lanes_to_rgb(
+                        1.0,
+                        0.0,
+                        1.574800,
+                        -0.187324,
+                        -0.468124,
+                        1.855600,
+                    ),
+                )
+            }
+            ResolvedColorMode::SwapUv => AffineColor3x3::swap_uv(),
+            ResolvedColorMode::SwapRb => AffineColor3x3::swap_rb(),
+            ResolvedColorMode::ExpandLimited => AffineColor3x3::expand_limited_range(),
+        };
+
+        if cfg.hue != 0 || cfg.saturation != 100 {
+            xform = xform.then(AffineColor3x3::hue_saturation(cfg.hue, cfg.saturation));
+        }
+        if cfg.temp_shift != 0 || cfg.tint_shift != 0 {
+            xform = xform.then(AffineColor3x3::white_balance(cfg.temp_shift, cfg.tint_shift));
+        }
+        if cfg.brightness != 0 || cfg.contrast != 100 {
+            xform = xform.then(AffineColor3x3::brightness_contrast(
+                cfg.brightness,
+                cfg.contrast,
+            ));
+        }
+
+        const SCALE: f64 = 4096.0;
+        let mut m = [[0i32; 3]; 3];
+        let mut b = [0i32; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] = (xform.m[i][j] * SCALE).round() as i32;
+            }
+            b[i] = (xform.b[i] * SCALE).round() as i32 + 2048;
+        }
+        Self {
+            identity: false,
+            m,
+            b,
+        }
+    }
+
+    #[inline]
+    fn apply_rgba_in_place(&self, rgba: &mut [u8]) {
+        if self.identity {
+            return;
+        }
+        let m00 = self.m[0][0];
+        let m01 = self.m[0][1];
+        let m02 = self.m[0][2];
+        let m10 = self.m[1][0];
+        let m11 = self.m[1][1];
+        let m12 = self.m[1][2];
+        let m20 = self.m[2][0];
+        let m21 = self.m[2][1];
+        let m22 = self.m[2][2];
+        let b0 = self.b[0];
+        let b1 = self.b[1];
+        let b2 = self.b[2];
+
+        for px in rgba.chunks_exact_mut(4) {
+            let r = px[0] as i32;
+            let g = px[1] as i32;
+            let b = px[2] as i32;
+            px[0] = ((m00 * r + m01 * g + m02 * b + b0) >> 12).clamp(0, 255) as u8;
+            px[1] = ((m10 * r + m11 * g + m12 * b + b1) >> 12).clamp(0, 255) as u8;
+            px[2] = ((m20 * r + m21 * g + m22 * b + b2) >> 12).clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn hist_percentile(hist: &[u32; 256], total: u32, pct: f64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let target = (((total - 1) as f64) * pct.clamp(0.0, 1.0)).round() as u32;
+    let mut acc = 0u32;
+    for (v, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc > target {
+            return v as f64;
+        }
+    }
+    255.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AutoAlignResult {
+    has_content: bool,
+    mode: ResolvedColorMode,
+    pre_sat: i64,
+    pre_bright: i64,
+}
+
+fn analyze_raw_frame(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    detect_limited_range: bool,
+) -> AutoAlignResult {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return AutoAlignResult {
+            has_content: false,
+            mode: ResolvedColorMode::Passthrough,
+            pre_sat: 100,
+            pre_bright: 0,
+        };
+    }
+
+    let step = (((width * height) as f64 / 20_000.0).sqrt().floor() as usize).max(1);
+    let mut r_hist = [0u32; 256];
+    let mut g_hist = [0u32; 256];
+    let mut b_hist = [0u32; 256];
+    let mut total = 0u32;
+    let mut samples: Vec<(u8, u8, u8)> = Vec::with_capacity((width / step + 1) * (height / step + 1));
+
+    let mut y = 0usize;
+    while y < height {
+        let row_off = y * width * 4;
+        let mut x = 0usize;
+        while x < width {
+            let idx = row_off + x * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            r_hist[r as usize] += 1;
+            g_hist[g as usize] += 1;
+            b_hist[b as usize] += 1;
+            samples.push((r, g, b));
+            total += 1;
+            x += step;
+        }
+        y += step;
+    }
+
+    if total < 32 {
+        return AutoAlignResult {
+            has_content: false,
+            mode: ResolvedColorMode::Passthrough,
+            pre_sat: 100,
+            pre_bright: 0,
+        };
+    }
+
+    let g_p5 = hist_percentile(&g_hist, total, 0.05);
+    let g_p95 = hist_percentile(&g_hist, total, 0.95);
+    let r_p5 = hist_percentile(&r_hist, total, 0.05);
+    let r_p95 = hist_percentile(&r_hist, total, 0.95);
+    let b_p5 = hist_percentile(&b_hist, total, 0.05);
+    let b_p95 = hist_percentile(&b_hist, total, 0.95);
+
+    let g_span = g_p95 - g_p5;
+    let max_span = g_span.max(r_p95 - r_p5).max(b_p95 - b_p5);
+    if max_span < 35.0 {
+        return AutoAlignResult {
+            has_content: false,
+            mode: ResolvedColorMode::Passthrough,
+            pre_sat: 100,
+            pre_bright: 0,
+        };
+    }
+
+    let dark_thresh = g_p5.max(55.0) as u8;
+    let mut dr_hist = [0u32; 256];
+    let mut dg_hist = [0u32; 256];
+    let mut db_hist = [0u32; 256];
+    let mut d_count = 0u32;
+    for &(r, g, b) in &samples {
+        if g <= dark_thresh {
+            dr_hist[r as usize] += 1;
+            dg_hist[g as usize] += 1;
+            db_hist[b as usize] += 1;
+            d_count += 1;
+        }
+    }
+    if d_count < 10 {
+        let fallback_thresh = hist_percentile(&g_hist, total, 0.10) as u8;
+        for &(r, g, b) in &samples {
+            if g <= fallback_thresh {
+                dr_hist[r as usize] += 1;
+                dg_hist[g as usize] += 1;
+                db_hist[b as usize] += 1;
+                d_count += 1;
+            }
+        }
+    }
+    let d_r = hist_percentile(&dr_hist, d_count, 0.5);
+    let d_g = hist_percentile(&dg_hist, d_count, 0.5);
+    let d_b = hist_percentile(&db_hist, d_count, 0.5);
+
+    let bright_thresh = g_p95.min(200.0) as u8;
+    let mut bright_pts: Vec<(u8, u8, u8)> = Vec::new();
+    let mut rb_diff_hist = [0u32; 256];
+    for &(r, g, b) in &samples {
+        if g >= bright_thresh {
+            bright_pts.push((r, g, b));
+            rb_diff_hist[r.abs_diff(b) as usize] += 1;
+        }
+    }
+    if bright_pts.len() < 10 {
+        let fallback_thresh = hist_percentile(&g_hist, total, 0.90) as u8;
+        bright_pts.clear();
+        rb_diff_hist = [0u32; 256];
+        for &(r, g, b) in &samples {
+            if g >= fallback_thresh {
+                bright_pts.push((r, g, b));
+                rb_diff_hist[r.abs_diff(b) as usize] += 1;
+            }
+        }
+    }
+    let rb_p25 = hist_percentile(&rb_diff_hist, bright_pts.len() as u32, 0.25) as u8;
+    let mut br_hist = [0u32; 256];
+    let mut bg_hist = [0u32; 256];
+    let mut bb_hist = [0u32; 256];
+    let mut b_count = 0u32;
+    for &(r, g, b) in &bright_pts {
+        if r.abs_diff(b) <= rb_p25 {
+            br_hist[r as usize] += 1;
+            bg_hist[g as usize] += 1;
+            bb_hist[b as usize] += 1;
+            b_count += 1;
+        }
+    }
+    let b_r = hist_percentile(&br_hist, b_count, 0.5);
+    let b_g = hist_percentile(&bg_hist, b_count, 0.5);
+    let b_b = hist_percentile(&bb_hist, b_count, 0.5);
+
+    let dark_r_ex = d_r - d_g;
+    let dark_b_ex = d_b - d_g;
+    let bright_g_ex = b_g - 0.5 * (b_r + b_b);
+    let rb_span = 0.5 * ((r_p95 - r_p5) + (b_p95 - b_p5));
+
+    // Unmistakable YCbCr-as-RGB signature: dark areas shift strongly magenta (Cr/Cb ~128+),
+    // bright neutral areas shift neon-green (Y >> Cr/Cb), and G spans much wider than R/B.
+    if dark_r_ex > 45.0
+        && dark_b_ex > 45.0
+        && (100.0..=205.0).contains(&d_r)
+        && (100.0..=205.0).contains(&d_b)
+        && bright_g_ex > 25.0
+        && g_span > 70.0
+        && g_span > rb_span * 1.35
+    {
+        let mut best_err = f64::MAX;
+        let mut best_sat = 100i64;
+        let mut best_bright = 0i64;
+
+        let recover = |r: f64, g: f64, b: f64, sat: f64, b_off: f64| -> (f64, f64, f64) {
+            let l = 0.299000 * r + 0.587000 * g + 0.114000 * b - b_off;
+            let u = (-0.168736 * r - 0.331264 * g + 0.500000 * b) / sat;
+            let v = (0.500000 * r - 0.418688 * g - 0.081312 * b) / sat;
+            let cr = l + 1.402000 * v;
+            let y = l - 0.344136 * u - 0.714136 * v;
+            let cb = l + 1.772000 * u;
+            (cr, y, cb)
+        };
+
+        for sat_pct in (95..=165).step_by(5) {
+            let sat = (sat_pct as f64) / 100.0;
+            for b_off in -16..=36 {
+                let (cr_d, y_d, cb_d) = recover(d_r, d_g, d_b, sat, b_off as f64);
+                let (cr_b, y_b, cb_b) = recover(b_r, b_g, b_b, sat, b_off as f64);
+                let err_chroma_d = (cr_d - 128.0).powi(2) + (cb_d - 128.0).powi(2);
+                let err_chroma_b = (cr_b - 128.0).powi(2) + (cb_b - 128.0).powi(2);
+                let err_yd = (14.0 - y_d).max(0.0).powi(2) * 4.0 + (y_d - 34.0).max(0.0).powi(2) * 2.0;
+                let err_yb = (215.0 - y_b).max(0.0).powi(2) + (y_b - 245.0).max(0.0).powi(2) * 2.0;
+                let reg = ((sat - 1.0) * 5.0).powi(2) + ((b_off as f64) * 0.1).powi(2);
+                let total_err = err_chroma_d * 2.0 + err_chroma_b * 2.0 + err_yd + err_yb + reg;
+                if total_err < best_err {
+                    best_err = total_err;
+                    best_sat = sat_pct;
+                    best_bright = b_off;
+                }
+            }
+        }
+
+        // Snap near-unity parameters cleanly to 100% / 0
+        if (best_sat - 100).abs() <= 5 && best_bright.abs() <= 2 {
+            best_sat = 100;
+            best_bright = 0;
+        }
+
+        return AutoAlignResult {
+            has_content: true,
+            mode: ResolvedColorMode::YCbCr709Limited,
+            pre_sat: best_sat,
+            pre_bright: best_bright,
+        };
+    }
+
+    if detect_limited_range {
+        let min_g = g_hist.iter().position(|&c| c > 0).unwrap_or(0);
+        let max_g = g_hist.iter().rposition(|&c| c > 0).unwrap_or(255);
+        let min_r = r_hist.iter().position(|&c| c > 0).unwrap_or(0);
+        let max_r = r_hist.iter().rposition(|&c| c > 0).unwrap_or(255);
+        let min_b = b_hist.iter().position(|&c| c > 0).unwrap_or(0);
+        let max_b = b_hist.iter().rposition(|&c| c > 0).unwrap_or(255);
+        let min_all = min_r.min(min_g).min(min_b);
+        let max_all = max_r.max(max_g).max(max_b);
+        let g_p1 = hist_percentile(&g_hist, total, 0.01);
+        let g_p99 = hist_percentile(&g_hist, total, 0.99);
+        if (14..=20).contains(&min_all)
+            && (230..=240).contains(&max_all)
+            && g_p1 <= 22.0
+            && g_p99 >= 229.0
+        {
+            return AutoAlignResult {
+                has_content: true,
+                mode: ResolvedColorMode::ExpandLimited,
+                pre_sat: 100,
+                pre_bright: 0,
+            };
+        }
+    }
+
+    AutoAlignResult {
+        has_content: true,
+        mode: ResolvedColorMode::Passthrough,
+        pre_sat: 100,
+        pre_bright: 0,
+    }
+}
+
+struct ColorSharedState {
+    inner: Mutex<ColorRuntime>,
+    generation: AtomicU64,
+    manual_calibrate_req: AtomicBool,
+}
+
+struct ColorRuntime {
+    config: ColorConfig,
+    auto_resolved: Option<ResolvedColorMode>,
+    auto_pending: bool,
+    start_calibrate_pending: bool,
+    matrix: FixedColorMatrix,
+}
+
+impl ColorSharedState {
+    fn new(config: ColorConfig) -> Self {
+        let cfg = config.clamped();
+        let auto_pending = cfg.color_mode == COLOR_MODE_AUTO;
+        let resolved = ResolvedColorMode::from_explicit(cfg.color_mode)
+            .unwrap_or(ResolvedColorMode::Passthrough);
+        let matrix = FixedColorMatrix::from_config(&cfg, resolved);
+        Self {
+            inner: Mutex::new(ColorRuntime {
+                config: cfg,
+                auto_resolved: None,
+                auto_pending,
+                start_calibrate_pending: false,
+                matrix,
+            }),
+            generation: AtomicU64::new(1),
+            manual_calibrate_req: AtomicBool::new(false),
+        }
+    }
+
+    fn auto_calibrate_on_start(&self) -> bool {
+        self.inner.lock().unwrap().config.auto_calibrate_on_start
+    }
+
+    fn set_config(&self, config: ColorConfig) -> Value {
+        let cfg = config.clamped();
+        let mut guard = self.inner.lock().unwrap();
+        let switching_to_auto =
+            cfg.color_mode == COLOR_MODE_AUTO && guard.config.color_mode != COLOR_MODE_AUTO;
+        if cfg.color_mode != COLOR_MODE_AUTO {
+            guard.auto_resolved = None;
+            guard.auto_pending = false;
+        } else if switching_to_auto || guard.auto_resolved.is_none() {
+            guard.auto_resolved = None;
+            guard.auto_pending = true;
+        }
+        guard.start_calibrate_pending = false;
+        let resolved = if cfg.color_mode == COLOR_MODE_AUTO {
+            guard.auto_resolved.unwrap_or(ResolvedColorMode::Passthrough)
+        } else {
+            ResolvedColorMode::from_explicit(cfg.color_mode)
+                .unwrap_or(ResolvedColorMode::Passthrough)
+        };
+        guard.matrix = FixedColorMatrix::from_config(&cfg, resolved);
+        guard.config = cfg;
+        let patch = guard.config.to_state_patch(guard.auto_resolved);
+        self.generation.fetch_add(1, Ordering::Release);
+        patch
+    }
+
+    fn update_config<F: FnOnce(&mut ColorConfig)>(&self, f: F) -> (ColorConfig, Value) {
+        let mut guard = self.inner.lock().unwrap();
+        let prev_mode = guard.config.color_mode;
+        f(&mut guard.config);
+        guard.config = guard.config.clone().clamped();
+        if guard.config.color_mode != COLOR_MODE_AUTO {
+            guard.auto_resolved = None;
+            guard.auto_pending = false;
+            if guard.config.color_mode != prev_mode {
+                guard.start_calibrate_pending = false;
+            }
+        } else if prev_mode != COLOR_MODE_AUTO {
+            guard.auto_resolved = None;
+            guard.auto_pending = true;
+        }
+        let resolved = if guard.config.color_mode == COLOR_MODE_AUTO {
+            guard.auto_resolved.unwrap_or(ResolvedColorMode::Passthrough)
+        } else {
+            ResolvedColorMode::from_explicit(guard.config.color_mode)
+                .unwrap_or(ResolvedColorMode::Passthrough)
+        };
+        guard.matrix = FixedColorMatrix::from_config(&guard.config, resolved);
+        let patch = guard.config.to_state_patch(guard.auto_resolved);
+        let cfg = guard.config.clone();
+        self.generation.fetch_add(1, Ordering::Release);
+        (cfg, patch)
+    }
+
+    fn prepare_for_new_capture(&self) -> Option<Value> {
+        let mut guard = self.inner.lock().unwrap();
+        let mut changed = false;
+        if guard.config.auto_calibrate_on_start {
+            guard.start_calibrate_pending = true;
+            changed = true;
+        } else {
+            guard.start_calibrate_pending = false;
+        }
+        if guard.config.color_mode == COLOR_MODE_AUTO {
+            guard.auto_resolved = None;
+            guard.auto_pending = true;
+            guard.matrix =
+                FixedColorMatrix::from_config(&guard.config, ResolvedColorMode::Passthrough);
+            let patch = guard.config.to_state_patch(None);
+            self.generation.fetch_add(1, Ordering::Release);
+            return Some(patch);
+        }
+        if changed {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        None
+    }
+
+    fn snapshot_matrix(&self) -> (u64, FixedColorMatrix, bool, bool) {
+        let gen = self.generation.load(Ordering::Acquire);
+        let guard = self.inner.lock().unwrap();
+        (
+            gen,
+            guard.matrix,
+            guard.auto_pending,
+            guard.start_calibrate_pending,
+        )
+    }
+
+    fn apply_auto_result(
+        &self,
+        res: AutoAlignResult,
+        manual: bool,
+        on_start: bool,
+    ) -> (ColorConfig, FixedColorMatrix, Value, String) {
+        let mut guard = self.inner.lock().unwrap();
+        let keep_auto_mode = !manual && guard.config.color_mode == COLOR_MODE_AUTO;
+        if keep_auto_mode {
+            guard.auto_resolved = Some(res.mode);
+            guard.auto_pending = false;
+            guard.start_calibrate_pending = false;
+            if res.mode.is_ycbcr() {
+                guard.config.pre_sat = res.pre_sat;
+                guard.config.pre_bright = res.pre_bright;
+            } else {
+                guard.config.pre_sat = 100;
+                guard.config.pre_bright = 0;
+            }
+            if on_start {
+                guard.config.brightness = 0;
+                guard.config.contrast = 100;
+                guard.config.saturation = 100;
+                guard.config.hue = 0;
+                guard.config.temp_shift = 0;
+                guard.config.tint_shift = 0;
+            }
+        } else {
+            guard.config.color_mode = res.mode.to_mode_index();
+            guard.config.pre_sat = res.pre_sat;
+            guard.config.pre_bright = res.pre_bright;
+            guard.config.brightness = 0;
+            guard.config.contrast = 100;
+            guard.config.saturation = 100;
+            guard.config.hue = 0;
+            guard.config.temp_shift = 0;
+            guard.config.tint_shift = 0;
+            guard.auto_resolved = None;
+            guard.auto_pending = false;
+            guard.start_calibrate_pending = false;
+        }
+        guard.config = guard.config.clone().clamped();
+        let resolved = if guard.config.color_mode == COLOR_MODE_AUTO {
+            guard.auto_resolved.unwrap_or(ResolvedColorMode::Passthrough)
+        } else {
+            res.mode
+        };
+        guard.matrix = FixedColorMatrix::from_config(&guard.config, resolved);
+        let patch = guard.config.to_state_patch(guard.auto_resolved);
+        let cfg = guard.config.clone();
+        let mat = guard.matrix;
+        self.generation.fetch_add(1, Ordering::Release);
+
+        let prefix = if on_start && !manual {
+            "开启采集已自动校对："
+        } else {
+            "已自动校对对齐："
+        };
+        let msg = match res.mode {
+            ResolvedColorMode::YCbCr709Limited => {
+                if res.pre_sat != 100 || res.pre_bright != 0 {
+                    format!(
+                        "{prefix}HDMI YCbCr → RGB (BT.709)，色度 {}% / 黑位 {:+}",
+                        res.pre_sat, res.pre_bright
+                    )
+                } else {
+                    format!("{prefix}HDMI YCbCr → RGB (BT.709)")
+                }
+            }
+            ResolvedColorMode::ExpandLimited => {
+                format!("{prefix}Limited 16–235 → Full 0–255 色阶扩展")
+            }
+            _ => {
+                if on_start && !manual {
+                    "开启采集已自动校对：当前画面色彩正常，保持原始直通".to_owned()
+                } else {
+                    "当前画面色彩分布正常，已保持原始直通".to_owned()
+                }
+            }
+        };
+        (cfg, mat, patch, msg)
+    }
+}
+
+fn color_profiles_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("color_profiles.json")
+}
+
+fn load_color_profiles(data_dir: Option<&Path>) -> BTreeMap<String, ColorConfig> {
+    let Some(dir) = data_dir else {
+        return BTreeMap::new();
+    };
+    let path = color_profiles_path(dir);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, ColorConfig>>(&raw)
+        .map(|map| map.into_iter().map(|(k, v)| (k, v.clamped())).collect())
+        .unwrap_or_default()
+}
+
+fn save_color_profile(data_dir: Option<&Path>, device_key: &str, cfg: &ColorConfig) {
+    let Some(dir) = data_dir else {
+        return;
+    };
+    if device_key.is_empty() {
+        return;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let mut map = load_color_profiles(Some(dir));
+    map.insert(device_key.to_owned(), cfg.clone().clamped());
+    let path = color_profiles_path(dir);
+    let tmp = dir.join("color_profiles.json.tmp");
+    if let Ok(text) = serde_json::to_string_pretty(&map) {
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &path).or_else(|_| fs::write(&path, fs::read(&tmp).unwrap_or_default()));
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn device_profile_key(dev: &CaptureDevice) -> String {
+    if !dev.symlink.is_empty() {
+        dev.symlink.clone()
+    } else {
+        dev.name.clone()
+    }
+}
+
 #[cfg(windows)]
 mod mf {
     use super::*;
@@ -614,10 +1635,13 @@ mod mf {
 
     pub fn run_capture(
         symlink: String,
+        device_key: String,
+        data_dir: Option<PathBuf>,
         mode: Option<CaptureMode>,
         frame_addr: String,
         frame_token: String,
         stop: Arc<AtomicBool>,
+        color_state: Arc<ColorSharedState>,
         out: Arc<Mutex<io::Stdout>>,
     ) -> Result<()> {
         let _guard = ComMfGuard::init()?;
@@ -682,6 +1706,11 @@ mod mf {
         }
 
         let current_mt = unsafe { reader.GetCurrentMediaType(stream_idx)? };
+        if let Ok(actual_sub) = unsafe { current_mt.GetGUID(&MF_MT_SUBTYPE) } {
+            if let Some(actual_fmt) = output_format_for_guid(actual_sub) {
+                output_fmt = actual_fmt;
+            }
+        }
         let packed_size = unsafe { current_mt.GetUINT64(&MF_MT_FRAME_SIZE)? };
         let mut width = (packed_size >> 32) as u32;
         let mut height = (packed_size & 0xFFFF_FFFF) as u32;
@@ -713,6 +1742,15 @@ mod mf {
             }),
         );
 
+        if let Some(patch) = color_state.prepare_for_new_capture() {
+            emit_patch(&out, patch);
+        }
+        let (mut cached_gen, mut cached_matrix, mut auto_pending, mut start_calib_pending) =
+            color_state.snapshot_matrix();
+        let capture_started = Instant::now();
+        let mut frame_index = 0u64;
+        let mut last_auto_probe_frame: Option<u64> = None;
+
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         let mut meter_start = Instant::now();
         let mut meter_frames = 0u32;
@@ -735,6 +1773,11 @@ mod mf {
             }
             if flags & 0x100 != 0 {
                 if let Ok(mt) = unsafe { reader.GetCurrentMediaType(stream_idx) } {
+                    if let Ok(actual_sub) = unsafe { mt.GetGUID(&MF_MT_SUBTYPE) } {
+                        if let Some(actual_fmt) = output_format_for_guid(actual_sub) {
+                            output_fmt = actual_fmt;
+                        }
+                    }
                     if let Ok(ps) = unsafe { mt.GetUINT64(&MF_MT_FRAME_SIZE) } {
                         width = (ps >> 32) as u32;
                         height = (ps & 0xFFFF_FFFF) as u32;
@@ -790,6 +1833,66 @@ mod mf {
             };
 
             if copied {
+                let current_gen = color_state.generation.load(Ordering::Acquire);
+                if current_gen != cached_gen {
+                    let snap = color_state.snapshot_matrix();
+                    cached_gen = snap.0;
+                    cached_matrix = snap.1;
+                    auto_pending = snap.2;
+                    start_calib_pending = snap.3;
+                }
+
+                let manual_req = color_state
+                    .manual_calibrate_req
+                    .swap(false, Ordering::AcqRel);
+                let warmed_up =
+                    capture_started.elapsed() >= Duration::from_millis(350) && frame_index >= 2;
+                let due_auto_probe = (start_calib_pending || auto_pending)
+                    && warmed_up
+                    && last_auto_probe_frame.is_none_or(|prev| frame_index >= prev + 8);
+                if manual_req || due_auto_probe {
+                    if !manual_req {
+                        last_auto_probe_frame = Some(frame_index);
+                    }
+                    let detect_limited = manual_req || start_calib_pending;
+                    let result =
+                        analyze_raw_frame(&rgba, width as usize, height as usize, detect_limited);
+                    if manual_req {
+                        if !result.has_content {
+                            emit(
+                                &out,
+                                json!({"type": "notify", "message": "当前画面过暗或纯色，请在有正常内容时重试一键校对"}),
+                            );
+                        } else {
+                            let (cfg, mat, patch, msg) =
+                                color_state.apply_auto_result(result, true, false);
+                            cached_matrix = mat;
+                            cached_gen = color_state.generation.load(Ordering::Acquire);
+                            auto_pending = false;
+                            start_calib_pending = false;
+                            save_color_profile(data_dir.as_deref(), &device_key, &cfg);
+                            emit_patch(&out, patch);
+                            emit(&out, json!({"type": "notify", "message": msg}));
+                        }
+                    } else if result.has_content {
+                        let on_start = start_calib_pending;
+                        let (cfg, mat, patch, msg) =
+                            color_state.apply_auto_result(result, false, on_start);
+                        cached_matrix = mat;
+                        cached_gen = color_state.generation.load(Ordering::Acquire);
+                        auto_pending = false;
+                        start_calib_pending = false;
+                        if on_start {
+                            save_color_profile(data_dir.as_deref(), &device_key, &cfg);
+                            emit(&out, json!({"type": "notify", "message": msg}));
+                        }
+                        emit_patch(&out, patch);
+                    }
+                }
+
+                cached_matrix.apply_rgba_in_place(&mut rgba);
+                frame_index = frame_index.wrapping_add(1);
+
                 if sender.send_rgba(width, height, &rgba).is_err() {
                     break;
                 }
@@ -854,10 +1957,13 @@ mod mf {
     }
     pub fn run_capture(
         _symlink: String,
+        _device_key: String,
+        _data_dir: Option<PathBuf>,
         _mode: Option<CaptureMode>,
         _frame_addr: String,
         _frame_token: String,
         _stop: Arc<AtomicBool>,
+        _color_state: Arc<ColorSharedState>,
         _out: Arc<Mutex<io::Stdout>>,
     ) -> Result<()> {
         Err(anyhow!("当前平台暂不支持 Windows MediaFoundation 视频采集。"))
@@ -905,8 +2011,16 @@ fn transform_summary(rotation: i64, flip_h: bool, flip_v: bool) -> String {
     parts.join(" · ")
 }
 
+fn value_as_i64(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f.round() as i64))
+        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()).map(|f| f.round() as i64))
+}
+
 fn main() {
     let out = Arc::new(Mutex::new(io::stdout()));
+    let color_state = Arc::new(ColorSharedState::new(ColorConfig::default()));
+    let mut data_dir: Option<PathBuf> = None;
     let mut devices: Vec<CaptureDevice> = Vec::new();
     let mut device_index: usize = 0;
     let mut pixel_format_index: usize = 0;
@@ -918,6 +2032,23 @@ fn main() {
     let mut frame_token = String::new();
     let mut active_stop: Option<Arc<AtomicBool>> = None;
     let mut active_thread: Option<thread::JoinHandle<()>> = None;
+
+    let sync_device_color_profile = |devices: &[CaptureDevice],
+                                     device_index: usize,
+                                     data_dir: Option<&Path>,
+                                     color_state: &Arc<ColorSharedState>,
+                                     out: &Arc<Mutex<io::Stdout>>| {
+        let cfg = devices
+            .get(device_index)
+            .map(|dev| {
+                let key = device_profile_key(dev);
+                let profiles = load_color_profiles(data_dir);
+                profiles.get(&key).cloned().unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let patch = color_state.set_config(cfg);
+        emit_patch(out, patch);
+    };
 
     let stop_capture = |active_stop: &mut Option<Arc<AtomicBool>>,
                         active_thread: &mut Option<thread::JoinHandle<()>>,
@@ -1018,6 +2149,10 @@ fn main() {
             "init" => {
                 frame_addr = msg["frameAddr"].as_str().unwrap_or("").to_owned();
                 frame_token = msg["frameToken"].as_str().unwrap_or("").to_owned();
+                data_dir = msg["dataDir"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from);
                 match mf::list_devices() {
                     Ok(list) => {
                         devices = list;
@@ -1026,6 +2161,13 @@ fn main() {
                             &mut device_index,
                             &mut pixel_format_index,
                             &mut format_index,
+                            &out,
+                        );
+                        sync_device_color_profile(
+                            &devices,
+                            device_index,
+                            data_dir.as_deref(),
+                            &color_state,
                             &out,
                         );
                     }
@@ -1054,6 +2196,13 @@ fn main() {
                             &mut format_index,
                             &out,
                         );
+                        sync_device_color_profile(
+                            &devices,
+                            device_index,
+                            data_dir.as_deref(),
+                            &color_state,
+                            &out,
+                        );
                     }
                     "pixelFormatIndex" => {
                         pixel_format_index = msg["value"].as_u64().unwrap_or(0) as usize;
@@ -1068,6 +2217,46 @@ fn main() {
                     }
                     "formatIndex" => {
                         format_index = msg["value"].as_u64().unwrap_or(0) as usize;
+                    }
+                    "autoCalibrateOnStart" => {
+                        if let Some(enabled) = msg["value"].as_bool() {
+                            let (cfg, patch) = color_state.update_config(|c| {
+                                c.auto_calibrate_on_start = enabled;
+                            });
+                            if let Some(dev) = devices.get(device_index) {
+                                save_color_profile(
+                                    data_dir.as_deref(),
+                                    &device_profile_key(dev),
+                                    &cfg,
+                                );
+                            }
+                            emit_patch(&out, patch);
+                        }
+                    }
+                    "colorMode" | "preSat" | "preBright" | "brightness" | "contrast"
+                    | "saturation" | "hue" | "tempShift" | "tintShift" => {
+                        if let Some(val) = value_as_i64(&msg["value"]) {
+                            let (cfg, patch) = color_state.update_config(|c| match key {
+                                "colorMode" => c.color_mode = val,
+                                "preSat" => c.pre_sat = val,
+                                "preBright" => c.pre_bright = val,
+                                "brightness" => c.brightness = val,
+                                "contrast" => c.contrast = val,
+                                "saturation" => c.saturation = val,
+                                "hue" => c.hue = val,
+                                "tempShift" => c.temp_shift = val,
+                                "tintShift" => c.tint_shift = val,
+                                _ => {}
+                            });
+                            if let Some(dev) = devices.get(device_index) {
+                                save_color_profile(
+                                    data_dir.as_deref(),
+                                    &device_profile_key(dev),
+                                    &cfg,
+                                );
+                            }
+                            emit_patch(&out, patch);
+                        }
                     }
                     _ => {}
                 }
@@ -1098,6 +2287,13 @@ fn main() {
                                         &mut format_index,
                                         &out,
                                     );
+                                    sync_device_color_profile(
+                                        &devices,
+                                        device_index,
+                                        data_dir.as_deref(),
+                                        &color_state,
+                                        &out,
+                                    );
                                 }
                                 Err(e) => {
                                     emit(&out, json!({"type": "error", "message": e.to_string()}));
@@ -1120,6 +2316,9 @@ fn main() {
                             let stop = Arc::new(AtomicBool::new(false));
                             let stop_c = stop.clone();
                             let out_c = out.clone();
+                            let color_c = color_state.clone();
+                            let dev_key = device_profile_key(&dev);
+                            let data_dir_c = data_dir.clone();
                             let addr = frame_addr.clone();
                             let tok = frame_token.clone();
                             emit_patch(
@@ -1135,10 +2334,13 @@ fn main() {
                             let handle = thread::spawn(move || {
                                 if let Err(err) = mf::run_capture(
                                     dev.symlink,
+                                    dev_key,
+                                    data_dir_c,
                                     mode,
                                     addr,
                                     tok,
                                     stop_c.clone(),
+                                    color_c,
                                     out_c.clone(),
                                 ) {
                                     if !stop_c.load(Ordering::Relaxed) {
@@ -1211,6 +2413,32 @@ fn main() {
                                 "transformText": "0°"
                             }),
                         );
+                    }
+                    "auto_calibrate_color" => {
+                        if active_stop.is_some() {
+                            color_state
+                                .manual_calibrate_req
+                                .store(true, Ordering::Release);
+                        } else {
+                            emit(
+                                &out,
+                                json!({"type": "notify", "message": "请先开启采集，再点击一键自动校对"}),
+                            );
+                        }
+                    }
+                    "reset_color" => {
+                        let keep_auto_start = color_state.auto_calibrate_on_start();
+                        let cfg = ColorConfig::passthrough_with_auto_start(keep_auto_start);
+                        let patch = color_state.set_config(cfg.clone());
+                        if let Some(dev) = devices.get(device_index) {
+                            save_color_profile(
+                                data_dir.as_deref(),
+                                &device_profile_key(dev),
+                                &cfg,
+                            );
+                        }
+                        emit_patch(&out, patch);
+                        emit(&out, json!({"type": "notify", "message": "已重置色彩为原始直通"}));
                     }
                     _ => {}
                 }
@@ -1373,5 +2601,197 @@ mod tests {
 
         assert_eq!(selected_format_name(&devices, 0, 0), None);
         assert_eq!(resolve_pixel_format_index_for_device(&devices, 1, None), 0);
+    }
+
+    #[test]
+    fn color_matrix_identity_is_noop() {
+        let cfg = ColorConfig::passthrough();
+        let mat = FixedColorMatrix::from_config(&cfg, ResolvedColorMode::Passthrough);
+        assert!(mat.identity);
+        let mut rgba = vec![12, 34, 56, 255, 200, 150, 100, 255];
+        let orig = rgba.clone();
+        mat.apply_rgba_in_place(&mut rgba);
+        assert_eq!(rgba, orig);
+    }
+
+    #[test]
+    fn ycbcr_709_alignment_recovers_true_rgb_and_undoes_card_procamp() {
+        let cfg = ColorConfig {
+            color_mode: COLOR_MODE_YCBCR_709_LIM,
+            pre_sat: 135,
+            pre_bright: 12,
+            ..ColorConfig::default()
+        };
+        let mat = FixedColorMatrix::from_config(&cfg, ResolvedColorMode::YCbCr709Limited);
+        assert!(!mat.identity);
+
+        // Real MS2109 + controller YCbCr samples:
+        // topbar black=(161,37,151), white trash=(125,250,128), VSCode blue=(30,133,208)
+        let mut rgba = vec![
+            161, 37, 151, 255,
+            125, 250, 128, 255,
+            30, 133, 208, 255,
+        ];
+        mat.apply_rgba_in_place(&mut rgba);
+
+        // Dark topbar recovered to neutral dark gray (~20..40), no purple tint
+        assert!(rgba[0] <= 42 && rgba[1] <= 42 && rgba[2] <= 42, "topbar={:?}", &rgba[0..4]);
+        assert!((rgba[0] as i32 - rgba[1] as i32).abs() <= 18);
+        assert!((rgba[2] as i32 - rgba[1] as i32).abs() <= 18);
+        // White highlight recovered to near-neutral bright white (>230)
+        assert!(rgba[4] >= 230 && rgba[5] >= 230 && rgba[6] >= 230, "white={:?}", &rgba[4..8]);
+        assert!((rgba[4] as i32 - rgba[5] as i32).abs() <= 15);
+        // VS Code blue recovered with strong B > G > R
+        assert!(rgba[8] <= 20 && rgba[9] >= 130 && rgba[10] >= 190, "blue={:?}", &rgba[8..12]);
+        assert_eq!(rgba[3], 255);
+        assert_eq!(rgba[7], 255);
+        assert_eq!(rgba[11], 255);
+    }
+
+    #[test]
+    fn auto_align_detects_corrupted_ycbcr_and_preserves_normal_rgb() {
+        // Construct a 64x64 synthetic frame matching MS2109+YCbCr distribution:
+        // 30% dark topbar (161,37,151), 40% mid sky/foliage (110,160,145), 30% bright neutral (122,240,124)
+        let (w, h) = (64usize, 64usize);
+        let mut bad = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let (r, g, b) = if y < 20 {
+                    (161, 38, 151)
+                } else if y < 44 {
+                    (112, 165, 146)
+                } else {
+                    (122, 240, 124)
+                };
+                bad[i] = r;
+                bad[i + 1] = g;
+                bad[i + 2] = b;
+                bad[i + 3] = 255;
+            }
+        }
+        let res = analyze_raw_frame(&bad, w, h, false);
+        assert!(res.has_content);
+        assert_eq!(res.mode, ResolvedColorMode::YCbCr709Limited);
+        assert!((120..=145).contains(&res.pre_sat), "pre_sat={}", res.pre_sat);
+        assert!((8..=20).contains(&res.pre_bright), "pre_bright={}", res.pre_bright);
+
+        // Apply recovered transform -> re-running auto_align must now detect normal Passthrough!
+        let mut fixed = bad.clone();
+        let cfg = ColorConfig {
+            color_mode: COLOR_MODE_YCBCR_709_LIM,
+            pre_sat: res.pre_sat,
+            pre_bright: res.pre_bright,
+            ..ColorConfig::default()
+        };
+        FixedColorMatrix::from_config(&cfg, res.mode).apply_rgba_in_place(&mut fixed);
+        let res_fixed = analyze_raw_frame(&fixed, w, h, false);
+        assert!(res_fixed.has_content);
+        assert_eq!(res_fixed.mode, ResolvedColorMode::Passthrough);
+    }
+
+    #[test]
+    fn auto_align_detects_pure_ycbcr_and_limited_range() {
+        let (w, h) = (48usize, 48usize);
+        // Pure YCbCr-as-RGB (Cr=128, Y=16..235, Cb=128) with zero procamp bias
+        let mut pure_ycc = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let y_val = (16 + (y * 219) / (h - 1)) as u8;
+                pure_ycc[i] = 128;
+                pure_ycc[i + 1] = y_val;
+                pure_ycc[i + 2] = 128;
+                pure_ycc[i + 3] = 255;
+            }
+        }
+        let res = analyze_raw_frame(&pure_ycc, w, h, false);
+        assert_eq!(res.mode, ResolvedColorMode::YCbCr709Limited);
+        assert_eq!(res.pre_sat, 100);
+        assert_eq!(res.pre_bright, 0);
+
+        // Hard-clamped 16..235 normal grayscale RGB -> detected only when detect_limited_range=true
+        let mut lim = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let v = (16 + (y * 219) / (h - 1)) as u8;
+                lim[i] = v;
+                lim[i + 1] = v;
+                lim[i + 2] = v;
+                lim[i + 3] = 255;
+            }
+        }
+        assert_eq!(analyze_raw_frame(&lim, w, h, false).mode, ResolvedColorMode::Passthrough);
+        assert_eq!(analyze_raw_frame(&lim, w, h, true).mode, ResolvedColorMode::ExpandLimited);
+    }
+
+    #[test]
+    fn swap_rb_swap_uv_and_expand_limited_behave_accurately() {
+        let mut px = vec![10, 80, 220, 255];
+        FixedColorMatrix::from_config(&ColorConfig::default(), ResolvedColorMode::SwapRb)
+            .apply_rgba_in_place(&mut px);
+        assert_eq!(px, vec![220, 80, 10, 255]);
+
+        let mut gray = vec![128, 128, 128, 255];
+        FixedColorMatrix::from_config(&ColorConfig::default(), ResolvedColorMode::SwapUv)
+            .apply_rgba_in_place(&mut gray);
+        assert!((gray[0] as i32 - 128).abs() <= 1 && (gray[1] as i32 - 128).abs() <= 1 && (gray[2] as i32 - 128).abs() <= 1);
+
+        let mut lim = vec![16, 16, 16, 255, 235, 235, 235, 255];
+        FixedColorMatrix::from_config(&ColorConfig::default(), ResolvedColorMode::ExpandLimited)
+            .apply_rgba_in_place(&mut lim);
+        assert_eq!(lim, vec![0, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn color_profile_roundtrip_persists_per_device() {
+        let tmp_dir = std::env::temp_dir().join(format!("pc-capture-color-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let cfg = ColorConfig {
+            color_mode: COLOR_MODE_YCBCR_709_LIM,
+            auto_calibrate_on_start: false,
+            pre_sat: 135,
+            pre_bright: 12,
+            brightness: 4,
+            contrast: 105,
+            saturation: 110,
+            hue: -5,
+            temp_shift: 6,
+            tint_shift: -2,
+        };
+        save_color_profile(Some(&tmp_dir), "usb-ms2109", &cfg);
+        let loaded = load_color_profiles(Some(&tmp_dir));
+        assert_eq!(loaded.get("usb-ms2109"), Some(&cfg));
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn startup_auto_calibration_runs_even_from_saved_passthrough_and_can_be_disabled() {
+        let state = ColorSharedState::new(ColorConfig::passthrough_with_auto_start(true));
+        let _ = state.prepare_for_new_capture();
+        let (_, _, _, start_pending) = state.snapshot_matrix();
+        assert!(start_pending);
+
+        let detected = AutoAlignResult {
+            has_content: true,
+            mode: ResolvedColorMode::YCbCr709Limited,
+            pre_sat: 135,
+            pre_bright: 12,
+        };
+        let (cfg, mat, patch, msg) = state.apply_auto_result(detected, false, true);
+        assert_eq!(cfg.color_mode, COLOR_MODE_YCBCR_709_LIM);
+        assert_eq!(cfg.pre_sat, 135);
+        assert_eq!(cfg.pre_bright, 12);
+        assert!(cfg.auto_calibrate_on_start);
+        assert!(!mat.identity);
+        assert_eq!(patch["colorText"], "YCbCr 709");
+        assert!(msg.contains("开启采集已自动校对"));
+        assert!(!state.snapshot_matrix().3);
+
+        // When disabled, prepare_for_new_capture does not schedule startup calibration
+        let disabled = ColorSharedState::new(ColorConfig::passthrough_with_auto_start(false));
+        let _ = disabled.prepare_for_new_capture();
+        assert!(!disabled.snapshot_matrix().3);
     }
 }

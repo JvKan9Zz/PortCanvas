@@ -108,9 +108,9 @@
       "id": "video-capture",
       "name": "视频采集",
       "nameEn": "Video Capture",
-      "version": "0.2.1",
-      "summary": "通过 USB/HDMI 采集卡或本机摄像头低延迟预览控制器画面，支持多像素格式采集（YUY2/NV12/RGB/MJPEG 等）、窗口全屏与旋转翻转",
-      "summaryEn": "Low-latency local USB/HDMI capture card & camera preview with multi-format capture (YUY2/NV12/RGB/MJPEG), fullscreen view, and rotate/flip",
+      "version": "0.3.0",
+      "summary": "通过 USB/HDMI 采集卡或本机摄像头低延迟预览控制器画面，支持多像素格式采集（YUY2/NV12/RGB/MJPEG 等）、内置自动色彩校对对齐、窗口全屏与旋转翻转",
+      "summaryEn": "Low-latency local USB/HDMI capture card & camera preview with multi-format capture (YUY2/NV12/RGB/MJPEG), built-in color calibration & alignment, fullscreen view, and rotate/flip",
       "category": "tools",
       "author": "PortCanvas",
       "official": true,
@@ -133,16 +133,16 @@
         "local.exec",
         "local.capture"
       ],
-      "downloadUrl": "https://github.com/JvKan9Zz/PortCanvas/releases/download/plugins-official/video-capture-0.2.1-windows-x86_64.pcplugin",
-      "sizeBytes": 170276,
-      "sha256": "2202eddd7b3c6c2d6e55f4bb064e89e641ebb73fa6b3aeec79edcde2cc13f73f",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUXE0QWxWSlhZM0d6amp3NzA0eWZ4NUNsbUxhUCsySFZvdHBkMzZ5Sk5WcE8vRjNmRDN0dW5CZU9rczVobmxlejBwSThtY2NZcjZvRXppUnZrQnhKZVR1dy9yYm41Y2d3cz0NCnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3OTU4NTg0MzYJZmlsZTp2aWRlby1jYXB0dXJlLTAuMi4xLXdpbmRvd3MteDg2XzY0LnBjcGx1Z2luCWhhc2hlZA0KU0NnYTh2QWFmeUdDT0RacVFZbkdBczRJWnR0NWZrcjkvMGNvVldiUCtrajFNc3hYRmoyQVlBb3pZL2I0UUdvbHF5b3dEY3J6K3pwbWJveEkvZmpORHc9PQ0K",
+      "downloadUrl": "https://github.com/JvKan9Zz/PortCanvas/releases/download/plugins-official/video-capture-0.3.0-windows-x86_64.pcplugin",
+      "sizeBytes": 232780,
+      "sha256": "2fcaea46af9539e3273f89e79b6156b7ce73a98f6ad599d70abd62677419df2b",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUXE0QWxWSlhZM0c5a0VBQVptMGlDQW1CbngyYkVheVFrSGdJVEhwTld5eEpkWFhveUxJN08vSDY4UzNmcjVWQks1UkNNUFloNHBJYitEYkZxU2U3dTNWaGRsalZWV3RBTT0NCnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3OTY1NDMyMDEJZmlsZTp2aWRlby1jYXB0dXJlLTAuMy4wLXdpbmRvd3MteDg2XzY0LnBjcGx1Z2luCWhhc2hlZA0KQVJoNkZCNGtId0tQeHZoeHBLNVBnRGdqM2QycEg4VFpjMUxlWmpKRDVhck9VUUJsSkFXbkEzRVZLczhCa2JLUCtSWVI4NyszRzYvZy9reUFxMHJ0Qmc9PQ0K",
       "packages": {
         "windows-x86_64": {
-          "downloadUrl": "https://github.com/JvKan9Zz/PortCanvas/releases/download/plugins-official/video-capture-0.2.1-windows-x86_64.pcplugin",
-          "sizeBytes": 170276,
-          "sha256": "2202eddd7b3c6c2d6e55f4bb064e89e641ebb73fa6b3aeec79edcde2cc13f73f",
-          "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUXE0QWxWSlhZM0d6amp3NzA0eWZ4NUNsbUxhUCsySFZvdHBkMzZ5Sk5WcE8vRjNmRDN0dW5CZU9rczVobmxlejBwSThtY2NZcjZvRXppUnZrQnhKZVR1dy9yYm41Y2d3cz0NCnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3OTU4NTg0MzYJZmlsZTp2aWRlby1jYXB0dXJlLTAuMi4xLXdpbmRvd3MteDg2XzY0LnBjcGx1Z2luCWhhc2hlZA0KU0NnYTh2QWFmeUdDT0RacVFZbkdBczRJWnR0NWZrcjkvMGNvVldiUCtrajFNc3hYRmoyQVlBb3pZL2I0UUdvbHF5b3dEY3J6K3pwbWJveEkvZmpORHc9PQ0K"
+          "downloadUrl": "https://github.com/JvKan9Zz/PortCanvas/releases/download/plugins-official/video-capture-0.3.0-windows-x86_64.pcplugin",
+          "sizeBytes": 232780,
+          "sha256": "2fcaea46af9539e3273f89e79b6156b7ce73a98f6ad599d70abd62677419df2b",
+          "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUXE0QWxWSlhZM0c5a0VBQVptMGlDQW1CbngyYkVheVFrSGdJVEhwTld5eEpkWFhveUxJN08vSDY4UzNmcjVWQks1UkNNUFloNHBJYitEYkZxU2U3dTNWaGRsalZWV3RBTT0NCnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3OTY1NDMyMDEJZmlsZTp2aWRlby1jYXB0dXJlLTAuMy4wLXdpbmRvd3MteDg2XzY0LnBjcGx1Z2luCWhhc2hlZA0KQVJoNkZCNGtId0tQeHZoeHBLNVBnRGdqM2QycEg4VFpjMUxlWmpKRDVhck9VUUJsSkFXbkEzRVZLczhCa2JLUCtSWVI4NyszRzYvZy9reUFxMHJ0Qmc9PQ0K"
         }
       }
     },
