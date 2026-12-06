@@ -1,16 +1,21 @@
-name: PortCanvas v0.8.6 macOS Update and ReduceMotion Probe
+name: PortCanvas v0.8.6 Final Dual-Arch VM and tmux Proof
 
 on:
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: 'Run ID of the final feat/v0.8.6 macOS native universal artifact'
+        required: true
+        type: string
 
 permissions:
   actions: read
   contents: read
 
 jobs:
-  update-probe-arm64:
+  proof-arm64:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
       PYTHONDONTWRITEBYTECODE: '1'
@@ -18,13 +23,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: Run live v0.8.4->v0.8.5 in-app update probe + v0.8.6 Reduce Motion gate
-        run: bash .github/v086-proof/update_probe.sh
-      - name: Upload probe logs and screenshots
+      - name: Run arm64 Reduce-Motion hard-fail GUI proof + real tmux 3-computer simulation
+        run: bash .github/v086-proof/final_vm_proof.sh arm64 "${{ inputs.artifact_run_id }}" 1
+      - name: Upload arm64 proof screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PortCanvas-v0.8.6-update-probe
-          path: ${{ runner.temp }}/portcanvas-v086-update-probe/
+          name: PortCanvas-v0.8.6-final-proof-arm64
+          path: ${{ runner.temp }}/portcanvas-v086-final-arm64/
+          if-no-files-found: error
+          retention-days: 7
+
+  proof-x86_64:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Run x86_64 Reduce-Motion hard-fail GUI proof
+        run: bash .github/v086-proof/final_vm_proof.sh x86_64 "${{ inputs.artifact_run_id }}" 0
+      - name: Upload x86_64 proof screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PortCanvas-v0.8.6-final-proof-x86_64
+          path: ${{ runner.temp }}/portcanvas-v086-final-x86_64/
           if-no-files-found: error
           retention-days: 7
