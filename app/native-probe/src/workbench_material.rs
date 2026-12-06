@@ -63,6 +63,8 @@ pub struct Controller {
     #[cfg(target_os="macos")] first_draw_acknowledged: Cell<bool>,
     #[cfg(target_os="macos")] native_background: Cell<Option<(u64,[f32;4])>>,
     #[cfg(target_os="macos")] chrome: RefCell<Option<portcanvas_native_probe::macos_window::Chrome>>,
+    #[cfg(target_os="macos")] present_timer: slint::Timer,
+    #[cfg(target_os="macos")] present_committed_at: Cell<Option<Instant>>,
     pixels: RefCell<Option<SharedPixelBuffer<Rgba8Pixel>>>,
     revision: Cell<u64>,
     uploaded: Cell<u64>,
@@ -111,6 +113,8 @@ impl Controller {
             #[cfg(target_os="macos")] first_draw_acknowledged: Cell::new(false),
             #[cfg(target_os="macos")] native_background: Cell::new(None),
     #[cfg(target_os="macos")] chrome: RefCell::new(None),
+            #[cfg(target_os="macos")] present_timer: Default::default(),
+            #[cfg(target_os="macos")] present_committed_at: Cell::new(None),
             pixels: RefCell::new(None),
             revision: Cell::new(0),
             uploaded: Cell::new(0),
@@ -205,6 +209,8 @@ impl Controller {
                     if !render.first_draw_acknowledged.replace(true) {
                         if let Err(error)=portcanvas_native_probe::macos_update::acknowledge_launch(){eprintln!("Update launch acknowledgement: {error:#}");}
                     }
+                    #[cfg(target_os="macos")]
+                    render.schedule_macos_present();
                     if let Some(ui)=render.ui.upgrade() {
                         if ui.get_settings_preparing() {ui.set_settings_preparing(false);ui.window().request_redraw();}
                     }
@@ -384,6 +390,11 @@ impl Controller {
         }
     }
     fn release(&self) {
+        #[cfg(target_os="macos")]
+        {
+            self.present_timer.stop();
+            self.present_committed_at.set(None);
+        }
         if let Some(gpu) = self.gpu.borrow_mut().take() {
             unsafe {
                 gpu.destroy();
@@ -583,10 +594,42 @@ impl Controller {
     pub fn visibility(&self, hidden: bool) {
         if hidden {
             self.reset_monitor();
+            #[cfg(target_os="macos")]
+            {
+                self.present_timer.stop();
+                self.present_committed_at.set(None);
+            }
         }
         if std::env::var_os("PORTCANVAS_WORKBENCH_REPORT").is_some() {
             self.visibility.borrow_mut().push(serde_json::json!({"hidden":hidden,"desktopExpanded":self.ui.upgrade().is_some_and(|ui|ui.get_desktop_expanded()),"sourceUploads":self.uploads.get(),"materialPasses":self.passes.get(),"heartbeatTicks":self.ticks.get()}));
         }
+    }
+    #[cfg(target_os="macos")]
+    fn schedule_macos_present(self: &Rc<Self>) {
+        if self.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
+            self.present_timer.stop();
+            return;
+        }
+        if let Some(at) = self.present_committed_at.take() {
+            if at.elapsed() < Duration::from_millis(250) {
+                return;
+            }
+        }
+        let weak = Rc::downgrade(self);
+        self.present_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(24),
+            move || {
+                let Some(c) = weak.upgrade() else { return };
+                if c.ui.upgrade().is_none_or(|ui| ui.get_native_hidden()) {
+                    return;
+                }
+                if let Some(chrome) = c.chrome.borrow().as_ref() {
+                    c.present_committed_at.set(Some(Instant::now()));
+                    chrome.commit_display();
+                }
+            },
+        );
     }
     #[cfg(target_os="macos")]
     pub fn show_window(&self){if let Some(chrome)=self.chrome.borrow().as_ref(){chrome.show();}}
@@ -594,6 +637,11 @@ impl Controller {
     pub fn hide_window(&self){if let Some(chrome)=self.chrome.borrow().as_ref(){chrome.hide();}}
     pub fn shutdown(&self) {
         self.reset_monitor();
+        #[cfg(target_os="macos")]
+        {
+            self.present_timer.stop();
+            self.present_committed_at.set(None);
+        }
         if let Some(mut os) = self.os.borrow_mut().take() {
             *self.unsubscribe_errors.borrow_mut() = os.close();
         }

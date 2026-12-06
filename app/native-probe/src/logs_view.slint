@@ -11,6 +11,7 @@ component LogSelectionBox inherits CheckBox {
 }
 export component LogsView inherits VerticalBox {
     property <float> split:root.compact?0.32:0.44;
+    property <bool> narrow-filters:!root.compact&&root.width<960px;
     property <bool> has-filters:root.project-index>0||root.day-index>0||root.status-index>0;
     in property <bool> compact;in property <bool> english;in property <bool> enabled;in property <bool> loading;
     in property <[string]> projects;in property <[string]> days;
@@ -23,37 +24,37 @@ export component LogsView inherits VerticalBox {
     pure callback tr(string,bool)->string;
     callback filter(int,int,int,int);callback refresh();callback select(string);callback toggle(string,bool);callback all(bool);callback page(bool);callback remove();callback open();
     padding:0px;spacing:12px;min-width:0px;
-    HorizontalBox {padding:0px;spacing:root.compact?8px:10px;vertical-stretch:0;
+    HorizontalBox {padding:0px;spacing:root.compact?8px:root.narrow-filters?8px:10px;vertical-stretch:0;
         SelectBox {
-            horizontal-stretch:0;preferred-width:root.compact?104px:164px;
+            horizontal-stretch:0;preferred-width:root.compact?104px:root.narrow-filters?124px:156px;
             accessible-label:root.tr("日志来源",root.english);
             model:[root.tr("用户日志",root.english),root.tr("AI 日志",root.english),root.tr("全部日志",root.english)];
             current-index<=>root.origin-index;enabled:root.enabled;
             selected(i)=>{root.origin-index=i;root.project-index=0;root.day-index=0;root.filter(i,0,0,root.status-index);}
         }
         SelectBox {
-            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            horizontal-stretch:0;preferred-width:root.compact?106px:root.narrow-filters?146px:176px;
             accessible-label:root.tr("日志项目",root.english);
             model:root.projects;current-index<=>root.project-index;enabled:root.enabled;
             selected(i)=>{root.project-index=i;root.filter(root.origin-index,i,root.day-index,root.status-index);}
         }
         SelectBox {
-            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            horizontal-stretch:0;preferred-width:root.compact?106px:root.narrow-filters?146px:176px;
             accessible-label:root.tr("日志日期",root.english);
             model:root.days;current-index<=>root.day-index;enabled:root.enabled;
             selected(i)=>{root.day-index=i;root.filter(root.origin-index,root.project-index,i,root.status-index);}
         }
         SelectBox {
-            horizontal-stretch:0;preferred-width:root.compact?106px:184px;
+            horizontal-stretch:0;preferred-width:root.compact?106px:root.narrow-filters?146px:176px;
             accessible-label:root.tr("日志状态",root.english);
             model:[root.tr("全部状态",root.english),root.tr("记录中",root.english),root.tr("命令成功",root.english),root.tr("命令失败",root.english),root.tr("记录中断",root.english),root.tr("写入失败",root.english),root.tr("会话记录",root.english)];
             current-index<=>root.status-index;enabled:root.enabled;
             selected(i)=>{root.status-index=i;root.filter(root.origin-index,root.project-index,root.day-index,i);}
         }
         VerticalLayout {alignment:center;horizontal-stretch:0;
-            ActionButton {text:root.tr("清理所选",root.english);danger:true;icon:@image-url("icons/trash.svg");has-icon:true;enabled:root.enabled&&root.checked>0;clicked=>{root.remove();}}
+            ActionButton {horizontal-stretch:0;min-width:root.english?124px:104px;text:root.tr("清理所选",root.english);danger:true;icon:@image-url("icons/trash.svg");has-icon:true;enabled:root.enabled&&root.checked>0;clicked=>{root.remove();}}
         }
-        Rectangle {background:transparent;horizontal-stretch:1;}
+        Rectangle {background:transparent;horizontal-stretch:1;min-width:0px;}
     }
     if root.notice!="":Text {text:root.notice;color:AppColors.muted;wrap:word-wrap;vertical-stretch:0;}
     if root.error!="":Text {text:root.error;color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}

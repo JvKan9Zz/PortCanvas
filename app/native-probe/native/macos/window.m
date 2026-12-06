@@ -114,6 +114,22 @@ int pc_window_material(void *value,const float *rects,size_t count,int quality,f
 }}
 void pc_window_show(void *value){@autoreleasepool {if(value){NSWindow *window=((__bridge PCChrome*)value).window;[NSApp unhide:nil];if(window.miniaturized)[window deminiaturize:nil];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}}}
 void pc_window_hide(void *value){@autoreleasepool {if(value)[((__bridge PCChrome*)value).window orderOut:nil];}}
+// Layer-backed NSOpenGLView (_NSOpenGLViewBackingLayer) can retain the prior composited
+// frame after an off-display flushBuffer(). Schedule one official main-queue CoreAnimation
+// display commit once the current winit event handler unwinds.
+void pc_window_commit(void *value){@autoreleasepool {
+    if(!value||![NSThread isMainThread])return;
+    PCChrome *state=(__bridge PCChrome*)value;
+    if(!state.window.visible)return;
+    __weak PCChrome *weak=state;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PCChrome *strong=weak;
+        if(!strong||!strong.window.visible)return;
+        [strong.renderer setNeedsDisplay:YES];
+        if(strong.renderer.layer){[strong.renderer.layer setNeedsDisplay];}
+        [CATransaction flush];
+    });
+}}
 void pc_window_close(void *value){@autoreleasepool {PCChrome *state=CFBridgingRelease(value);for(NSView *view in state.panels)[view removeFromSuperview];[state.host removeFromSuperview];state.callback=NULL;state.context=NULL;}}
 int pc_window_cursor(void *raw,float *x,float *y){@autoreleasepool {
     if(![NSThread isMainThread])return 0;NSView *view=(__bridge NSView*)raw;if(!view.window)return 0;

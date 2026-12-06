@@ -498,8 +498,11 @@ slint::slint! {
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
         main-focus:=FocusScope {enabled:root.painted-dialog==0&&root.settings-progress==0&&root.quick-phase==0&&!root.system-busy&&!root.migration-busy&&!root.ai-high-risk-visible;
-            nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.body-top;width:84px;height:parent.height - root.body-top - 16px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                VerticalBox {padding-left:9px;padding-right:9px;padding-top:10px;padding-bottom:10px;spacing:12px;
+            nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?6px:16px;y:root.native-macos?5px:root.body-top;width:root.native-macos?85px:84px;height:root.native-macos?parent.height - 21px:parent.height - root.body-top - 16px;border-radius:root.native-macos?16px:24px;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
+                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:10px;padding-bottom:10px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:12px;
+                    if root.native-macos&&!root.window-is-fullscreen:Rectangle {height:50px;vertical-stretch:0;background:transparent;
+                        Rectangle {x:3px;y:40px;width:parent.width - 6px;height:1px;background:AppColors.edge;}
+                    }
                     Rectangle {height:442px;vertical-stretch:0;background:transparent;
                         nav-pill:=Rectangle {transform-origin:{x:self.width/2,y:self.height/2};transform-scale:root.nav-index==0?nav-devices.press-scale:root.nav-index==1?nav-desktop.press-scale:root.nav-index==2?nav-files.press-scale:root.nav-index==3?nav-logs.press-scale:root.nav-index==4?nav-monitor.press-scale:root.nav-index==5?nav-ai.press-scale:nav-plugins.press-scale;y:root.nav-index*64px;width:parent.width;height:58px;border-radius:16px;background:AppColors.soft;animate y {duration:AppColors.motion?220ms:0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}}
                         VerticalBox {padding:0px;spacing:6px;
@@ -512,22 +515,22 @@ slint::slint! {
                             nav-plugins:=NavButton {text:root.english?"Plugins":"插件";icon:@image-url("icons/plugins.svg");shared-selection:true;selected:root.page==9;enabled:root.can-interact;clicked=>{root.page=9;}}
                         }
                     }
-                    Rectangle {vertical-stretch:1;background:transparent;}
+                    Rectangle {min-height:8px;vertical-stretch:1;background:transparent;}
                     settings-entry:=NavButton {text:root.english?"Settings":"设置";icon:@image-url("icons/settings.svg");selected:root.settings-open;enabled:root.can-interact;clicked=>{root.settings-open=true;}}
                 }
             }
-            header-panel:=MaterialPanel {visible:!root.stage-expanded;x:16px;y:root.native-macos?6px:12px;width:parent.width - 32px;height:46px;border-radius:16px;material:root.material-header;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                HorizontalBox {padding-left:root.native-macos?82px:14px;padding-right:root.custom-caption?8px:10px;padding-top:0px;padding-bottom:0px;spacing:10px;
-                    header-brand:=Rectangle {width:174px;horizontal-stretch:0;background:transparent;
-                        Image {x:0px;y:(parent.height - self.height)/2;source:@image-url("../assets/portcanvas.png");image-fit:contain;width:28px;height:28px;}
-                        Image {x:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:138px;height:30px;}
+            header-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?103px:16px;y:root.native-macos?5px:12px;width:parent.width - (root.native-macos?119px:32px);height:root.native-macos?41px:46px;border-radius:root.native-macos?14px:16px;material:root.material-header;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
+                HorizontalBox {padding-left:14px;padding-right:root.custom-caption?8px:10px;padding-top:0px;padding-bottom:0px;spacing:10px;
+                    header-brand:=Rectangle {width:root.native-macos?164px:174px;horizontal-stretch:0;background:transparent;
+                        Image {x:0px;y:(parent.height - self.height)/2;source:@image-url("../assets/portcanvas.png");image-fit:contain;width:root.native-macos?26px:28px;height:root.native-macos?26px:28px;}
+                        Image {x:root.native-macos?34px:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:root.native-macos?130px:138px;height:root.native-macos?28px:30px;}
                     }
                     if root.update-phase=="available":Rectangle {width:update-button.preferred-width;horizontal-stretch:0;background:transparent;
-                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
+                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
                     }
                     header-drag:=Rectangle {background:transparent;horizontal-stretch:1;}
                     if root.page!=0:Rectangle {width:96px;horizontal-stretch:0;background:transparent;
-                        ActionButton {y:(parent.height - self.height)/2;height:30px;border-radius:9px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
+                        ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
                     }
                     Rectangle {width:header-status.preferred-width;horizontal-stretch:0;background:transparent;
                         header-status:=ConnectionBadge {y:(parent.height - self.height)/2;text:root.tr(root.connection-status,root.english);phase:root.connected?2:root.busy?1:root.error!=""?3:0;}
@@ -540,7 +543,7 @@ slint::slint! {
                     }
                 }
             }
-            work-area:=MaterialPanel {material:root.material-work;active:root.use-material-frame&&!root.stage-expanded;strength:root.bg-material;solid:root.material-solid;x:116px;y:root.body-top;width:parent.width - 132px - root.drawer-space;height:parent.height - root.body-top - 16px;
+            work-area:=MaterialPanel {material:root.material-work;active:root.use-material-frame&&!root.stage-expanded;strength:root.bg-material;solid:root.material-solid;x:root.native-macos?103px:116px;y:root.body-top;width:parent.width - (root.native-macos?119px:132px) - root.drawer-space;height:parent.height - root.body-top - 16px;
                 flat:root.stage-expanded;border-radius:24px;
                 states [expanded when root.stage-expanded:{
                     x:12px;y:root.native-macos?6px:12px;width:parent.width - 24px;height:parent.height - (root.native-macos?18px:24px);border-radius:14px;
