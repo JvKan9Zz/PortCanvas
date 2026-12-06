@@ -5,14 +5,12 @@ out="$RUNNER_TEMP/portcanvas-v086-ab"
 mkdir -p "$out"
 exec > >(tee "$out/ab.log") 2>&1
 
-echo "=== Build arm64 PortCanvasNative (fast opt-level=2, no LTO, 8 codegen units) ==="
-cargo --config 'profile.release.build-override.strip="none"' \
-  --config 'profile.release.lto=false' \
-  --config 'profile.release.codegen-units=8' \
-  --config 'profile.release.opt-level=2' \
-  build --manifest-path app/native-probe/Cargo.toml --locked --features gui --release \
-  --bin PortCanvasNative --target aarch64-apple-darwin
-bin="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/PortCanvasNative"
+echo "=== Build arm64 PortCanvasNative (fast dev no-debuginfo + 32MB main stack) ==="
+RUSTFLAGS="-C link-arg=-Wl,-stack_size,0x2000000" \
+  cargo --config 'profile.dev.debug=0' \
+  build --manifest-path app/native-probe/Cargo.toml --locked --features gui \
+  --bin PortCanvasNative
+bin="$CARGO_TARGET_DIR/debug/PortCanvasNative"
 ls -lh "$bin"
 
 seed_data() {
