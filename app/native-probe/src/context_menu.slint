@@ -1,0 +1,228 @@
+import {AppColors} from "action_button.slint";
+
+export struct ContextMenuItem {
+    id: string,
+    title: string,
+    enabled: bool,
+    separator-before: bool,
+}
+
+// Shared in-window Liquid Glass right-click context menu (Slot 2, fixed 50% opacity).
+export global ContextMenu {
+    in-out property <[ContextMenuItem]> items;
+    in-out property <int> serial: 0;
+    in-out property <int> committed: 0;
+    in-out property <string> chosen-id: "";
+    in-out property <int> highlighted: -1;
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <bool> opened: false;
+    in-out property <bool> dark-backdrop: false;
+
+    public function open(x: length, y: length, entries: [ContextMenuItem]) -> int {
+        ContextMenu.items = entries;
+        ContextMenu.anchor-x = x;
+        ContextMenu.anchor-y = y;
+        ContextMenu.highlighted = -1;
+        ContextMenu.chosen-id = "";
+        ContextMenu.dark-backdrop = false;
+        ContextMenu.serial += 1;
+        ContextMenu.opened = true;
+        return ContextMenu.serial;
+    }
+
+    public function trigger(index: int) {
+        if index >= 0 && index < ContextMenu.items.length && ContextMenu.items[index].enabled {
+            ContextMenu.chosen-id = ContextMenu.items[index].id;
+            ContextMenu.committed = ContextMenu.serial;
+            ContextMenu.opened = false;
+        }
+    }
+
+    public function close() {
+        ContextMenu.opened = false;
+    }
+
+    public function handle-key(text: string) -> bool {
+        if !ContextMenu.opened {
+            return false;
+        }
+        if text == Key.Escape || text == Key.Tab {
+            ContextMenu.close();
+            return true;
+        }
+        if text == Key.DownArrow {
+            if ContextMenu.items.length > 0 {
+                let next = min(ContextMenu.items.length - 1, ContextMenu.highlighted + 1);
+                ContextMenu.highlighted = next;
+            }
+            return true;
+        }
+        if text == Key.UpArrow {
+            if ContextMenu.items.length > 0 {
+                let next = ContextMenu.highlighted <= 0 ? 0 : ContextMenu.highlighted - 1;
+                ContextMenu.highlighted = next;
+            }
+            return true;
+        }
+        if text == Key.Return || text == " " {
+            if ContextMenu.highlighted >= 0 {
+                ContextMenu.trigger(ContextMenu.highlighted);
+            } else {
+                ContextMenu.close();
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+export component ContextMenuHost inherits Rectangle {
+    in property <bool> surface-dark: AppColors.effective-dark;
+    in property <int> page: 0;
+    in property <bool> settings-open: false;
+    in property <int> dialog-kind: 0;
+    in property <bool> hidden: false;
+    changed page => { ContextMenu.close(); }
+    changed settings-open => { ContextMenu.close(); }
+    changed dialog-kind => { ContextMenu.close(); }
+    changed hidden => { if root.hidden { ContextMenu.close(); } }
+    background: transparent;
+    property <bool> opened: ContextMenu.opened;
+    out property <float> phase: root.opened ? 1.0 : 0.0;
+    visible: root.opened;
+    animate phase {
+        duration: AppColors.motion && root.opened ? 120ms : 0ms;
+        easing: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    // Keep focus on the underlying TextInput so its text selection & caret remain 100% intact
+    // for Cut / Copy / Paste / Select All!
+    changed width => { ContextMenu.close(); }
+    changed height => { ContextMenu.close(); }
+
+    property <color> item-ink: AppColors.high-contrast ? AppColors.ink : (root.surface-dark ? #f8fafc : rgb(11, 18, 32));
+    property <color> item-disabled: AppColors.high-contrast ? AppColors.muted : (root.surface-dark ? rgba(219, 228, 240, 0.42) : rgba(71, 85, 105, 0.45));
+    property <color> item-hover: AppColors.high-contrast ? AppColors.soft : (root.surface-dark ? rgba(255, 255, 255, 0.14) : rgba(15, 23, 42, 0.08));
+    property <color> sep-color: AppColors.high-contrast ? AppColors.edge : (root.surface-dark ? rgba(255, 255, 255, 0.14) : rgba(15, 23, 42, 0.10));
+
+    // Dismiss on any click outside the menu.
+    TouchArea {
+        enabled: root.opened;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                ContextMenu.close();
+            }
+        }
+    }
+
+    property <length> menu-w: 158px;
+    property <length> menu-h: list.preferred-height + 10px;
+    property <length> target-x: max(8px, min(ContextMenu.anchor-x + 2px, root.width - root.menu-w - 8px));
+    property <length> target-y: ContextMenu.anchor-y + root.menu-h + 10px > root.height
+        ? max(8px, ContextMenu.anchor-y - root.menu-h - 2px)
+        : max(8px, ContextMenu.anchor-y + 2px);
+    out property <length> menu-x: menu.x;
+    out property <length> menu-y: menu.y;
+    out property <length> menu-width: menu.width;
+    out property <length> menu-height: menu.height;
+
+    // Render directly onto the main framebuffer at fixed 50% Liquid Glass opacity from Frame 1
+    // (no Opacity::need_layer offscreen FBO -> zero opacity ramp/snap, zero shadow pop-in, zero stale cache!).
+    menu:= Rectangle {
+        x: root.target-x;
+        y: root.target-y + (1.0 - root.phase) * 3px;
+        width: root.menu-w;
+        height: root.menu-h;
+        background: transparent;
+
+        // Slot 2: Fixed 50% Liquid Glass floating context menu surface!
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 13px;
+            background: AppColors.inline-glass && !AppColors.high-contrast ? (root.surface-dark ? #070dc201 : #070d4201) : AppColors.surface;
+            border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
+            border-color: AppColors.edge;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : rgba(15, 23, 42, 0.24);
+        }
+
+        menu-keys:= FocusScope {
+            enabled: root.opened;
+            x: 5px;
+            y: 5px;
+            width: parent.width - 10px;
+            height: parent.height - 10px;
+            key-pressed(event) => {
+                if ContextMenu.handle-key(event.text) {
+                    return accept;
+                }
+                return reject;
+            }
+
+            list:= VerticalLayout {
+                padding: 0px;
+                spacing: 2px;
+
+                for item[index] in ContextMenu.items: VerticalLayout {
+                    padding: 0px;
+                    spacing: 2px;
+
+                    if item.separator-before: Rectangle {
+                        height: 5px;
+                        background: transparent;
+                        Rectangle {
+                            x: 6px;
+                            y: 2px;
+                            width: parent.width - 12px;
+                            height: 1px;
+                            background: root.sep-color;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 8px;
+                        background: item.enabled && index == ContextMenu.highlighted
+                            ? root.item-hover : transparent;
+                        accessible-role: button;
+                        accessible-label: item.title;
+                        accessible-enabled: item.enabled;
+                        accessible-action-default => { ContextMenu.trigger(index); }
+
+                        Text {
+                            x: 10px;
+                            y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: item.title;
+                            font-size: 12px;
+                            font-weight: AppColors.medium-weight;
+                            color: item.enabled ? root.item-ink : root.item-disabled;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        row-touch:= TouchArea {
+                            enabled: root.opened && item.enabled;
+                            mouse-cursor: MouseCursor.pointer;
+                            changed has-hover => {
+                                if self.has-hover {
+                                    ContextMenu.highlighted = index;
+                                } else if ContextMenu.highlighted == index {
+                                    ContextMenu.highlighted = -1;
+                                }
+                            }
+                            clicked => {
+                                ContextMenu.trigger(index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

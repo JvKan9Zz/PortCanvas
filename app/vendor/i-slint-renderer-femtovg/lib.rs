@@ -39,6 +39,197 @@ thread_local! {
     static FIRST_LAYER_BLUR: Cell<f32> = const { Cell::new(0.) };
     static BACKDROP_REVISION: Pin<Box<i_slint_core::properties::Property<u64>>> =
         Box::pin(Default::default());
+    static BLUR_LAYER_PAINT_REV: Cell<u64> = const { Cell::new(0) };
+    static LIQUID_GLASS_SLOTS: RefCell<Vec<Option<LiquidGlassSurface>>> = const { RefCell::new(Vec::new()) };
+    static LIQUID_GLASS_PROBE_RESULT: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
+    #[cfg(feature = "opengl")]
+    static ACTIVE_OPENGL_RECLAIM: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+
+#[cfg(feature = "opengl")]
+pub(crate) fn register_opengl_reclaim(hook: Box<dyn Fn() -> bool>) {
+    ACTIVE_OPENGL_RECLAIM.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(feature = "opengl")]
+pub(crate) fn clear_opengl_reclaim() {
+    ACTIVE_OPENGL_RECLAIM.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Monotonic counter incremented whenever a blurred backdrop Layer (`blur > 0`) actually repaints.
+pub fn blur_layer_paint_revision() -> u64 {
+    BLUR_LAYER_PAINT_REV.with(Cell::get)
+}
+
+/// Sentinel color prefix recognized by FemtoVG's `draw_rectangle` to trigger an inline
+/// Z-order GPU Liquid Glass pass at that exact element's transformed screen bounds.
+/// Use `rgba(7, 13, slot_id, 1 / 255)` in Slint, or encode per-command foreground polarity
+/// in the blue channel (`slot_id | 0x40` for dark ink, `slot_id | 0xC0` for light ink) so
+/// distinct surfaces sharing a GPU backdrop slot (e.g. dark header + light work on Slot 0,
+/// or ColorPicker + ContextMenu on Slot 2) each receive matching fallback contrast.
+pub const LIQUID_GLASS_MARKER_R: u8 = 7;
+pub const LIQUID_GLASS_MARKER_G: u8 = 13;
+pub const LIQUID_GLASS_MARKER_A: u8 = 1;
+pub const LIQUID_GLASS_SLOT_MASK: u8 = 0x3F;
+pub const LIQUID_GLASS_INK_OVERRIDE_BIT: u8 = 0x40;
+pub const LIQUID_GLASS_INK_LIGHT_BIT: u8 = 0x80;
+
+/// Decodes a Liquid Glass sentinel RGBA color into `(slot_id, Option<ink_is_light>)`.
+#[inline]
+pub fn decode_liquid_glass_sentinel(r: u8, g: u8, b: u8, a: u8) -> Option<(usize, Option<bool>)> {
+    if r != LIQUID_GLASS_MARKER_R || g != LIQUID_GLASS_MARKER_G || a != LIQUID_GLASS_MARKER_A {
+        return None;
+    }
+    let slot = (b & LIQUID_GLASS_SLOT_MASK) as usize;
+    let ink_override = if (b & LIQUID_GLASS_INK_OVERRIDE_BIT) != 0 {
+        Some((b & LIQUID_GLASS_INK_LIGHT_BIT) != 0)
+    } else {
+        None
+    };
+    Some((slot, ink_override))
+}
+
+#[cfg(test)]
+mod sentinel_tests {
+    use super::decode_liquid_glass_sentinel;
+
+    #[test]
+    fn shared_slot_sentinel_decodes_per_command_ink_polarity() {
+        // Legacy callers without override bit inherit slot default.
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x00, 1), Some((0, None)));
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x02, 1), Some((2, None)));
+        // Shared Slot 0: dark header (#070dc001) vs light work (#070d4001).
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC0, 1), Some((0, Some(true))));
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x40, 1), Some((0, Some(false))));
+        // Shared Slot 2: light ColorPicker (#070d4201) vs dark-backdrop ContextMenu (#070dc201).
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x42, 1), Some((2, Some(false))));
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC2, 1), Some((2, Some(true))));
+        // Non-sentinel colors are ignored.
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC0, 2), None);
+        assert_eq!(decode_liquid_glass_sentinel(8, 13, 0xC0, 1), None);
+    }
+}
+
+/// Per-slot optical configuration registered before rendering a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct LiquidGlassSurface {
+    pub corner_radius: f32,
+    pub shadow_pad: f32,
+    pub opacity: f32,       // 0.0 .. 1.0
+    pub quality: i32,       // 0 = Perf, 1 = Balanced, 2 = Full
+    pub backdrop_kind: i32, // 0 = Wallpaper, 1 = LiveUI readability guardrail
+    pub press_boost: f32,   // 1.0 resting, >1.0 pressed/sliding swell
+    pub clarity_morph: f32, // 0.0 resting .. 1.0 active crystal morph
+    pub dispersion: f32,    // 0.0 resting, ~0.06..0.09 active morph
+    pub tint: [f32; 3],
+    pub legacy_v086: bool,
+    pub clip_to_scissor: bool,
+    /// Optional local logical cutout [cx, cy, w, h, radius, alpha] relative to this surface's
+    /// top-left corner, punching through an outer frosted bar for a sliding crystal bubble.
+    pub cutout_local: Option<[f32; 6]>,
+    /// Backdrop cache channel: 0 = live dynamic, 1 = shared full-window wallpaper cache,
+    /// 2 = settled secondary overlay sub-rect cache.
+    pub cache_slot: u8,
+    /// Content revision key for cached backdrop channels (0 disables caching).
+    pub backdrop_cache_key: u64,
+    /// Enable GL_TIME_ELAPSED queries for live GPU telemetry HUDs (false in production app).
+    pub measure_gpu_time: bool,
+    /// Whether foreground text on this surface currently expects a dark backdrop (light/white ink).
+    pub ink_is_light: bool,
+}
+
+/// Registers the frame's inline Liquid Glass slots (indexed by sentinel color B channel 0..255).
+/// Reuses the thread-local slot vector capacity to avoid per-frame heap allocations.
+pub fn set_liquid_glass_surfaces(slots: impl AsRef<[Option<LiquidGlassSurface>]>) {
+    LIQUID_GLASS_SLOTS.with(|table| {
+        let mut table = table.borrow_mut();
+        table.clear();
+        table.extend_from_slice(slots.as_ref());
+    });
+}
+
+pub fn clear_liquid_glass_surfaces() {
+    LIQUID_GLASS_SLOTS.with(|table| table.borrow_mut().clear());
+}
+
+/// Releases cached backdrop & scratch textures immediately on the active OpenGL context if
+/// available (e.g. when the window is minimized/occluded with zero further frames), falling back
+/// to deferred reclaim on the next render tick if the context is currently unavailable.
+pub fn reclaim_liquid_glass_caches() {
+    #[cfg(feature = "opengl")]
+    {
+        let reclaimed_now = ACTIVE_OPENGL_RECLAIM.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|hook| hook())
+        });
+        if !reclaimed_now {
+            femtovg::renderer::OpenGl::request_liquid_glass_reclaim();
+        }
+    }
+}
+
+/// Signals the OpenGL Liquid Glass engine to immediately release the Settings overlay cache
+/// on the next render tick (e.g. on the exact frame Settings closes).
+pub fn reclaim_overlay_caches() {
+    #[cfg(feature = "opengl")]
+    {
+        femtovg::renderer::OpenGl::request_overlay_reclaim();
+    }
+}
+
+/// Returns whether the active FemtoVG graphics context passed the GL 3.3 / GLES 3.0 & shader
+/// initialization probe for inline GPU Liquid Glass.
+pub fn probe_liquid_glass_ready() -> Result<(), String> {
+    LIQUID_GLASS_PROBE_RESULT.with(|r| {
+        r.borrow()
+            .clone()
+            .unwrap_or_else(|| Err("Graphics context not probed yet".to_owned()))
+    })
+}
+
+/// Non-consuming check whether any inline Liquid Glass capture blit failed.
+pub fn has_liquid_glass_capture_failed() -> bool {
+    #[cfg(feature = "opengl")]
+    {
+        femtovg::renderer::OpenGl::has_liquid_glass_capture_failed()
+    }
+    #[cfg(not(feature = "opengl"))]
+    {
+        false
+    }
+}
+
+/// Returns `true` (and resets the flag) if any inline Liquid Glass capture blit failed.
+pub fn take_liquid_glass_capture_failed() -> bool {
+    #[cfg(feature = "opengl")]
+    {
+        femtovg::renderer::OpenGl::take_liquid_glass_capture_failed()
+    }
+    #[cfg(not(feature = "opengl"))]
+    {
+        false
+    }
+}
+
+pub fn liquid_glass_stats() -> femtovg::LiquidGlassStats {
+    #[cfg(feature = "opengl")]
+    {
+        femtovg::renderer::OpenGl::last_liquid_glass_stats()
+    }
+    #[cfg(not(feature = "opengl"))]
+    {
+        femtovg::LiquidGlassStats::default()
+    }
+}
+
+pub fn liquid_glass_driver() -> String {
+    #[cfg(feature = "opengl")]
+    {
+        femtovg::renderer::OpenGl::last_liquid_glass_driver()
+    }
+    #[cfg(not(feature = "opengl"))]
+    {
+        String::new()
+    }
 }
 
 /// From BeforeRendering, blur the first explicitly cached Layer in this frame.
@@ -127,6 +318,8 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     canvas: RefCell<Option<CanvasRc<B::Renderer>>>,
     graphics_cache: itemrenderer::ItemGraphicsCache<B::Renderer>,
     texture_cache: RefCell<images::TextureCache<B::Renderer>>,
+    // Tracked transient Opacity::need_layer items: (opacity_item, enclosing_cached_parent_layer, idle_frames)
+    active_opacity_layers: RefCell<Vec<(ItemRc, Option<ItemRc>, u8)>>,
     rendering_metrics_collector: RefCell<Option<Rc<RenderingMetricsCollector>>>,
     rendering_first_time: Cell<bool>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
@@ -218,6 +411,12 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     femtovg_canvas.translate(translation.0, translation.1);
                 }
 
+                {
+                    let mut femtovg_canvas = canvas.borrow_mut();
+                    let probe = femtovg_canvas.probe_liquid_glass();
+                    LIQUID_GLASS_PROBE_RESULT.with(|r| *r.borrow_mut() = Some(probe));
+                }
+
                 if let Some(notifier_fn) = self.rendering_notifier.borrow_mut().as_mut() {
                     let mut femtovg_canvas = canvas.borrow_mut();
                     // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
@@ -286,6 +485,42 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
 
                 let commands = canvas.borrow_mut().flush_to_surface(surface.render_surface());
                 self.graphics_backend.submit_commands(commands);
+
+                // Release genuinely hidden/unmounted Opacity::need_layer offscreen textures while
+                // keeping nested Opacity layers alive whenever their enclosing cached parent Layer
+                // (`blur-workbench`) hit cache this frame (zero thrashing across long Settings sessions!).
+                let (visited_layers, hit_cached_layers) = item_renderer.take_layer_gc_state();
+                {
+                    let mut tracked = self.active_opacity_layers.borrow_mut();
+                    let mut next_tracked = Vec::with_capacity(tracked.len().max(visited_layers.len()));
+                    for (item, parent_layer, idle) in tracked.drain(..) {
+                        if let Some((_, new_parent)) =
+                            visited_layers.iter().find(|(cur, _)| cur == &item)
+                        {
+                            next_tracked.push((item, new_parent.clone(), 0));
+                        } else if idle == 0
+                            && parent_layer
+                                .as_ref()
+                                .is_some_and(|p| hit_cached_layers.iter().any(|hit| hit == p))
+                        {
+                            // Parent cached layer hit cache AND this nested Opacity layer was still
+                            // live (`idle == 0`) on the last frame its parent rendered — keep alive!
+                            // (If the parent redrew without it earlier, `idle >= 1` so cache hits
+                            // do NOT reset its grace counter and it releases cleanly!)
+                            next_tracked.push((item, parent_layer, 0));
+                        } else if idle + 1 >= 2 {
+                            self.graphics_cache.release(&item);
+                        } else {
+                            next_tracked.push((item, parent_layer, idle + 1));
+                        }
+                    }
+                    for (cur, parent_layer) in visited_layers {
+                        if !next_tracked.iter().any(|(existing, _, _)| existing == &cur) {
+                            next_tracked.push((cur, parent_layer, 0));
+                        }
+                    }
+                    *tracked = next_tracked;
+                }
 
                 // Delete any images and layer images (and their FBOs) before making the context not current anymore, to
                 // avoid GPU memory leaks.
@@ -421,6 +656,7 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
             .with_graphics_api(|_| {
                 self.graphics_cache.clear_all();
                 self.texture_cache.borrow_mut().clear();
+                self.active_opacity_layers.borrow_mut().clear();
             })
             .ok();
     }
@@ -508,6 +744,7 @@ impl<B: GraphicsBackend> FemtoVGRendererExt for FemtoVGRenderer<B> {
             canvas: RefCell::new(None),
             graphics_cache: Default::default(),
             texture_cache: Default::default(),
+            active_opacity_layers: Default::default(),
             rendering_metrics_collector: Default::default(),
             rendering_first_time: Cell::new(true),
             graphics_backend: B::new_suspended(),
@@ -529,6 +766,8 @@ impl<B: GraphicsBackend> FemtoVGRendererExt for FemtoVGRenderer<B> {
 
             self.graphics_cache.clear_all();
             self.texture_cache.borrow_mut().clear();
+            self.active_opacity_layers.borrow_mut().clear();
+            LIQUID_GLASS_PROBE_RESULT.with(|r| *r.borrow_mut() = None);
         })?;
 
         if let Some(canvas) = self.canvas.borrow_mut().take() {

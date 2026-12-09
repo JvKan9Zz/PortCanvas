@@ -60,6 +60,8 @@ pub struct Controller {
     pending: Pending,
     material: Rc<crate::workbench_material::Controller>,
     saved: RefCell<Option<Canvas>>,
+    saved_crop: Cell<Option<Crop>>,
+    last_window_size: Cell<(u32, u32)>,
     draft: RefCell<Option<Draft>>,
     drag: Cell<Option<(f64, f64, Crop, Option<usize>)>>,
     timer: slint::Timer,
@@ -85,20 +87,21 @@ fn asset(
     path: PathBuf,
     video: bool,
     crop: Option<Crop>,
+    max_edge: u32,
     volume: u8,
     cancel: &CancellationToken,
 ) -> Result<Asset> {
     if !video {
         return Ok(Asset::Still(
-            background_image::load(&path, crop, if crop.is_some() { 4096 } else { 2048 })
+            background_image::load(&path, crop, max_edge)
                 .context("图片无法读取，请选择其他图片。")?,
         ));
     }
-    let player = Playback::open(path, volume, false);
+    let player = Playback::open_wallpaper(path, volume, false);
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         ensure!(!cancel.is_cancelled(), "已取消背景导入。");
-        if player.read(|s| s.frame.is_some()) {
+        if player.read(|s| s.sequence != 0) {
             return Ok(Asset::Video(player));
         }
         if let Some(error) = player.read(|s| s.error.clone()) {
@@ -125,16 +128,16 @@ fn canvas(asset: Asset, path: PathBuf) -> Canvas {
             }
         }
         Asset::Video(player) => {
-            let (sequence, f) = player.read(|s| (s.sequence, s.frame.clone().unwrap()));
-            let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&f.rgba, f.width, f.height);
+            let (sequence, pixels) = player.read(|s| (s.sequence, s.shared_pixels().unwrap()));
+            let (width, height) = (pixels.width(), pixels.height());
             let image = slint::Image::from_rgba8(pixels.clone());
             Canvas {
                 image,
                 pixels,
                 sequence,
                 player: Some(player),
-                width: f.width,
-                height: f.height,
+                width,
+                height,
                 path,
                 video: true,
             }
@@ -159,6 +162,8 @@ impl Controller {
             pending: Arc::new(Mutex::new(None)),
             material,
             saved: RefCell::new(None),
+            saved_crop: Cell::new(None),
+            last_window_size: Cell::new((0, 0)),
             draft: RefCell::new(None),
             drag: Cell::new(None),
             timer: slint::Timer::default(),
@@ -419,7 +424,7 @@ impl Controller {
                 }
                 Ok(())
             })?;
-            let media = asset(source.path.clone(), video, None, 0, &cancel)?;
+            let media = asset(source.path.clone(), video, None, 2048, 0, &cancel)?;
             Ok(Ready {
                 asset: Some(media),
                 path: Some(source.path.clone()),
@@ -492,18 +497,27 @@ impl Controller {
             ui.set_bg_volume(p.background_volume as f32);
 
             let media = ready.asset.map(|a| canvas(a, ready.path.unwrap()));
-            ui.set_bg_video(media.as_ref().is_some_and(|m|m.video));
-            let video = media.as_ref().is_some_and(|a| a.video);
-            let crop = if video { p.background_crop } else { None }.unwrap_or(Crop {
+            ui.set_bg_video(media.as_ref().is_some_and(|m| m.video));
+            self.saved_crop.set(p.background_crop);
+            let win = ui.window().size();
+            self.last_window_size.set((win.width, win.height));
+            let raw_crop = p.background_crop.unwrap_or(Crop {
                 x: 0.,
                 y: 0.,
                 width: 1.,
                 height: 1.,
             });
-            ui.set_bg_saved_crop_x(crop.x as f32);
-            ui.set_bg_saved_crop_y(crop.y as f32);
-            ui.set_bg_saved_crop_width(crop.width as f32);
-            ui.set_bg_saved_crop_height(crop.height as f32);
+            let crop = match &media {
+                Some(a) if a.width > 0 && a.height > 0 && win.width > 0 && win.height > 0 => {
+                    geometry::adapt_to_window(
+                        a.width as f64 / a.height as f64,
+                        win.width as f64 / win.height as f64,
+                        raw_crop,
+                    )
+                }
+                _ => raw_crop,
+            };
+            set_saved_crop(&ui, crop);
             if let Some(a) = &media {
                 self.material.publish(a.pixels.clone());
                 ui.set_bg_width(a.width as i32);
@@ -529,14 +543,14 @@ impl Controller {
         for data in [&self.saved] {
             if let Some(c) = data.borrow_mut().as_mut() {
                 if c.video && c.player.is_none() && c.path.exists() {
-                    c.player = Some(Playback::open(c.path.clone(), volume, true));
+                    c.player = Some(Playback::open_wallpaper(c.path.clone(), volume, true));
                     c.sequence = 0;
                 }
             }
         }
         if let Some(d) = self.draft.borrow_mut().as_mut() {
             if d.canvas.video && d.canvas.player.is_none() && d.source.path.exists() {
-                d.canvas.player = Some(Playback::open(d.source.path.clone(), 0, true));
+                d.canvas.player = Some(Playback::open_wallpaper(d.source.path.clone(), 0, true));
                 d.canvas.sequence = 0;
             }
         }
@@ -704,9 +718,9 @@ impl Controller {
             };
             if let Some(c) = c {
                 if let Some(p) = &c.player {
-                    let (frame, sequence, error, fatal) = p.read(|s| {
+                    let (pixels, sequence, error, fatal) = p.read(|s| {
                         (
-                            s.frame.clone(),
+                            (s.sequence != c.sequence).then(|| s.shared_pixels()).flatten(),
                             s.sequence,
                             s.error.clone().or(s.audio_error.clone()),
                             s.error.is_some(),
@@ -730,20 +744,44 @@ impl Controller {
                         c.player.take();
                     }
                     if sequence != c.sequence {
-                        if let Some(f) = frame {
+                        if let Some(pixels) = pixels {
                             c.sequence = sequence;
-                            c.width = f.width;
-                            c.height = f.height;
-                            c.pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&f.rgba, f.width, f.height);
-                            c.image = slint::Image::from_rgba8(c.pixels.clone());
+                            let (width, height) = (pixels.width(), pixels.height());
+                            let resized = (c.width, c.height) != (width, height);
+                            c.width = width;
+                            c.height = height;
+                            let old_pixels = std::mem::replace(&mut c.pixels, pixels);
                             if preview {
+                                c.image = slint::Image::from_rgba8(c.pixels.clone());
                                 ui.set_bg_preview(c.image.clone());
-                                ui.set_bg_preview_width(f.width as i32);
-                                ui.set_bg_preview_height(f.height as i32);
+                                if resized {
+                                    ui.set_bg_preview_width(width as i32);
+                                    ui.set_bg_preview_height(height as i32);
+                                }
                             } else {
+                                if resized {
+                                    ui.set_bg_width(width as i32);
+                                    ui.set_bg_height(height as i32);
+                                    let win = ui.window().size();
+                                    if width > 0 && height > 0 && win.width > 0 && win.height > 0 {
+                                        let raw = self.saved_crop.get().unwrap_or(Crop {
+                                            x: 0.,
+                                            y: 0.,
+                                            width: 1.,
+                                            height: 1.,
+                                        });
+                                        let adapted = geometry::adapt_to_window(
+                                            width as f64 / height as f64,
+                                            win.width as f64 / win.height as f64,
+                                            raw,
+                                        );
+                                        set_saved_crop(&ui, adapted);
+                                    }
+                                }
                                 self.material.publish(c.pixels.clone());
-                                ui.set_bg_width(f.width as i32);
-                                ui.set_bg_height(f.height as i32);
+                            }
+                            if let Some(p) = &c.player {
+                                p.recycle_pixels(old_pixels);
                             }
                             self.uploads.set(self.uploads.get() + 1);
                         }
@@ -763,6 +801,37 @@ impl Controller {
                 .is_some_and(|d| d.canvas.player.is_some())
         {
             self.timer.stop();
+        }
+    }
+    /// Dynamically adapts saved background crop (and open crop draft ratio) when the window
+    /// switches between non-fullscreen, maximized, fullscreen (F11), or any aspect ratio.
+    pub fn sync_window_size(&self, width: u32, height: u32) {
+        if width == 0 || height == 0 || self.last_window_size.get() == (width, height) {
+            return;
+        }
+        self.last_window_size.set((width, height));
+        let Some(ui) = self.ui.upgrade() else { return };
+        let win_aspect = width as f64 / height as f64;
+        if let Some(c) = self.saved.borrow().as_ref() {
+            if c.width > 0 && c.height > 0 {
+                let raw = self.saved_crop.get().unwrap_or(Crop {
+                    x: 0.,
+                    y: 0.,
+                    width: 1.,
+                    height: 1.,
+                });
+                let adapted =
+                    geometry::adapt_to_window(c.width as f64 / c.height as f64, win_aspect, raw);
+                set_saved_crop(&ui, adapted);
+            }
+        }
+        if let Some(d) = self.draft.borrow_mut().as_mut() {
+            if d.canvas.width > 0 && d.canvas.height > 0 {
+                let src_aspect = d.canvas.width as f64 / d.canvas.height as f64;
+                d.ratio = win_aspect / src_aspect;
+                d.crop = geometry::adapt_to_window(src_aspect, win_aspect, d.crop);
+                set_crop(&ui, d.crop);
+            }
         }
     }
     pub fn flush(&self) {
@@ -791,6 +860,12 @@ fn set_crop(ui: &Workbench, c: Crop) {
     ui.set_bg_crop_width(c.width as f32);
     ui.set_bg_crop_height(c.height as f32);
 }
+fn set_saved_crop(ui: &Workbench, c: Crop) {
+    ui.set_bg_saved_crop_x(c.x as f32);
+    ui.set_bg_saved_crop_y(c.y as f32);
+    ui.set_bg_saved_crop_width(c.width as f32);
+    ui.set_bg_saved_crop_height(c.height as f32);
+}
 fn saved(s: &Services, cancel: &CancellationToken) -> Result<Ready> {
     let store = s.preferences.lock().unwrap();
     let p = store.read()?;
@@ -799,14 +874,14 @@ fn saved(s: &Services, cancel: &CancellationToken) -> Result<Ready> {
     let media = path
         .as_ref()
         .map(|path| {
+            // Load full source frame (crop = None) for both still images and videos so
+            // switching between non-fullscreen and fullscreen/other window aspect ratios
+            // dynamically re-frames around the saved focal point without double-cropping.
             asset(
                 path.clone(),
                 p.background_video.is_some(),
-                if p.background_video.is_some() {
-                    None
-                } else {
-                    p.background_crop
-                },
+                None,
+                2560,
                 p.background_volume,
                 cancel,
             )

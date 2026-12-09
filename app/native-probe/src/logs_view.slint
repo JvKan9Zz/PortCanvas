@@ -3,6 +3,7 @@ import {CheckBox} from "check_box.slint";
 import {VerticalBox,HorizontalBox,ListView,ScrollView} from "std-widgets.slint";
 import {SelectBox} from "select_box.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {ContextMenu} from "context_menu.slint";
 export struct LogRow {id:string,command:string,context:string,status:string,tone:int,removable:bool,checked:bool,selected:bool}
 export struct LogFact {label:string,value:string}
 component LogSelectionBox inherits CheckBox {
@@ -95,12 +96,12 @@ export component LogsView inherits VerticalBox {
                     }
                 }
                 if root.rows.length>0:ListView {vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                    for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;animate background {duration:AppColors.motion?150ms:0ms;}
+                    for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
                         LogSelectionBox {x:12px;y:10px;width:24px;selected:record.checked;enabled:root.enabled&&record.removable;accessible-label:root.tr("选择日志 "+record.command,root.english);toggled=>{root.toggle(record.id,self.checked);}}
                         VerticalBox {x:42px;y:12px;width:parent.width - 58px;height:parent.height - 24px;padding:0px;spacing:6px;
                             Text {text:record.command;color:AppColors.ink;font-size:13px;overflow:elide;vertical-stretch:0;}
                             Text {text:record.context;color:AppColors.muted;font-size:11px;overflow:elide;vertical-stretch:0;}
-                            Rectangle {property <color> tone:record.tone==1?(AppColors.dark?#a9dcc3:#35745b):record.tone==2?AppColors.danger:record.tone==3?(AppColors.dark?#f0d49a:#89651f):AppColors.muted;width:status-label.preferred-width+12px;horizontal-stretch:0;height:20px;vertical-stretch:0;border-radius:5px;background:self.tone.with-alpha(0.08);
+                            Rectangle {property <color> tone:record.tone==1?(AppColors.effective-dark?#a9dcc3:#35745b):record.tone==2?AppColors.danger:record.tone==3?(AppColors.effective-dark?#f0d49a:#89651f):AppColors.muted;width:status-label.preferred-width+12px;horizontal-stretch:0;height:20px;vertical-stretch:0;border-radius:5px;background:self.tone.with-alpha(0.08);
                                 status-label:=Text {x:6px;width:parent.width - 12px;height:parent.height;text:record.status;font-size:11px;color:parent.tone;vertical-alignment:center;}
                             }
                         }
@@ -147,13 +148,32 @@ export component LogsView inherits VerticalBox {
                         if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
                         Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 170px);vertical-stretch:0;
                             output-scroll:=ScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                                ContextMenuArea {
-                                    width:output-scroll.viewport-width;height:output-scroll.viewport-height;
-                                    Menu {
-                                        MenuItem {title:AppColors.english?"Copy":"复制";enabled:!root.output.is-empty;activated=>{if raw.cursor-position_byte-offset==raw.anchor-position-byte-offset{raw.select-all();raw.copy();raw.clear-selection();}else{raw.copy();}}}
-                                        MenuItem {title:AppColors.english?"Select All":"全选";enabled:!root.output.is-empty;activated=>{raw.focus();raw.select-all();}}
+                                property <int> ctx-ticket:-1;
+                                property <int> ctx-delivery:ContextMenu.committed;
+                                changed ctx-delivery=>{
+                                    if self.ctx-ticket==ContextMenu.committed {
+                                        if ContextMenu.chosen-id=="copy" {if raw.cursor-position_byte-offset==raw.anchor-position-byte-offset{raw.select-all();raw.copy();raw.clear-selection();}else{raw.copy();}}
+                                        else if ContextMenu.chosen-id=="select-all" {raw.focus();raw.select-all();}
                                     }
-                                    raw:=TextInput {width:parent.width;height:parent.height;text:root.output;read-only:true;single-line:false;wrap:no-wrap;color:#e6e8ec;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:#e6e8ec;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);}
+                                }
+                                TouchArea {
+                                    width:output-scroll.viewport-width;height:output-scroll.viewport-height;
+                                    enabled:root.enabled&&!root.output.is-empty;
+                                    pointer-event(event)=>{
+                                        if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right {
+                                            if !raw.has-focus {raw.focus();}
+                                            output-scroll.ctx-ticket=ContextMenu.open(
+                                                self.absolute-position.x + self.mouse-x,
+                                                self.absolute-position.y + self.mouse-y,
+                                                [
+                                                    {id:"copy",title:AppColors.english?"Copy":"复制",enabled:!root.output.is-empty,separator-before:false},
+                                                    {id:"select-all",title:AppColors.english?"Select All":"全选",enabled:!root.output.is-empty,separator-before:false},
+                                                ]
+                                            );
+                                            ContextMenu.dark-backdrop=true;
+                                        }
+                                    }
+                                    raw:=TextInput {width:parent.width;height:parent.height;text:root.output;enabled:root.enabled;read-only:true;single-line:false;wrap:no-wrap;color:#e6e8ec;selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:#e6e8ec;font-family:"Consolas";font-size:12px;accessible-label:root.tr("日志原文",root.english);key-pressed(event)=>{if ContextMenu.handle-key(event.text){return accept;}return reject;}}
                                 }
                             }
                         }

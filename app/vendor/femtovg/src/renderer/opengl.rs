@@ -32,6 +32,8 @@ use framebuffer::Framebuffer;
 mod uniform_array;
 use uniform_array::UniformArray;
 
+mod liquid_glass;
+
 /// Represents an OpenGL renderer.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
@@ -53,6 +55,9 @@ pub struct OpenGl {
     context: Rc<glow::Context>,
     screen_target: Option<Framebuffer>,
     current_render_target: RenderTarget,
+    liquid_glass: Option<liquid_glass::LiquidGlassEngine>,
+    liquid_glass_init_failed: bool,
+    liquid_glass_error: Option<String>,
 }
 
 impl OpenGl {
@@ -205,6 +210,9 @@ impl OpenGl {
             context,
             screen_target: None,
             current_render_target: RenderTarget::Screen,
+            liquid_glass: None,
+            liquid_glass_init_failed: false,
+            liquid_glass_error: None,
         };
 
         unsafe {
@@ -220,6 +228,83 @@ impl OpenGl {
     /// Checks if the renderer is using OpenGL ES.
     pub fn is_opengles(&self) -> bool {
         self.is_opengles_2_0
+    }
+
+    /// Returns telemetry counters for the most recently rendered inline Liquid Glass frame.
+    pub fn last_liquid_glass_stats() -> super::LiquidGlassStats {
+        liquid_glass::last_liquid_glass_stats()
+    }
+
+    /// Returns the OpenGL driver string captured by the inline Liquid Glass engine.
+    pub fn last_liquid_glass_driver() -> String {
+        liquid_glass::last_liquid_glass_driver()
+    }
+
+    /// Signals the inline Liquid Glass engine to shrink all cached backdrop/scratch textures
+    /// to 0x0 on the next render tick (e.g. when the window is minimized/hidden).
+    pub fn request_liquid_glass_reclaim() {
+        liquid_glass::request_liquid_glass_reclaim();
+    }
+
+    /// Signals the inline Liquid Glass engine to immediately release the Settings overlay cache
+    /// on the next render tick (e.g. right on the frame Settings closes).
+    pub fn request_overlay_reclaim() {
+        liquid_glass::request_overlay_reclaim();
+    }
+
+    /// Non-consuming check whether any inline Liquid Glass backdrop capture failed during rendering.
+    pub fn has_liquid_glass_capture_failed() -> bool {
+        liquid_glass::has_capture_failed()
+    }
+
+    /// Returns `true` (and clears the flag) if any inline Liquid Glass backdrop capture failed
+    /// so the host app can immediately switch to non-inline basic material & ink polarity.
+    pub fn take_liquid_glass_capture_failed() -> bool {
+        liquid_glass::take_capture_failed()
+    }
+
+    fn ensure_liquid_glass(&mut self) -> Result<&mut liquid_glass::LiquidGlassEngine, String> {
+        if self.liquid_glass.is_none() {
+            if self.liquid_glass_init_failed {
+                return Err(self
+                    .liquid_glass_error
+                    .clone()
+                    .unwrap_or_else(|| "Liquid Glass unavailable".to_owned()));
+            }
+            let ver = self.context.version();
+            let supported = !self.is_opengles_2_0
+                && if ver.is_embedded {
+                    ver.major >= 3
+                } else {
+                    ver.major > 3 || (ver.major == 3 && ver.minor >= 3)
+                };
+            if !supported {
+                let err = format!(
+                    "OpenGL context {}.{} ({}) lacks GL 3.3 / GLES 3.0 required for Liquid Glass",
+                    ver.major,
+                    ver.minor,
+                    if ver.is_embedded { "ES" } else { "Core/Compat" }
+                );
+                self.liquid_glass_init_failed = true;
+                self.liquid_glass_error = Some(err.clone());
+                return Err(err);
+            }
+            match unsafe { liquid_glass::LiquidGlassEngine::new(&self.context) } {
+                Ok(mut engine) => {
+                    engine.begin_frame();
+                    self.liquid_glass = Some(engine);
+                }
+                Err(err) => {
+                    if self.debug {
+                        eprintln!("FemtoVG LiquidGlass init failed: {err}");
+                    }
+                    self.liquid_glass_init_failed = true;
+                    self.liquid_glass_error = Some(err.clone());
+                    return Err(err);
+                }
+            }
+        }
+        Ok(self.liquid_glass.as_mut().unwrap())
     }
 
     fn check_error(&self, label: &str) {
@@ -580,11 +665,55 @@ impl OpenGl {
         sigma: f32,
     ) {
         let original_render_target = self.current_render_target;
+        let source_id = cmd.image.unwrap();
+        let source_image_info = images.get(source_id).unwrap().info();
+        let target_image_info = images.get(target_image).unwrap().info();
+
+        // Fast GPU Dual-Kawase path for large backdrop layers (`blur-workbench`):
+        // ~7.4x fewer texture fetches and ZERO temporary full-res texture allocation!
+        if !self.is_opengles_2_0
+            && sigma >= 1.5
+            && source_image_info.width() >= 256
+            && source_image_info.height() >= 256
+            && self.ensure_liquid_glass().is_ok()
+        {
+            if let (Some(engine), Some(src_tex), Some(dst_tex)) = (
+                self.liquid_glass.as_mut(),
+                images.get(source_id).map(GlTexture::id),
+                images.get(target_image).map(GlTexture::id),
+            ) {
+                unsafe {
+                    engine.blur_texture(
+                        src_tex,
+                        (source_image_info.width() as u32, source_image_info.height() as u32),
+                        dst_tex,
+                        (target_image_info.width() as u32, target_image_info.height() as u32),
+                    );
+                }
+                self.set_target(images, original_render_target);
+                unsafe {
+                    self.context.enable(glow::CULL_FACE);
+                    self.context.cull_face(glow::BACK);
+                    self.context.front_face(glow::CCW);
+                    self.context.enable(glow::BLEND);
+                    self.context.disable(glow::DEPTH_TEST);
+                    self.context.disable(glow::SCISSOR_TEST);
+                    self.context.disable(glow::STENCIL_TEST);
+                    self.context.bind_vertex_array(self.vert_arr);
+                    self.context.bind_buffer(glow::ARRAY_BUFFER, self.vert_buff);
+                    self.context.active_texture(glow::TEXTURE0);
+                    self.context.bind_texture(glow::TEXTURE_2D, None);
+                    self.context.active_texture(glow::TEXTURE0 + 1);
+                    self.context.bind_texture(glow::TEXTURE_2D, None);
+                }
+                self.main_program().bind();
+                self.main_program().set_view(self.view);
+                return;
+            }
+        }
 
         // The filtering happens in two passes, first a horizontal blur and then the vertial blur. The
         // first pass therefore renders into an intermediate, temporarily allocated texture.
-
-        let source_image_info = images.get(cmd.image.unwrap()).unwrap().info();
 
         let image_paint = crate::Paint::image(
             cmd.image.unwrap(),
@@ -641,8 +770,8 @@ impl OpenGl {
         self.clear_rect(
             0,
             0,
-            source_image_info.width() as _,
-            source_image_info.height() as _,
+            target_image_info.width() as _,
+            target_image_info.height() as _,
             Color::rgbaf(0., 0., 0., 0.),
         );
 
@@ -768,6 +897,16 @@ impl Renderer for OpenGl {
         }
 
         self.check_error("render prepare");
+        let reclaim_all = liquid_glass::take_reclaim_request();
+        let reclaim_overlay = liquid_glass::take_overlay_reclaim_request();
+        if let Some(ref mut lg) = self.liquid_glass {
+            if reclaim_all {
+                unsafe { lg.reclaim_all_caches(); }
+            } else if reclaim_overlay {
+                unsafe { lg.reclaim_overlay_cache(); }
+            }
+            lg.begin_frame();
+        }
 
         for cmd in commands {
             self.set_composite_operation(cmd.composite_operation);
@@ -800,7 +939,65 @@ impl Renderer for OpenGl {
                 CommandType::RenderFilteredImage { target_image, filter } => {
                     self.render_filtered_image(images, cmd, target_image, filter)
                 }
+                CommandType::LiquidGlass(spec) => {
+                    let active_fbo = match self.current_render_target {
+                        RenderTarget::Screen => self.screen_target.as_ref().map(Framebuffer::raw),
+                        RenderTarget::Image(id) => self
+                            .framebuffers
+                            .get(&id)
+                            .and_then(|res| res.as_ref().ok())
+                            .map(Framebuffer::raw),
+                    };
+                    let view = [self.view[0] as i32, self.view[1] as i32];
+                    let (read_fbo, read_view) = match spec.read_target {
+                        None => (active_fbo, view),
+                        Some(RenderTarget::Screen) => (
+                            self.screen_target.as_ref().map(Framebuffer::raw),
+                            [self.screen_view[0] as i32, self.screen_view[1] as i32],
+                        ),
+                        Some(RenderTarget::Image(id)) => {
+                            let fb = self
+                                .framebuffers
+                                .get(&id)
+                                .and_then(|res| res.as_ref().ok())
+                                .map(Framebuffer::raw);
+                            let rv = images
+                                .get(id)
+                                .map(|tex| [tex.info().width() as i32, tex.info().height() as i32])
+                                .unwrap_or(view);
+                            (fb, rv)
+                        }
+                    };
+                    if let Ok(engine) = self.ensure_liquid_glass() {
+                        unsafe {
+                            let _ = engine.render(active_fbo, view, read_fbo, read_view, &spec);
+                        }
+                        // Restore FemtoVG's bound program, VAO, VBO, viewport, and view uniform.
+                        unsafe {
+                            self.context.bind_framebuffer(glow::FRAMEBUFFER, active_fbo);
+                            self.context.viewport(0, 0, view[0], view[1]);
+                            self.context.enable(glow::CULL_FACE);
+                            self.context.cull_face(glow::BACK);
+                            self.context.front_face(glow::CCW);
+                            self.context.enable(glow::BLEND);
+                            self.context.disable(glow::DEPTH_TEST);
+                            self.context.disable(glow::SCISSOR_TEST);
+                            self.context.disable(glow::STENCIL_TEST);
+                            self.context.bind_vertex_array(self.vert_arr);
+                            self.context.bind_buffer(glow::ARRAY_BUFFER, self.vert_buff);
+                            self.context.active_texture(glow::TEXTURE0);
+                            self.context.bind_texture(glow::TEXTURE_2D, None);
+                            self.context.active_texture(glow::TEXTURE0 + 1);
+                            self.context.bind_texture(glow::TEXTURE_2D, None);
+                        }
+                        self.main_program().bind();
+                        self.main_program().set_view(self.view);
+                    }
+                }
             }
+        }
+        if let Some(ref mut lg) = self.liquid_glass {
+            unsafe { lg.end_frame(); }
         }
 
         unsafe {
@@ -884,6 +1081,21 @@ impl Renderer for OpenGl {
 
         Ok(ImgVec::new(flipped, w, h))
     }
+
+    fn probe_liquid_glass(&mut self) -> Result<(), String> {
+        self.ensure_liquid_glass().map(|_| ())
+    }
+
+    fn reclaim_liquid_glass_caches(&mut self) {
+        // Clear pending flag since we are reclaiming right now under the active GL context.
+        let _ = liquid_glass::take_reclaim_request();
+        let _ = liquid_glass::take_overlay_reclaim_request();
+        if let Some(ref mut lg) = self.liquid_glass {
+            unsafe {
+                lg.reclaim_all_caches();
+            }
+        }
+    }
 }
 
 impl SurfacelessRenderer for OpenGl {
@@ -894,6 +1106,9 @@ impl SurfacelessRenderer for OpenGl {
 
 impl Drop for OpenGl {
     fn drop(&mut self) {
+        if let Some(engine) = self.liquid_glass.take() {
+            unsafe { engine.destroy(); }
+        }
         if let Some(vert_arr) = self.vert_arr {
             unsafe {
                 self.context.delete_vertex_array(vert_arr);

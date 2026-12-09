@@ -17,4 +17,6 @@ Original source and license files (`LICENSE-MIT`, `LICENSE-APACHE`) are retained
   filled text, and reuses an atlas-upload `RGBA8` scratch buffer across glyphs.
 - Precomputes a 256-entry contrast LUT in `DirectWriteRasterizer` to eliminate per-pixel
   floating-point math during rasterization.
+- Caps the Liquid Glass Dual-Kawase blur pyramid first downsample (`blur_d1_dims`) long edge
+  at 640px preserving aspect ratio to cut fullscreen 1440p/4K GPU blur fill-rate and VRAM.
 - macOS and other non-Windows targets remain unchanged in rendering output.

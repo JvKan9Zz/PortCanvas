@@ -1,11 +1,13 @@
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {ContextMenu} from "context_menu.slint";
 import {FormInput} from "form_input.slint";
 import {SelectBox} from "select_box.slint";
 import {SegmentedChoice} from "settings_controls.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {ToolHint} from "tool_hint.slint";
 import {SelectableText} from "selectable_text.slint";
+import {WindowDragRegion} from "workbench_chrome.slint";
 
 export struct AiSessionItem {
     id: string,
@@ -49,6 +51,9 @@ export struct AiFeedItem {
     approval-id: string,
     has-thumbnail: bool,
     thumbnail: image,
+    duration-ms: int,
+    duration-label: string,
+    tick-thickness: float,
 }
 
 export struct AiFileChangeItem {
@@ -477,7 +482,7 @@ component AiChannelForm inherits VerticalBox {
                 height: min(160px, models-list.preferred-height);
                 viewport-width: self.visible-width;
                 viewport-height: models-list.preferred-height;
-                vertical-scrollbar-policy: as-needed;
+                vertical-scrollbar-policy: always-off;
                 horizontal-scrollbar-policy: always-off;
                 models-list:= VerticalBox {
                     padding: 0px;
@@ -489,7 +494,6 @@ component AiChannelForm inherits VerticalBox {
                             : item.checked ? AppColors.accent.with-alpha(0.08)
                             : m-touch.has-hover ? AppColors.field
                             : transparent;
-                        animate background { duration: AppColors.motion ? 120ms : 0ms; }
                         m-touch:= TouchArea {
                             enabled: root.enabled;
                             clicked => { root.toggle-fetched-model(item.id); }
@@ -676,6 +680,7 @@ export component AiFeedCard inherits VerticalBox {
                             height: 6px;
                         }
                         if !user-hover.editing && root.item.body != "": SelectableText {
+                            enabled: root.interactive;
                             text: root.item.body;
                             font-size: 13px;
                             text-color: AppColors.ink;
@@ -750,6 +755,7 @@ export component AiFeedCard inherits VerticalBox {
         padding-bottom: 2px;
         spacing: 2px;
         if root.item.title != "": SelectableText {
+            enabled: root.interactive;
             text: root.item.title;
             font-size: 13px;
             font-weight: AppColors.bold-weight;
@@ -757,6 +763,7 @@ export component AiFeedCard inherits VerticalBox {
             wrap: word-wrap;
         }
         if root.item.body != "": SelectableText {
+            enabled: root.interactive;
             text: root.item.body;
             font-size: 13px;
             text-color: AppColors.ink;
@@ -837,6 +844,7 @@ export component AiFeedCard inherits VerticalBox {
                 background: AppColors.accent.with-alpha(0.28);
             }
             SelectableText {
+                enabled: root.interactive;
                 horizontal-stretch: 1;
                 text: root.item.body;
                 font-size: 11px;
@@ -904,6 +912,7 @@ export component AiFeedCard inherits VerticalBox {
                 padding: 12px;
                 spacing: 0px;
                 SelectableText {
+                    enabled: root.interactive;
                     text: root.item.body;
                     font-family: AppColors.macos ? "Menlo" : "Consolas";
                     font-size: 12px;
@@ -1076,6 +1085,7 @@ export component AiFeedCard inherits VerticalBox {
                         image-fit: contain;
                     }
                     SelectableText {
+                        enabled: root.interactive;
                         text: root.item.body;
                         font-family: AppColors.macos ? "Menlo" : "Consolas";
                         font-size: 10.5px;
@@ -1172,6 +1182,7 @@ export component AiFeedCard inherits VerticalBox {
                             color: AppColors.muted;
                         }
                         SelectableText {
+                            enabled: root.interactive;
                             text: root.item.body != "" ? root.item.body : root.item.subtitle;
                             font-family: AppColors.macos ? "Menlo" : "Consolas";
                             font-size: 11px;
@@ -1217,6 +1228,7 @@ export component AiFeedCard inherits VerticalBox {
             padding-top: 8px;
             padding-bottom: 8px;
             SelectableText {
+                enabled: root.interactive;
                 text: root.item.body;
                 font-size: 12px;
                 text-color: root.item.status == 3 ? AppColors.danger : AppColors.muted;
@@ -1303,6 +1315,7 @@ export component AiFeedCard inherits VerticalBox {
         padding-bottom: 3px;
         spacing: 4px;
         SelectableText {
+            enabled: root.interactive;
             text: root.item.body;
             font-size: root.item.status <= 1 ? 17px : root.item.status == 2 ? 15px : 13.5px;
             font-weight: AppColors.bold-weight;
@@ -1337,6 +1350,7 @@ export component AiFeedCard inherits VerticalBox {
             padding: 0px;
             spacing: 2px;
             if root.item.subtitle != "": SelectableText {
+                enabled: root.interactive;
                 text: root.item.subtitle;
                 font-size: 13px;
                 font-weight: AppColors.bold-weight;
@@ -1344,6 +1358,7 @@ export component AiFeedCard inherits VerticalBox {
                 wrap: word-wrap;
             }
             if root.item.body != "": SelectableText {
+                enabled: root.interactive;
                 text: root.item.body;
                 font-size: 13px;
                 text-color: AppColors.ink;
@@ -1371,6 +1386,7 @@ export component AiFeedCard inherits VerticalBox {
                     padding-top: 7px;
                     padding-bottom: 7px;
                     SelectableText {
+                        enabled: root.interactive;
                         text: root.item.title;
                         font-family: AppColors.macos ? "Menlo" : "Consolas";
                         font-size: 11.5px;
@@ -1391,6 +1407,7 @@ export component AiFeedCard inherits VerticalBox {
                 padding-top: 8px;
                 padding-bottom: 8px;
                 SelectableText {
+                    enabled: root.interactive;
                     text: root.item.body;
                     font-family: AppColors.macos ? "Menlo" : "Consolas";
                     font-size: 11.5px;
@@ -1424,6 +1441,7 @@ export component AiFeedCard inherits VerticalBox {
                 padding-top: 6px;
                 padding-bottom: 6px;
                 SelectableText {
+                    enabled: root.interactive;
                     text: root.item.body;
                     font-size: 12.5px;
                     text-color: AppColors.muted;
@@ -1833,7 +1851,13 @@ component AiFeedScrollView inherits Rectangle {
     in property <color> fade-color: AppColors.surface;
     in property <float> glass-opacity: 1.0;
     in property <bool> has-wallpaper: false;
+    in property <bool> preview-surface-dark: AppColors.effective-dark;
+    in property <bool> scroll-btn-surface-dark: AppColors.effective-dark;
+    in property <length> bottom-inset: 0px;
     pure callback tr(string, bool) -> string;
+    pure callback step-turn(int, int) -> int;
+    callback preview-region-changed(WindowDragRegion);
+    callback scroll-btn-region-changed(WindowDragRegion);
     callback send-quick-prompt(string);
     callback toggle-item(string);
     callback copy-text(string);
@@ -1845,6 +1869,45 @@ component AiFeedScrollView inherits Rectangle {
 
     property <bool> init-scroll-pending: true;
     property <bool> auto-follow: true;
+    property <int> jump-target-idx: -1;
+    property <int> jump-ticket: 0;
+    property <int> hovered-turn-idx: -1;
+    property <length> hovered-tick-y: 0px;
+    property <length> hovered-rail-y: 0px;
+    property <bool> timeline-focused: false;
+    property <bool> timeline-prefer-kbd: false;
+    property <int> kbd-turn-idx: -1;
+    property <length> kbd-tick-y: 0px;
+    property <length> kbd-rail-y: 0px;
+    property <int> active-turn-idx: root.timeline-prefer-kbd
+        ? (root.timeline-focused ? root.kbd-turn-idx : -1)
+        : (root.hovered-turn-idx >= 0 ? root.hovered-turn-idx : (root.timeline-focused ? root.kbd-turn-idx : -1));
+    property <length> active-turn-tick-y: root.timeline-prefer-kbd
+        ? root.kbd-tick-y
+        : (root.hovered-turn-idx >= 0 ? root.hovered-tick-y : root.kbd-tick-y);
+    property <length> active-turn-rail-y: root.timeline-prefer-kbd
+        ? root.kbd-rail-y
+        : (root.hovered-turn-idx >= 0 ? root.hovered-rail-y : root.kbd-rail-y);
+    property <bool> show-timeline: root.feed.length > 0 && root.width >= 360px;
+    property <bool> preview-visible: root.show-timeline && root.active-turn-idx >= 0 && root.active-turn-idx < root.feed.length;
+    property <length> preview-w: min(304px, max(180px, root.width - 56px));
+    property <WindowDragRegion> preview-region: root.preview-visible ? {
+        x: (root.absolute-position.x + max(10px, root.width - root.preview-w - 48px)) / 1px,
+        y: (root.absolute-position.y + clamp(root.active-turn-rail-y - 36px, 10px, max(10px, root.height - root.bottom-inset - 90px))) / 1px,
+        width: root.preview-w / 1px,
+        height: 84
+    } : {x:0, y:0, width:0, height:0};
+    property <WindowDragRegion> scroll-btn-region: root.away-from-bottom ? {
+        x: (root.absolute-position.x + root.width - 42px) / 1px,
+        y: (root.absolute-position.y + root.height - root.bottom-inset - 42px) / 1px,
+        width: 34,
+        height: 34
+    } : {x:0, y:0, width:0, height:0};
+    changed preview-region => { root.preview-region-changed(root.preview-region); }
+    changed scroll-btn-region => { root.scroll-btn-region-changed(root.scroll-btn-region); }
+    property <color> preview-ink: AppColors.high-contrast ? AppColors.ink : (root.preview-surface-dark ? #f8fafc : rgb(11, 18, 32));
+    property <color> preview-muted: AppColors.high-contrast ? AppColors.muted : (root.preview-surface-dark ? #dbe4f0 : #334155);
+    property <color> scroll-btn-ink: AppColors.high-contrast ? AppColors.ink : (root.scroll-btn-surface-dark ? #f8fafc : rgb(11, 18, 32));
     property <length> bottom-y: min(0px, feed-scroll.visible-height - feed-content.preferred-height);
     property <bool> away-from-bottom: root.feed.length > 0
         && feed-content.preferred-height > feed-scroll.visible-height + 32px
@@ -1859,6 +1922,59 @@ component AiFeedScrollView inherits Rectangle {
         feed-scroll.viewport-y = min(0px, feed-scroll.visible-height - feed-content.preferred-height);
     }
 
+    function jump-to-y(target-y: length) {
+        root.auto-follow = false;
+        feed-scroll.viewport-y = max(root.bottom-y, min(0px, -(target-y - 12px)));
+    }
+
+    pure function turn-title(idx: int) -> string {
+        if idx < 0 || idx >= root.feed.length { return ""; }
+        if root.feed[idx].body != "" { return root.feed[idx].body; }
+        if root.feed[idx].subtitle != "" { return root.feed[idx].subtitle; }
+        return root.tr("用户消息", root.english);
+    }
+
+    pure function turn-preview(idx: int) -> string {
+        if idx < 0 || idx >= root.feed.length { return ""; }
+        if idx + 1 < root.feed.length {
+            if root.feed[idx + 1].kind == 0 { return ""; }
+            if (root.feed[idx + 1].kind == 1 || root.feed[idx + 1].kind == 7 || root.feed[idx + 1].kind == 8 || root.feed[idx + 1].kind == 3) && root.feed[idx + 1].body != "" {
+                return root.feed[idx + 1].body;
+            }
+        }
+        if idx + 2 < root.feed.length {
+            if root.feed[idx + 2].kind == 0 { return ""; }
+            if (root.feed[idx + 2].kind == 1 || root.feed[idx + 2].kind == 7 || root.feed[idx + 2].kind == 8 || root.feed[idx + 2].kind == 3) && root.feed[idx + 2].body != "" {
+                return root.feed[idx + 2].body;
+            }
+        }
+        if idx + 3 < root.feed.length {
+            if root.feed[idx + 3].kind == 0 { return ""; }
+            if (root.feed[idx + 3].kind == 1 || root.feed[idx + 3].kind == 7 || root.feed[idx + 3].kind == 8 || root.feed[idx + 3].kind == 3) && root.feed[idx + 3].body != "" {
+                return root.feed[idx + 3].body;
+            }
+        }
+        if idx + 4 < root.feed.length {
+            if root.feed[idx + 4].kind == 0 { return ""; }
+            if (root.feed[idx + 4].kind == 1 || root.feed[idx + 4].kind == 7 || root.feed[idx + 4].kind == 8 || root.feed[idx + 4].kind == 3) && root.feed[idx + 4].body != "" {
+                return root.feed[idx + 4].body;
+            }
+        }
+        if idx + 5 < root.feed.length {
+            if root.feed[idx + 5].kind == 0 { return ""; }
+            if (root.feed[idx + 5].kind == 1 || root.feed[idx + 5].kind == 7 || root.feed[idx + 5].kind == 8 || root.feed[idx + 5].kind == 3) && root.feed[idx + 5].body != "" {
+                return root.feed[idx + 5].body;
+            }
+        }
+        if idx + 6 < root.feed.length {
+            if root.feed[idx + 6].kind == 0 { return ""; }
+            if (root.feed[idx + 6].kind == 1 || root.feed[idx + 6].kind == 7 || root.feed[idx + 6].kind == 8 || root.feed[idx + 6].kind == 3) && root.feed[idx + 6].body != "" {
+                return root.feed[idx + 6].body;
+            }
+        }
+        return "";
+    }
+
     Timer {
         interval: 16ms;
         running: root.init-scroll-pending && root.feed.length > 0 && feed-scroll.visible-height > 0px;
@@ -1871,6 +1987,9 @@ component AiFeedScrollView inherits Rectangle {
     changed active-session-id => {
         root.auto-follow = true;
         root.init-scroll-pending = true;
+        root.hovered-turn-idx = -1;
+        root.kbd-turn-idx = -1;
+        root.timeline-prefer-kbd = false;
         root.scroll-to-bottom();
     }
 
@@ -1903,7 +2022,7 @@ component AiFeedScrollView inherits Rectangle {
 
         feed-content:= VerticalBox {
             padding-left: 2px;
-            padding-right: 2px;
+            padding-right: root.show-timeline ? 44px : 2px;
             padding-top: 10px;
             padding-bottom: 14px;
             spacing: 10px;
@@ -2014,21 +2133,40 @@ component AiFeedScrollView inherits Rectangle {
                 }
             }
 
-            for item in root.feed: AiFeedCard {
-                item: item;
-                file-changes: root.file-changes;
-                english: root.english;
-                interactive: root.enabled;
-                streaming: root.streaming;
-                max-bubble-width: max(240px, min(620px, root.width * 0.82));
-                tr(s, e) => { return root.tr(s, e); }
-                toggle(id) => { root.toggle-item(id); }
-                copy(text) => { root.copy-text(text); }
-                resend(id, text) => { return root.resend-message(id, text); }
-                respond-approval(id, ok) => { root.respond-approval(id, ok); }
-                stop-terminal => { root.stop-terminal(); }
-                open-diff(tid, path) => { root.open-diff(tid, path); }
-                revert-turn(tid) => { root.revert-turn(tid); }
+            for item[idx] in root.feed: Rectangle {
+                background: transparent;
+                height: card.preferred-height;
+                vertical-stretch: 0;
+                property <int> jump-req: root.jump-ticket;
+                changed jump-req => {
+                    if idx == root.jump-target-idx {
+                        root.jump-to-y(self.y);
+                    }
+                }
+                card:= AiFeedCard {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    item: item;
+                    file-changes: root.file-changes;
+                    english: root.english;
+                    interactive: root.enabled;
+                    streaming: root.streaming;
+                    max-bubble-width: max(240px, min(620px, root.width * 0.80));
+                    tr(s, e) => { return root.tr(s, e); }
+                    toggle(id) => { root.toggle-item(id); }
+                    copy(text) => { root.copy-text(text); }
+                    resend(id, text) => { return root.resend-message(id, text); }
+                    respond-approval(id, ok) => { root.respond-approval(id, ok); }
+                    stop-terminal => { root.stop-terminal(); }
+                    open-diff(tid, path) => { root.open-diff(tid, path); }
+                    revert-turn(tid) => { root.revert-turn(tid); }
+                }
+            }
+            if root.feed.length > 0 && root.bottom-inset > 0px: Rectangle {
+                height: root.bottom-inset;
+                vertical-stretch: 0;
+                background: transparent;
             }
             if root.feed.length > 0: Rectangle {
                 vertical-stretch: 1;
@@ -2054,7 +2192,7 @@ component AiFeedScrollView inherits Rectangle {
         );
     }
 
-    if root.feed.length > 0 && root.fade-vis-scale > 0.01: Rectangle {
+    if root.feed.length > 0 && root.fade-vis-scale > 0.01 && !AppColors.inline-glass: Rectangle {
         x: 0px;
         y: parent.height - self.height;
         width: parent.width;
@@ -2070,33 +2208,345 @@ component AiFeedScrollView inherits Rectangle {
         );
     }
 
-    // Floating scroll-to-bottom button (bottom-right when scrolled up away from latest messages)
+    // GPT-style right-edge history message timeline rail:
+    // - At rest: uniform compact short dashes (8px) whose thickness reflects each turn's task duration,
+    //   with only the active scrolled-to turn highlighted brightly.
+    // - On hover near/over the rail (or keyboard focus): smooth wave expansion around the target tick
+    //   plus a 50% Liquid Glass preview card.
+    if root.show-timeline: timeline-rail:= Rectangle {
+        property <length> avail-h: max(48px, parent.height - root.bottom-inset - 56px);
+        property <length> list-h: max(0px, timeline-list.preferred-height);
+        property <length> pad-y: self.list-h > 0px
+            ? min(18px, max(0px, (self.avail-h - self.list-h) / 2))
+            : 0px;
+        property <float> scroll-frac: root.bottom-y < -1px
+            ? clamp(-feed-scroll.viewport-y / -root.bottom-y, 0.0, 1.0)
+            : 1.0;
+        property <length> rest-tick-y: self.scroll-frac * max(0px, self.list-h - 12px);
+        property <bool> wave-active: root.hovered-turn-idx >= 0
+            || rail-prox.has-hover
+            || (root.timeline-focused && root.kbd-turn-idx >= 0);
+        property <length> prox-y: clamp(
+            rail-prox.mouse-y - self.pad-y - timeline-scroll.viewport-y - 6px,
+            0px,
+            max(0px, self.list-h - 12px)
+        );
+        property <length> wave-center-y: root.active-turn-idx >= 0
+            ? root.active-turn-tick-y
+            : self.prox-y;
+        x: parent.width - 42px;
+        width: 40px;
+        height: min(self.avail-h, max(12px, self.list-h + self.pad-y * 2));
+        y: max(10px, (self.avail-h - self.height) / 2 + 6px);
+        border-radius: 10px;
+        border-width: root.timeline-focused ? 1px : 0px;
+        border-color: AppColors.accent.with-alpha(0.65);
+        background: transparent;
+        visible: self.list-h > 0px;
+
+        rail-prox:= TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            enabled: root.enabled;
+        }
+
+        timeline-keys:= FocusScope {
+            x: 0px;
+            y: timeline-rail.pad-y;
+            width: parent.width;
+            height: max(12px, parent.height - timeline-rail.pad-y * 2);
+            enabled: root.enabled && timeline-rail.list-h > 0px;
+            focus-on-click: false;
+            accessible-role: list;
+            accessible-label: root.tr("历史消息回溯", root.english);
+            changed has-focus => {
+                root.timeline-focused = self.has-focus;
+                if self.has-focus {
+                    let seed = root.hovered-turn-idx >= 0 ? root.hovered-turn-idx : root.step-turn(-1, 0);
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = true;
+                    root.kbd-turn-idx = seed;
+                } else {
+                    root.kbd-turn-idx = -1;
+                    root.timeline-prefer-kbd = false;
+                }
+            }
+            key-pressed(event) => {
+                if event.text == Key.UpArrow || event.text == Key.LeftArrow {
+                    let base = root.active-turn-idx;
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = true;
+                    root.kbd-turn-idx = root.step-turn(base, -1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow || event.text == Key.RightArrow {
+                    let base = root.active-turn-idx;
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = true;
+                    root.kbd-turn-idx = root.step-turn(base, 1);
+                    return accept;
+                }
+                if event.text == Key.Home {
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = true;
+                    root.kbd-turn-idx = root.step-turn(-2, 0);
+                    return accept;
+                }
+                if event.text == Key.End {
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = true;
+                    root.kbd-turn-idx = root.step-turn(-1, 0);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") && root.active-turn-idx >= 0 {
+                    root.jump-target-idx = root.active-turn-idx;
+                    root.jump-ticket += 1;
+                    return accept;
+                }
+                if event.text == Key.Escape && root.active-turn-idx >= 0 {
+                    root.kbd-turn-idx = -1;
+                    root.hovered-turn-idx = -1;
+                    root.timeline-prefer-kbd = false;
+                    return accept;
+                }
+                return reject;
+            }
+
+            timeline-scroll:= ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewport-width: parent.width;
+                viewport-height: max(self.visible-height, timeline-list.preferred-height);
+                vertical-scrollbar-policy: always-off;
+                horizontal-scrollbar-policy: always-off;
+
+                timeline-list:= VerticalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+                    for item[idx] in root.feed: tick-row:= Rectangle {
+                        height: item.kind == 0 ? 12px : 0px;
+                        visible: item.kind == 0;
+                        background: transparent;
+                        property <bool> is-kbd: root.timeline-focused && root.timeline-prefer-kbd && idx == root.kbd-turn-idx && item.kind == 0;
+                        changed is-kbd => {
+                            if self.is-kbd {
+                                root.kbd-tick-y = tick-row.y;
+                                root.kbd-rail-y = tick-row.absolute-position.y - root.absolute-position.y;
+                                if tick-row.y + timeline-scroll.viewport-y < 0px {
+                                    timeline-scroll.viewport-y = -tick-row.y;
+                                } else if tick-row.y + 12px + timeline-scroll.viewport-y > timeline-scroll.visible-height {
+                                    timeline-scroll.viewport-y = timeline-scroll.visible-height - (tick-row.y + 12px);
+                                }
+                            }
+                        }
+                        property <length> rest-dist: abs(self.y - timeline-rail.rest-tick-y);
+                        property <bool> is-rest-active: self.rest-dist < 6px
+                            || (self.rest-dist == 6px && self.y <= timeline-rail.rest-tick-y);
+                        property <length> wave-dist: abs(self.y - timeline-rail.wave-center-y);
+                        property <bool> is-wave-peak: root.active-turn-idx >= 0
+                            ? (idx == root.active-turn-idx)
+                            : (self.wave-dist < 6px || (self.wave-dist == 6px && self.y <= timeline-rail.wave-center-y));
+                        property <length> bar-w: !timeline-rail.wave-active ? 8px
+                            : self.is-wave-peak ? 24px
+                            : self.wave-dist <= 15px ? 18px
+                            : self.wave-dist <= 27px ? 13px
+                            : self.wave-dist <= 39px ? 10px
+                            : 8px;
+                        property <length> bar-h: clamp(item.tick-thickness > 0.1 ? item.tick-thickness : 1.8, 1.8, 4.8) * 1px;
+                        if item.kind == 0: Rectangle {
+                            x: parent.width - self.width - 4px;
+                            y: (parent.height - self.height) / 2;
+                            width: tick-row.bar-w;
+                            height: tick-row.bar-h;
+                            border-radius: self.height / 2;
+                            background: timeline-rail.wave-active
+                                ? (tick-row.is-wave-peak
+                                    ? (AppColors.effective-dark ? #ffffff : AppColors.accent)
+                                    : tick-row.wave-dist <= 15px
+                                        ? (AppColors.effective-dark ? rgba(255, 255, 255, 0.68) : rgba(15, 23, 42, 0.54))
+                                        : tick-row.wave-dist <= 27px
+                                            ? (AppColors.effective-dark ? rgba(255, 255, 255, 0.46) : rgba(15, 23, 42, 0.38))
+                                            : (AppColors.effective-dark ? rgba(255, 255, 255, 0.30) : rgba(15, 23, 42, 0.24)))
+                                : (tick-row.is-rest-active
+                                    ? (AppColors.effective-dark ? #ffffff : AppColors.accent)
+                                    : (AppColors.effective-dark ? rgba(255, 255, 255, 0.34) : rgba(15, 23, 42, 0.28)));
+                            animate width { duration: AppColors.motion ? 130ms : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                        }
+                        if item.kind == 0: TouchArea {
+                            enabled: root.enabled;
+                            mouse-cursor: MouseCursor.pointer;
+                            accessible-role: button;
+                            accessible-label: root.turn-title(idx);
+                            accessible-action-default => {
+                                root.jump-target-idx = idx;
+                                root.jump-ticket += 1;
+                            }
+                            changed has-hover => {
+                                if self.has-hover {
+                                    root.timeline-prefer-kbd = false;
+                                    root.hovered-turn-idx = idx;
+                                    root.hovered-tick-y = tick-row.y;
+                                    root.hovered-rail-y = tick-row.absolute-position.y - root.absolute-position.y;
+                                } else if root.hovered-turn-idx == idx {
+                                    root.hovered-turn-idx = -1;
+                                }
+                            }
+                            moved => {
+                                if root.timeline-prefer-kbd || root.hovered-turn-idx != idx {
+                                    root.timeline-prefer-kbd = false;
+                                    root.hovered-turn-idx = idx;
+                                    root.hovered-tick-y = tick-row.y;
+                                    root.hovered-rail-y = tick-row.absolute-position.y - root.absolute-position.y;
+                                }
+                            }
+                            clicked => {
+                                root.jump-target-idx = idx;
+                                root.jump-ticket += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating 50% Liquid Glass history preview card adjacent to hovered or keyboard-focused timeline tick
+    if root.preview-visible: preview-card:= Rectangle {
+        property <string> p-title: root.turn-title(root.active-turn-idx);
+        property <string> p-body: root.turn-preview(root.active-turn-idx);
+        property <string> p-duration: root.active-turn-idx >= 0 && root.active-turn-idx < root.feed.length
+            ? root.feed[root.active-turn-idx].duration-label
+            : "";
+        width: root.preview-w;
+        height: preview-col.preferred-height;
+        x: max(10px, parent.width - self.width - 48px);
+        y: clamp(
+            root.active-turn-rail-y + 6px - self.height / 2,
+            10px,
+            max(10px, parent.height - root.bottom-inset - self.height - 10px)
+        );
+        background: transparent;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 14px;
+            background: AppColors.inline-glass && !AppColors.high-contrast
+                ? (root.preview-surface-dark ? #070dc201 : #070d4201)
+                : AppColors.surface;
+            border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
+            border-color: AppColors.edge;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
+                ? transparent
+                : (root.preview-surface-dark ? #00000058 : #223a6624);
+        }
+
+        preview-col:= VerticalBox {
+            width: parent.width;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 11px;
+            padding-bottom: 11px;
+            spacing: 5px;
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                vertical-stretch: 0;
+                Text {
+                    horizontal-stretch: 1;
+                    text: preview-card.p-title;
+                    font-size: 12.5px;
+                    font-weight: AppColors.bold-weight;
+                    color: root.preview-ink;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if preview-card.p-duration != "": Text {
+                    horizontal-stretch: 0;
+                    text: preview-card.p-duration;
+                    font-size: 10.5px;
+                    color: root.preview-muted;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: min(52px, preview-snippet.preferred-height);
+                clip: true;
+                background: transparent;
+                vertical-stretch: 0;
+                preview-snippet:= Text {
+                    width: parent.width;
+                    text: preview-card.p-body != ""
+                        ? preview-card.p-body
+                        : root.tr("点击跳转到该消息", root.english);
+                    font-size: 11.5px;
+                    color: root.preview-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Floating 50% Liquid Glass scroll-to-bottom button (independent polarity over its own bottom-right region)
     if root.away-from-bottom: scroll-bottom-btn:= Rectangle {
         x: parent.width - 42px;
-        y: parent.height - 42px;
+        y: parent.height - root.bottom-inset - 42px;
         width: 34px;
         height: 34px;
         border-radius: 17px;
-        border-width: 1px;
-        border-color: sb-touch.has-hover ? AppColors.accent.with-alpha(0.45) : AppColors.edge;
-        background: sb-touch.pressed ? AppColors.soft : AppColors.surface;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: AppColors.dark ? #00000050 : #223a6622;
-        animate background, border-color { duration: AppColors.motion ? 140ms : 0ms; }
+        background: transparent;
         accessible-role: button;
         accessible-label: root.tr("回到底部", root.english);
         accessible-enabled: true;
         accessible-action-default => { root.scroll-to-bottom(); }
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 17px;
+            border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
+            border-color: sb-touch.has-hover ? AppColors.accent.with-alpha(0.45) : AppColors.edge;
+            background: AppColors.inline-glass && !AppColors.high-contrast
+                ? (root.scroll-btn-surface-dark ? #070dc201 : #070d4201)
+                : (sb-touch.pressed ? AppColors.soft : (root.scroll-btn-surface-dark ? #232a36 : AppColors.surface));
+            drop-shadow-offset-y: 5px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
+                ? transparent
+                : (AppColors.dark ? #00000050 : #223a6622);
+        }
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 17px;
+            background: sb-touch.pressed
+                ? (root.scroll-btn-surface-dark ? rgba(255, 255, 255, 0.18) : rgba(15, 23, 42, 0.12))
+                : sb-touch.has-hover
+                    ? (root.scroll-btn-surface-dark ? rgba(255, 255, 255, 0.10) : rgba(15, 23, 42, 0.06))
+                    : transparent;
+        }
         Image {
             x: 9px;
             y: 9px;
             width: 16px;
             height: 16px;
             source: @image-url("icons/arrow-down.svg");
-            colorize: sb-touch.has-hover ? AppColors.accent : AppColors.ink;
+            colorize: sb-touch.has-hover ? AppColors.accent-ink : root.scroll-btn-ink;
         }
         sb-touch:= TouchArea {
+            mouse-cursor: MouseCursor.pointer;
             clicked => { root.scroll-to-bottom(); }
         }
     }
@@ -2226,12 +2676,12 @@ component AiModelEffortPicker inherits Rectangle {
 
         Rectangle {
             border-radius: 14px;
-            background: AppColors.surface;
-            border-width: 1px;
+            background: AppColors.inline-glass && !AppColors.high-contrast ? (AppColors.effective-dark ? #070dc201 : #070d4201) : AppColors.surface;
+            border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
             drop-shadow-offset-y: 8px;
             drop-shadow-blur: 26px;
-            drop-shadow-color: AppColors.dark ? #00000058 : #223a6624;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : (AppColors.effective-dark ? #00000058 : #223a6624);
         }
 
         mp-keys:= FocusScope {
@@ -2269,7 +2719,6 @@ component AiModelEffortPicker inherits Rectangle {
                             background: idx == root.current-index ? AppColors.soft
                                 : opt-touch.has-hover ? AppColors.field
                                 : transparent;
-                            animate background { duration: AppColors.motion ? 120ms : 0ms; }
                             accessible-role: button;
                             accessible-label: opt;
                             accessible-enabled: root.enabled;
@@ -2358,9 +2807,9 @@ component AiModelEffortPicker inherits Rectangle {
                             height: 28px;
                             vertical-stretch: 0;
                             border-radius: 14px;
-                            background: AppColors.dark ? #ffffff18 : #536d8b22;
+                            background: AppColors.effective-dark ? #ffffff18 : #536d8b22;
                             border-width: 1px;
-                            border-color: AppColors.dark ? #ffffff14 : #536d8b20;
+                            border-color: AppColors.effective-dark ? #ffffff14 : #536d8b20;
                             drop-shadow-offset-y: 0px;
                             drop-shadow-blur: root.effort-clamped == 3 ? 16px : root.effort-clamped == 2 ? 12px : 0px;
                             drop-shadow-color: root.effort-clamped == 3 ? #a855f788 : root.effort-clamped == 2 ? #8b5cf660 : transparent;
@@ -2444,7 +2893,7 @@ component AiModelEffortPicker inherits Rectangle {
                                 border-radius: 2px;
                                 background: ti <= root.effort-clamped
                                     ? #ffffffb0
-                                    : (AppColors.dark ? #ffffff45 : #536d8b55);
+                                    : (AppColors.effective-dark ? #ffffff45 : #536d8b55);
                             }
 
                             Rectangle {
@@ -2497,17 +2946,20 @@ component AiSessionMenuAction inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> danger: false;
     in property <bool> highlighted: false;
+    in property <bool> surface-dark: AppColors.effective-dark;
     callback activated();
-    property <color> ink: !root.enabled ? AppColors.muted : root.danger ? AppColors.danger : AppColors.ink;
+    callback hover-changed(bool);
+    property <color> ink: !root.enabled
+        ? (AppColors.high-contrast ? AppColors.muted : (root.surface-dark ? rgba(219, 228, 240, 0.42) : rgba(71, 85, 105, 0.45)))
+        : root.danger ? AppColors.danger
+        : (AppColors.high-contrast ? AppColors.ink : (root.surface-dark ? #f8fafc : rgb(11, 18, 32)));
+    property <color> hover-bg: root.danger
+        ? AppColors.danger.with-alpha(0.14)
+        : (AppColors.high-contrast ? AppColors.soft : (root.surface-dark ? rgba(255, 255, 255, 0.14) : rgba(15, 23, 42, 0.09)));
 
     height: 34px;
     border-radius: 8px;
-    border-width: root.highlighted ? 1px : 0px;
-    border-color: AppColors.accent;
-    background: root.enabled && (action-touch.has-hover || root.highlighted)
-        ? (root.danger ? AppColors.danger.with-alpha(0.10) : AppColors.soft)
-        : transparent;
-    animate background { duration: AppColors.motion ? 120ms : 0ms; }
+    background: root.enabled && root.highlighted ? root.hover-bg : transparent;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -2524,10 +2976,12 @@ component AiSessionMenuAction inherits Rectangle {
             horizontal-stretch: 0;
             Image { width: 13px; height: 13px; source: root.icon; colorize: root.ink; }
         }
-        Text { text: root.label; font-size: 12px; color: root.ink; vertical-alignment: center; }
+        Text { text: root.label; font-size: 12px; font-weight: AppColors.medium-weight; color: root.ink; vertical-alignment: center; }
     }
     action-touch:= TouchArea {
         enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        changed has-hover => { root.hover-changed(self.has-hover); }
         clicked => { root.activated(); }
     }
 }
@@ -2537,6 +2991,9 @@ export component AiView inherits Rectangle {
     in property <bool> compact;
     in property <bool> enabled: true;
     in property <bool> connected: false;
+    in property <bool> preview-surface-dark: AppColors.effective-dark;
+    in property <bool> scroll-btn-surface-dark: AppColors.effective-dark;
+    in property <bool> session-menu-surface-dark: AppColors.effective-dark;
     in property <string> device-name;
 
     in property <bool> configured: false;
@@ -2642,15 +3099,87 @@ export component AiView inherits Rectangle {
     callback respond-approval(string, bool);
     callback stop-terminal();
     callback compact-context();
+    pure callback step-turn(int, int) -> int;
+    callback session-menu-open-changed(bool);
+    callback preview-region-changed(WindowDragRegion);
+    callback scroll-btn-region-changed(WindowDragRegion);
+    callback session-menu-region-changed(WindowDragRegion);
 
     property <color> ok-tone: AppColors.ok;
     property <color> warn-tone: AppColors.warn;
     property <color> glass-sidebar-bg: AppColors.high-contrast ? AppColors.card
-        : AppColors.dark ? #1f232a.with-alpha(0.18 + 0.70 * clamp(root.glass-opacity, 0.0, 1.0))
-        : #ffffff.with-alpha(0.16 + 0.45 * clamp(root.glass-opacity, 0.0, 1.0));
+        : AppColors.dark ? (AppColors.effective-dark
+            ? rgba(15, 23, 42, 0.16 + 0.58 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(15, 23, 42, 0.08 + 0.16 * clamp(root.glass-opacity, 0.0, 1.0)))
+        : (AppColors.effective-dark
+            ? rgba(15, 23, 42, (root.has-wallpaper ? 0.22 : 0.12) + 0.18 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(255, 255, 255, (root.has-wallpaper ? 0.22 : 0.16) + 0.58 * clamp(root.glass-opacity, 0.0, 1.0)));
+    property <color> glass-chat-bg: AppColors.high-contrast ? AppColors.card
+        : AppColors.dark ? (AppColors.effective-dark
+            ? rgba(15, 23, 42, (root.has-wallpaper ? 0.24 : 0.16) + 0.56 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(15, 23, 42, 0.10 + 0.16 * clamp(root.glass-opacity, 0.0, 1.0)))
+        : (AppColors.effective-dark
+            ? rgba(15, 23, 42, (root.has-wallpaper ? 0.24 : 0.14) + 0.18 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(255, 255, 255, (root.has-wallpaper ? 0.26 : 0.16) + 0.56 * clamp(root.glass-opacity, 0.0, 1.0)));
+    property <string> hovered-session-id: "";
+    property <bool> session-menu-open: false;
+    changed session-menu-open => { root.session-menu-open-changed(root.session-menu-open); }
+    property <string> session-menu-id: "";
+    property <string> session-menu-title: "";
+    property <bool> session-menu-pinned: false;
+    property <bool> session-menu-can-delete: false;
+    property <length> session-menu-anchor-x: 0px;
+    property <length> session-menu-anchor-y: 0px;
+    property <int> session-menu-selected: -1;
+    property <string> session-menu-return-id: "";
+    property <int> session-menu-return-ticket: 0;
+    property <float> session-menu-phase: root.session-menu-open ? 1.0 : 0.0;
+    animate session-menu-phase { duration: AppColors.motion ? (root.session-menu-open ? 180ms : 120ms) : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <WindowDragRegion> feed-preview-region: {x:0, y:0, width:0, height:0};
+    property <WindowDragRegion> feed-scroll-btn-region: {x:0, y:0, width:0, height:0};
+    property <WindowDragRegion> active-preview-region: root.configured ? root.feed-preview-region : {x:0, y:0, width:0, height:0};
+    property <WindowDragRegion> active-scroll-btn-region: root.configured ? root.feed-scroll-btn-region : {x:0, y:0, width:0, height:0};
+    property <WindowDragRegion> active-session-menu-region: root.configured && root.session-menu-open ? {
+        x: session-menu-panel.absolute-position.x / 1px,
+        y: session-menu-panel.absolute-position.y / 1px,
+        width: session-menu-panel.menu-w / 1px,
+        height: session-menu-panel.menu-h / 1px
+    } : {x:0, y:0, width:0, height:0};
+    changed active-preview-region => { root.preview-region-changed(root.active-preview-region); }
+    changed active-scroll-btn-region => { root.scroll-btn-region-changed(root.active-scroll-btn-region); }
+    changed active-session-menu-region => { root.session-menu-region-changed(root.active-session-menu-region); }
+    function close-session-menu(restore-focus: bool) {
+        let return-id = root.session-menu-id;
+        root.session-menu-open = false;
+        root.session-menu-selected = -1;
+        if restore-focus && return-id != "" {
+            root.session-menu-return-id = return-id;
+            root.session-menu-return-ticket += 1;
+        }
+    }
+    function invoke-session-menu-action(index: int) {
+        if !root.enabled || (index == 2 && !root.session-menu-can-delete) { return; }
+        let id = root.session-menu-id;
+        let title = root.session-menu-title;
+        root.close-session-menu(index == 0);
+        if index == 0 {
+            root.toggle-pin-session(id);
+        } else if index == 1 {
+            root.request-rename-session(id, title);
+        } else if index == 2 {
+            root.request-delete-session(id, title);
+        }
+    }
+    changed enabled => { if !root.enabled { root.close-session-menu(false); } }
+    changed sidebar-open => { if !root.sidebar-open { root.close-session-menu(false); } }
+    changed configured => { if !root.configured { root.close-session-menu(false); } }
     property <color> glass-composer-bg: AppColors.high-contrast ? AppColors.card
-        : AppColors.dark ? #1f232a.with-alpha(0.32 + 0.56 * clamp(root.glass-opacity, 0.0, 1.0))
-        : #ffffff.with-alpha(0.28 + 0.34 * clamp(root.glass-opacity, 0.0, 1.0));
+        : AppColors.dark ? (AppColors.effective-dark
+            ? rgba(15, 23, 42, 0.22 + 0.56 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(15, 23, 42, 0.11 + 0.18 * clamp(root.glass-opacity, 0.0, 1.0)))
+        : (AppColors.effective-dark
+            ? rgba(255, 255, 255, 0.13 + 0.15 * clamp(root.glass-opacity, 0.0, 1.0))
+            : rgba(255, 255, 255, 0.22 + 0.58 * clamp(root.glass-opacity, 0.0, 1.0)));
     property <color> ring-tone: root.context-tone == 2 ? AppColors.danger
         : root.context-tone == 1 ? AppColors.warn
         : AppColors.accent;
@@ -2682,11 +3211,15 @@ export component AiView inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
 
         setup-wrap:= VerticalBox {
-            padding-top: 8px;
-            padding-bottom: 16px;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: max(parent.visible-height, self.preferred-height);
+            padding-top: 6px;
+            padding-bottom: 18px;
             padding-left: 0px;
             padding-right: 0px;
-            alignment: center;
+            alignment: start;
 
             HorizontalBox {
                 padding: 0px;
@@ -2699,8 +3232,8 @@ export component AiView inherits Rectangle {
                     border-color: AppColors.edge;
                     background: AppColors.card;
                     VerticalBox {
-                        padding: 24px;
-                        spacing: 18px;
+                        padding: 20px;
+                        spacing: 14px;
                         HorizontalBox {
                             padding: 0px;
                             spacing: 12px;
@@ -2718,7 +3251,7 @@ export component AiView inherits Rectangle {
                                     width: 22px;
                                     height: 22px;
                                     source: @image-url("icons/ai.svg");
-                                    colorize: AppColors.accent;
+                                    colorize: AppColors.accent-ink;
                                 }
                             }
                             VerticalBox {
@@ -2864,40 +3397,48 @@ export component AiView inherits Rectangle {
                         padding: 0px;
                         spacing: 4px;
                         for sess in root.sessions: session-row:= Rectangle {
-                            property <bool> menu-open: false;
-                            property <bool> hovered: s-touch.has-hover || more-touch.has-hover || menu-open || more-keys.has-focus;
+                            property <bool> menu-open: root.session-menu-open && root.session-menu-id == sess.id;
+                            property <bool> hovered: root.hovered-session-id == sess.id || menu-open || more-keys.has-focus;
                             property <bool> can-delete: root.enabled && !sess.busy;
                             property <string> session-label: sess.title != "" ? sess.title : root.tr("新对话", root.english);
+                            property <int> return-focus-ticket: root.session-menu-return-ticket;
+                            changed return-focus-ticket => {
+                                if root.session-menu-return-id == sess.id && root.enabled && root.sidebar-open && !root.session-menu-open {
+                                    more-keys.focus();
+                                }
+                            }
 
                             function open-menu() {
                                 if root.enabled {
-                                    session-row.menu-open = true;
-                                    sess-menu.show();
-                                }
-                            }
-                            function close-menu() {
-                                session-row.menu-open = false;
-                                sess-menu.close();
-                            }
-                            function choose-action(index: int) {
-                                if !root.enabled || (index == 2 && !session-row.can-delete) { return; }
-                                session-row.close-menu();
-                                if index == 0 {
-                                    root.toggle-pin-session(sess.id);
-                                } else if index == 1 {
-                                    root.request-rename-session(sess.id, session-row.session-label);
-                                } else if index == 2 {
-                                    root.request-delete-session(sess.id, session-row.session-label);
+                                    if root.session-menu-open && root.session-menu-id == sess.id {
+                                        root.close-session-menu(true);
+                                    } else {
+                                        root.session-menu-id = sess.id;
+                                        root.session-menu-title = session-row.session-label;
+                                        root.session-menu-pinned = sess.pinned;
+                                        root.session-menu-can-delete = session-row.can-delete;
+                                        root.session-menu-anchor-x = slot.absolute-position.x - root.absolute-position.x + slot.width;
+                                        root.session-menu-anchor-y = slot.absolute-position.y - root.absolute-position.y + slot.height;
+                                        root.session-menu-selected = -1;
+                                        root.session-menu-open = true;
+                                        session-menu-keys.focus();
+                                    }
                                 }
                             }
 
                             height: 40px;
                             border-radius: 11px;
                             background: sess.active ? AppColors.soft : session-row.hovered ? AppColors.field : transparent;
-                            animate background { duration: AppColors.motion ? 140ms : 0ms; }
                             s-touch:= TouchArea {
                                 enabled: root.enabled;
-                                clicked => { root.select-session(sess.id); }
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.hovered-session-id = sess.id;
+                                    } else if root.hovered-session-id == sess.id && !more-touch.has-hover {
+                                        root.hovered-session-id = "";
+                                    }
+                                }
+                                clicked => { root.close-session-menu(false); root.select-session(sess.id); }
                             }
                             HorizontalBox {
                                 padding-left: 10px;
@@ -2988,73 +3529,14 @@ export component AiView inherits Rectangle {
                                         width: more-button.width;
                                         height: more-button.height;
                                         enabled: root.enabled;
+                                        changed has-hover => {
+                                            if self.has-hover {
+                                                root.hovered-session-id = sess.id;
+                                            } else if root.hovered-session-id == sess.id && !s-touch.has-hover {
+                                                root.hovered-session-id = "";
+                                            }
+                                        }
                                         clicked => { session-row.open-menu(); }
-                                    }
-                                    sess-menu:= PopupWindow {
-                                        x: slot.width - self.width;
-                                        y: slot.height + 2px;
-                                        width: 138px;
-                                        height: 116px;
-                                        close-policy: close-on-click-outside;
-                                        forward-focus: sess-menu-keys;
-                                        init => { sess-menu-keys.focus(); }
-
-                                        Rectangle {
-                                            border-radius: 12px;
-                                            background: AppColors.surface;
-                                            border-width: 1px;
-                                            border-color: AppColors.edge;
-                                            drop-shadow-offset-y: 6px;
-                                            drop-shadow-blur: 20px;
-                                            drop-shadow-color: AppColors.dark ? #00000050 : #223a661f;
-                                        }
-                                        sess-menu-keys:= FocusScope {
-                                            property <int> selected: -1;
-                                            focus-changed-event => { session-row.menu-open = self.has-focus; }
-                                            key-pressed(event) => {
-                                                let count = session-row.can-delete ? 3 : 2;
-                                                if event.text == Key.Escape {
-                                                    session-row.close-menu();
-                                                    return accept;
-                                                } else if event.text == Key.DownArrow {
-                                                    self.selected = self.selected + 1 >= count ? 0 : self.selected + 1;
-                                                    return accept;
-                                                } else if event.text == Key.UpArrow {
-                                                    self.selected = self.selected <= 0 ? count - 1 : self.selected - 1;
-                                                    return accept;
-                                                } else if (event.text == Key.Return || event.text == " ") && self.selected >= 0 {
-                                                    session-row.choose-action(self.selected);
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                            VerticalBox {
-                                                padding: 5px;
-                                                spacing: 2px;
-                                                AiSessionMenuAction {
-                                                    label: root.tr(sess.pinned ? "取消置顶" : "置顶", root.english);
-                                                    icon: @image-url("icons/pin.svg");
-                                                    enabled: root.enabled;
-                                                    highlighted: sess-menu-keys.selected == 0;
-                                                    activated => { session-row.choose-action(0); }
-                                                }
-                                                AiSessionMenuAction {
-                                                    label: root.tr("重命名", root.english);
-                                                    icon: @image-url("icons/edit.svg");
-                                                    enabled: root.enabled;
-                                                    highlighted: sess-menu-keys.selected == 1;
-                                                    activated => { session-row.choose-action(1); }
-                                                }
-                                                AiSessionMenuAction {
-                                                    label: root.tr("删除", root.english);
-                                                    icon: @image-url("icons/trash.svg");
-                                                    danger: true;
-                                                    enabled: session-row.can-delete;
-                                                    highlighted: session-row.can-delete && sess-menu-keys.selected == 2;
-                                                    activated => { session-row.choose-action(2); }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -3118,11 +3600,23 @@ export component AiView inherits Rectangle {
             }
         }
 
-        // Right main chat area
-        VerticalBox {
+        // Right main chat area (Option A: sidebar-matched secondary translucent rounded surface, zero extra GPU pass;
+        // intentionally omits outer rounded `clip: true` so FemtoVG does not push a transparent-black offscreen FBO
+        // that would darken nested Slot 2/Slot 3 Liquid Glass surfaces—the inner feed stage clips via rectangular glScissor)
+        Rectangle {
             min-width: 0px;
             horizontal-stretch: 1;
-            padding: 0px;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: AppColors.edge;
+            background: root.glass-chat-bg;
+
+        VerticalBox {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding: 12px;
             spacing: 8px;
 
             // Optional transient context row (only shown when connected device badge or active status exists; workspace pill now sits at header top-right)
@@ -3171,39 +3665,68 @@ export component AiView inherits Rectangle {
                 }
             }
 
-            // Message feed or Empty welcome state
-            AiFeedScrollView {
-                english: root.english;
-                enabled: root.enabled;
-                streaming: root.streaming;
-                feed: root.feed;
-                file-changes: root.file-changes;
-                active-session-id: root.active-session-id;
-                scroll-revision: root.scroll-revision;
-                force-scroll-ticket: root.force-scroll-ticket;
-                fade-color: root.fade-color;
-                glass-opacity: root.glass-opacity;
-                has-wallpaper: root.has-wallpaper;
-                tr(s, e) => { return root.tr(s, e); }
-                send-quick-prompt(p) => { root.force-scroll-ticket += 1; root.send-quick-prompt(p); }
-                toggle-item(id) => { root.toggle-item(id); }
-                copy-text(t) => { root.copy-text(t); }
-                resend-message(id, t) => { return root.resend-message(id, t); }
-                respond-approval(id, ok) => { root.respond-approval(id, ok); }
-                stop-terminal => { root.stop-terminal(); }
-                open-diff(tid, path) => { root.open-diff(tid, path); }
-                revert-turn(tid) => { root.revert-turn(tid); }
-            }
+            // Scroll-through feed stage: messages glide cleanly underneath the floating Slot 3 Liquid Glass composer!
+            Rectangle {
+                vertical-stretch: 1;
+                min-width: 0px;
+                clip: true;
+                background: transparent;
 
-            // Queued follow-up messages tray (Codex-style: Steer / Edit / Delete)
-            if root.queued-messages.length > 0: Rectangle {
-                vertical-stretch: 0;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: AppColors.edge;
-                background: AppColors.card;
-                height: min(116px, queue-list.preferred-height + 8px);
-                ScrollView {
+                AiFeedScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    bottom-inset: floating-composer-dock.height + 10px;
+                    english: root.english;
+                    enabled: root.enabled;
+                    streaming: root.streaming;
+                    feed: root.feed;
+                    file-changes: root.file-changes;
+                    active-session-id: root.active-session-id;
+                    scroll-revision: root.scroll-revision;
+                    force-scroll-ticket: root.force-scroll-ticket;
+                    fade-color: root.fade-color;
+                    glass-opacity: root.glass-opacity;
+                    has-wallpaper: root.has-wallpaper;
+                    preview-surface-dark: root.preview-surface-dark;
+                    scroll-btn-surface-dark: root.scroll-btn-surface-dark;
+                    tr(s, e) => { return root.tr(s, e); }
+                    step-turn(cur, dir) => { return root.step-turn(cur, dir); }
+                    preview-region-changed(r) => { root.feed-preview-region = r; }
+                    scroll-btn-region-changed(r) => { root.feed-scroll-btn-region = r; }
+                    send-quick-prompt(p) => { root.force-scroll-ticket += 1; root.send-quick-prompt(p); }
+                    toggle-item(id) => { root.toggle-item(id); }
+                    copy-text(t) => { root.copy-text(t); }
+                    resend-message(id, t) => { return root.resend-message(id, t); }
+                    respond-approval(id, ok) => { root.respond-approval(id, ok); }
+                    stop-terminal => { root.stop-terminal(); }
+                    open-diff(tid, path) => { root.open-diff(tid, path); }
+                    revert-turn(tid) => { root.revert-turn(tid); }
+                }
+
+                floating-composer-dock:= VerticalBox {
+                    x: 0px;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    padding: 0px;
+                    spacing: 8px;
+
+                    // Queued follow-up messages tray (Codex-style: Steer / Edit / Delete)
+                    if root.queued-messages.length > 0: Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 14px;
+                        border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
+                        border-color: AppColors.edge;
+                        background: AppColors.inline-glass && !AppColors.high-contrast ? transparent : AppColors.card;
+                        height: min(116px, queue-list.preferred-height + 8px);
+                        if AppColors.inline-glass && !AppColors.high-contrast: Rectangle {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            border-radius: 14px;
+                            background: AppColors.effective-dark ? #070dc301 : #070d4301;
+                        }
+                        ScrollView {
                     x: 4px;
                     y: 4px;
                     width: parent.width - 8px;
@@ -3353,15 +3876,21 @@ export component AiView inherits Rectangle {
                 }
             }
 
-            // Bottom Composer Dock
+            // Floating Scroll-Through Bottom Composer Dock (Slot 3 Liquid Glass with LiveUI guardrail!)
             Rectangle {
                 min-width: 0px;
                 vertical-stretch: 0;
                 border-radius: 16px;
-                border-width: 1px;
-                border-color: composer-input.has-focus ? AppColors.accent.with-alpha(0.45) : AppColors.edge;
-                background: root.glass-composer-bg;
+                border-width: AppColors.inline-glass && !AppColors.high-contrast ? (composer-input.has-focus ? 1.5px : 0px) : 1px;
+                border-color: composer-input.has-focus ? AppColors.accent.with-alpha(0.55) : AppColors.edge;
+                background: AppColors.inline-glass && !AppColors.high-contrast ? transparent : root.glass-composer-bg;
                 animate border-color { duration: AppColors.motion ? 160ms : 0ms; }
+
+                if AppColors.inline-glass && !AppColors.high-contrast: Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    border-radius: 16px;
+                    background: AppColors.effective-dark ? #070dc301 : #070d4301;
+                }
 
                 VerticalBox {
                     padding: 12px;
@@ -3466,31 +3995,33 @@ export component AiView inherits Rectangle {
                             viewport-height: max(self.visible-height, composer-input.preferred-height + 8px);
                             vertical-scrollbar-policy: always-off;
                             horizontal-scrollbar-policy: always-off;
-                            ContextMenuArea {
+                            property <int> ctx-ticket: -1;
+                            property <int> ctx-delivery: ContextMenu.committed;
+                            changed ctx-delivery => {
+                                if self.ctx-ticket == ContextMenu.committed {
+                                    if ContextMenu.chosen-id == "cut" { composer-input.focus(); composer-input.cut(); }
+                                    else if ContextMenu.chosen-id == "copy" { composer-input.focus(); composer-input.copy(); }
+                                    else if ContextMenu.chosen-id == "paste" { composer-input.focus(); composer-input.paste(); }
+                                    else if ContextMenu.chosen-id == "select-all" { composer-input.focus(); composer-input.select-all(); }
+                                }
+                            }
+                            TouchArea {
                                 width: composer-scroll.viewport-width;
                                 height: composer-scroll.viewport-height;
                                 enabled: root.enabled;
-                                Menu {
-                                    MenuItem {
-                                        title: root.tr("剪切", root.english);
-                                        enabled: root.enabled && !root.draft.is-empty;
-                                        activated => { composer-input.focus(); composer-input.cut(); }
-                                    }
-                                    MenuItem {
-                                        title: root.tr("复制", root.english);
-                                        enabled: !root.draft.is-empty;
-                                        activated => { composer-input.focus(); composer-input.copy(); }
-                                    }
-                                    MenuItem {
-                                        title: root.tr("粘贴", root.english);
-                                        enabled: root.enabled;
-                                        activated => { composer-input.focus(); composer-input.paste(); }
-                                    }
-                                    MenuSeparator {}
-                                    MenuItem {
-                                        title: root.tr("全选", root.english);
-                                        enabled: !root.draft.is-empty;
-                                        activated => { composer-input.focus(); composer-input.select-all(); }
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                                        if !composer-input.has-focus { composer-input.focus(); }
+                                        composer-scroll.ctx-ticket = ContextMenu.open(
+                                            self.absolute-position.x + self.mouse-x,
+                                            self.absolute-position.y + self.mouse-y,
+                                            [
+                                                { id: "cut", title: root.tr("剪切", root.english), enabled: root.enabled && !root.draft.is-empty, separator-before: false },
+                                                { id: "copy", title: root.tr("复制", root.english), enabled: !root.draft.is-empty, separator-before: false },
+                                                { id: "paste", title: root.tr("粘贴", root.english), enabled: root.enabled, separator-before: false },
+                                                { id: "select-all", title: root.tr("全选", root.english), enabled: !root.draft.is-empty, separator-before: true },
+                                            ]
+                                        );
                                     }
                                 }
                                 composer-input:= TextInput {
@@ -3518,6 +4049,7 @@ export component AiView inherits Rectangle {
                                         }
                                     }
                                     key-pressed(event) => {
+                                        if ContextMenu.handle-key(event.text) { return accept; }
                                         if self.preedit-text != "" { return reject; }
                                         if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
                                             if root.draft != "" || root.attachments.length > 0 {
@@ -3915,6 +4447,130 @@ export component AiView inherits Rectangle {
 
                 }
             }
+                }
+            }
+        }
+        }
+    }
+
+    // Shared animated 50% Liquid Glass session `...` dropdown (smooth height reveal, zero opacity snap, single hover)
+    if root.configured && root.session-menu-open: TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close-session-menu(true);
+            }
+        }
+        scroll-event(_) => {
+            root.close-session-menu(true);
+            return reject;
+        }
+    }
+    session-menu-panel:= Rectangle {
+        property <length> menu-w: 142px;
+        property <length> menu-h: 116px;
+        property <bool> upward: root.session-menu-anchor-y + self.menu-h + 8px > root.height && root.session-menu-anchor-y > self.menu-h + 34px;
+        visible: root.configured && (root.session-menu-open || root.session-menu-phase > 0.01);
+        x: max(8px, min(root.session-menu-anchor-x - self.menu-w, root.width - self.menu-w - 8px));
+        y: self.upward
+            ? max(8px, root.session-menu-anchor-y - 32px - self.height)
+            : max(8px, root.session-menu-anchor-y + 2px);
+        width: self.menu-w;
+        height: self.menu-h * root.session-menu-phase;
+        clip: true;
+        background: transparent;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 13px;
+            background: AppColors.inline-glass && !AppColors.high-contrast
+                ? (root.session-menu-surface-dark ? #070dc201 : #070d4201)
+                : AppColors.surface;
+            border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
+            border-color: AppColors.edge;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
+                ? transparent
+                : (root.session-menu-surface-dark ? #00000050 : #223a661f);
+        }
+
+        session-menu-keys:= FocusScope {
+            x: 0px;
+            y: parent.upward ? parent.height - parent.menu-h : 0px;
+            width: parent.width;
+            height: parent.menu-h;
+            enabled: root.session-menu-open;
+            key-pressed(event) => {
+                let count = root.session-menu-can-delete ? 3 : 2;
+                if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab {
+                    root.close-session-menu(true);
+                    return accept;
+                } else if event.text == Key.DownArrow {
+                    root.session-menu-selected = root.session-menu-selected + 1 >= count ? 0 : root.session-menu-selected + 1;
+                    return accept;
+                } else if event.text == Key.UpArrow {
+                    root.session-menu-selected = root.session-menu-selected <= 0 ? count - 1 : root.session-menu-selected - 1;
+                    return accept;
+                } else if event.text == Key.Home {
+                    root.session-menu-selected = 0;
+                    return accept;
+                } else if event.text == Key.End {
+                    root.session-menu-selected = count - 1;
+                    return accept;
+                } else if (event.text == Key.Return || event.text == " ") && root.session-menu-selected >= 0 {
+                    root.invoke-session-menu-action(root.session-menu-selected);
+                    return accept;
+                }
+                return reject;
+            }
+            VerticalBox {
+                padding: 5px;
+                spacing: 2px;
+                AiSessionMenuAction {
+                    label: root.tr(root.session-menu-pinned ? "取消置顶" : "置顶", root.english);
+                    icon: @image-url("icons/pin.svg");
+                    enabled: root.enabled;
+                    surface-dark: root.session-menu-surface-dark;
+                    highlighted: root.session-menu-selected == 0;
+                    hover-changed(h) => {
+                        if h { root.session-menu-selected = 0; }
+                        else if root.session-menu-selected == 0 { root.session-menu-selected = -1; }
+                    }
+                    activated => { root.invoke-session-menu-action(0); }
+                }
+                AiSessionMenuAction {
+                    label: root.tr("重命名", root.english);
+                    icon: @image-url("icons/edit.svg");
+                    enabled: root.enabled;
+                    surface-dark: root.session-menu-surface-dark;
+                    highlighted: root.session-menu-selected == 1;
+                    hover-changed(h) => {
+                        if h { root.session-menu-selected = 1; }
+                        else if root.session-menu-selected == 1 { root.session-menu-selected = -1; }
+                    }
+                    activated => { root.invoke-session-menu-action(1); }
+                }
+                AiSessionMenuAction {
+                    label: root.tr("删除", root.english);
+                    icon: @image-url("icons/trash.svg");
+                    danger: true;
+                    enabled: root.session-menu-can-delete;
+                    surface-dark: root.session-menu-surface-dark;
+                    highlighted: root.session-menu-can-delete && root.session-menu-selected == 2;
+                    hover-changed(h) => {
+                        if h { root.session-menu-selected = 2; }
+                        else if root.session-menu-selected == 2 { root.session-menu-selected = -1; }
+                    }
+                    activated => { root.invoke-session-menu-action(2); }
+                }
+            }
         }
     }
 }
@@ -4178,6 +4834,13 @@ export component AiRenameSessionBody inherits VerticalBox {
     callback cancel();
     callback confirm();
     forward-focus: rename-input;
+    public function focus-last() {
+        if root.session-title != "" {
+            confirm-btn.focus();
+        } else {
+            cancel-btn.focus();
+        }
+    }
 
     padding: 22px;
     spacing: 14px;
@@ -4226,12 +4889,12 @@ export component AiRenameSessionBody inherits VerticalBox {
         spacing: 8px;
         vertical-stretch: 0;
         Rectangle { background: transparent; horizontal-stretch: 1; }
-        ActionButton {
+        cancel-btn:= ActionButton {
             height: 32px;
             text: root.tr("取消", root.english);
             clicked => { root.cancel(); }
         }
-        ActionButton {
+        confirm-btn:= ActionButton {
             height: 32px;
             text: root.tr("保存", root.english);
             primary: true;
@@ -4254,7 +4917,15 @@ export component AiDiffModalBody inherits VerticalBox {
     pure callback tr(string, bool) -> string;
     callback select-file(string);
     callback revert();
-    callback close();
+    out property <length> close-x: close-slot.absolute-position.x - root.absolute-position.x;
+    out property <length> close-y: close-slot.absolute-position.y - root.absolute-position.y;
+    public function focus-first() {
+        if root.enabled && !root.reverted {
+            revert-btn.focus();
+        } else {
+            diff-start.focus();
+        }
+    }
 
     padding: 20px;
     spacing: 12px;
@@ -4318,7 +4989,7 @@ export component AiDiffModalBody inherits VerticalBox {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            ActionButton {
+            revert-btn:= ActionButton {
                 height: 30px;
                 text: root.reverted ? root.tr("已撤销", root.english) : root.tr("撤销本轮变更", root.english);
                 icon: @image-url("icons/undo.svg");
@@ -4330,13 +5001,9 @@ export component AiDiffModalBody inherits VerticalBox {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            DesktopTool {
+            close-slot:= Rectangle {
                 width: 30px;
                 height: 30px;
-                show-text: false;
-                label: root.tr("关闭", root.english);
-                icon: @image-url("icons/close.svg");
-                clicked => { root.close(); }
             }
         }
     }
@@ -4413,16 +5080,21 @@ export component AiDiffModalBody inherits VerticalBox {
         vertical-stretch: 1;
         border-radius: 12px;
         border-width: 1px;
-        border-color: AppColors.edge;
+        border-color: diff-start.has-focus ? AppColors.accent : AppColors.edge;
         background: AppColors.inset;
         clip: true;
+
+        diff-start:= FocusScope {
+            focus-on-tab-navigation: false;
+            focus-on-click: false;
+        }
 
         ScrollView {
             width: parent.width;
             height: parent.height;
             viewport-width: self.visible-width;
             viewport-height: max(self.visible-height, diff-code-col.preferred-height);
-            vertical-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
             horizontal-scrollbar-policy: always-off;
 
             diff-code-col:= VerticalBox {

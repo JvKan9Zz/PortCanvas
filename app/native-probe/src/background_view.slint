@@ -12,9 +12,16 @@ export component BackgroundSettings inherits VerticalBox {
     pure callback tr(string,bool)->string;callback action(string);callback controls();callback picker-position(float,float);
     in property <int> focus-ticket;changed focus-ticket=>{color-trigger.focus();}
     padding:0px;spacing:12px;
-    Text {text:root.tr("背景",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:Palette.foreground;}
-    Rectangle {height:78px;vertical-stretch:0;background:root.color;border-radius:12px;border-width:1px;border-color:AppColors.edge;clip:true;
-        if root.has-frame:Image {source:root.frame;width:parent.width;height:parent.height;image-fit:cover;source-clip-x:round(root.crop-x*root.source-width);source-clip-y:round(root.crop-y*root.source-height);source-clip-width:max(1,round(root.crop-width*root.source-width));source-clip-height:max(1,round(root.crop-height*root.source-height));}
+    Text {text:root.tr("背景",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
+    Rectangle {height:78px;vertical-stretch:0;background:root.has-frame?transparent:root.color;border-radius:12px;border-width:1px;border-color:AppColors.effective-dark?rgba(255,255,255,0.14):AppColors.edge;clip:true;
+        if root.has-frame:Image {
+            property <int> cx: clamp(round(root.crop-x*root.source-width), 0, max(0, root.source-width - 1));
+            property <int> cy: clamp(round(root.crop-y*root.source-height), 0, max(0, root.source-height - 1));
+            source:root.frame;width:parent.width;height:parent.height;image-fit:cover;
+            source-clip-x:self.cx;source-clip-y:self.cy;
+            source-clip-width:clamp(round(root.crop-width*root.source-width), 1, max(1, root.source-width - self.cx));
+            source-clip-height:clamp(round(root.crop-height*root.source-height), 1, max(1, root.source-height - self.cy));
+        }
     }
     HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
         Text {text:root.tr("颜色",root.english);font-size:11px;color:AppColors.muted;horizontal-stretch:0;vertical-alignment:center;}
@@ -33,12 +40,12 @@ export component BackgroundSettings inherits VerticalBox {
     }
     if root.cancellable:Button {text:root.tr("取消导入",root.english);clicked=>{root.action("cancel");}}
     if root.video:HorizontalBox {padding:0px;vertical-stretch:0;
-        Text {text:root.tr("视频音量",root.english);color:Palette.foreground;vertical-alignment:center;}
+        Text {text:root.tr("视频音量",root.english);color:AppColors.ink;vertical-alignment:center;}
         volume-slider:=Slider {accessible-label:root.tr("视频音量",root.english);value<=>root.volume;minimum:0;maximum:100;enabled:root.enabled&&!root.busy;changed(_)=>{root.controls();}}
-        Text {text:round(root.volume)+"%";color:Palette.foreground;min-width:45px;horizontal-stretch:0;vertical-alignment:center;}
+        Text {text:round(root.volume)+"%";color:AppColors.ink;min-width:45px;horizontal-stretch:0;vertical-alignment:center;}
     }
-    if root.status!="":HorizontalBox {padding:0px;vertical-stretch:0;ActivityIndicator {active:root.busy;}Text {text:root.status;color:Palette.foreground;wrap:word-wrap;}}
-    if root.error!="":Text {text:root.tr(root.error,root.english);color:Palette.foreground;wrap:word-wrap;vertical-stretch:0;}
+    if root.status!="":HorizontalBox {padding:0px;vertical-stretch:0;ActivityIndicator {active:root.busy;}Text {text:root.status;color:AppColors.ink;wrap:word-wrap;}}
+    if root.error!="":Text {text:root.tr(root.error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
 }
 export component BackgroundCropView inherits VerticalBox {
     in property <bool> english;in property <bool> busy;in property <image> frame;
@@ -48,7 +55,7 @@ export component BackgroundCropView inherits VerticalBox {
     pure callback tr(string,bool)->string;callback response(bool);callback reset();callback gesture(int,float,float);callback arrow(float,float,bool);
     public function focus-selection(){selection.focus();}
     padding:20px;spacing:12px;
-    Text {text:root.tr("裁剪背景",root.english);font-size:20px;font-weight:AppColors.bold-weight;color:Palette.foreground;vertical-stretch:0;}
+    Text {text:root.tr("裁剪背景",root.english);font-size:20px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-stretch:0;}
     Rectangle {background:#171c24;border-radius:14px;clip:true;
         property <float> scale:min(self.width/max(1,root.source-width)/1px,self.height/max(1,root.source-height)/1px);
         picture:=Rectangle {width:root.source-width*parent.scale*1px;height:root.source-height*parent.scale*1px;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
@@ -78,7 +85,7 @@ export component BackgroundCropView inherits VerticalBox {
             }
         }
     }
-    if root.error!="":Text {text:root.tr(root.error,root.english);color:#ce3535;wrap:word-wrap;vertical-stretch:0;}
+    if root.error!="":Text {text:root.tr(root.error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
     HorizontalBox {padding:0px;height:36px;vertical-stretch:0;
         Button {text:root.tr("重置范围",root.english);enabled:!root.busy;clicked=>{root.reset();}}
         Rectangle {background:transparent;horizontal-stretch:1;}

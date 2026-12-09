@@ -1,5 +1,6 @@
 //! Native view state. The shared terminal pool remains the owner of PTYs and tmux sessions.
 use crate::terminal::Terminal;
+use portcanvas_core::terminal_pool::AI_TAB_KEY;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -106,8 +107,9 @@ impl Sessions {
         }
         if !self.panes.contains_key(&self.active) {
             self.active = tabs
-                .first()
-                .and_then(|t| t["key"].as_str())
+                .iter()
+                .filter_map(|t| t["key"].as_str())
+                .find(|key| *key != AI_TAB_KEY)
                 .unwrap_or_default()
                 .into();
         }
@@ -202,6 +204,23 @@ mod tests {
         json!({"deviceKey":device,"tabs":[{"key":"main","number":1,"state":{"id":id,"phase":"connected"}},
             {"key":"second","number":2,"state":{"id":id+1,"phase":"connected"}}]})
     }
+    #[test]
+    fn normal_terminal_is_default_but_an_explicit_ai_selection_is_preserved() {
+        let catalog = serde_json::json!({
+            "deviceKey": "device",
+            "tabs": [
+                { "key": AI_TAB_KEY, "number": 0 },
+                { "key": "main", "number": 1 }
+            ]
+        });
+        let mut sessions = Sessions::default();
+        sessions.sync(&catalog);
+        assert_eq!(sessions.active, "main");
+        sessions.active = AI_TAB_KEY.into();
+        sessions.sync(&catalog);
+        assert_eq!(sessions.active, AI_TAB_KEY);
+    }
+
     #[test]
     fn packets_drafts_and_device_changes_are_isolated() {
         let mut s = Sessions::default();

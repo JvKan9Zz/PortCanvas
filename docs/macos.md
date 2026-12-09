@@ -1,10 +1,10 @@
 # macOS native build
 
-The native macOS build uses shared Rust services, Slint/winit/FemtoVG, AppKit window integration and AVFoundation background playback. It targets macOS 13.0 and newer. One Universal app contains `arm64` and `x86_64` slices. The PR's acceptance record identifies the systems actually exercised.
+The native macOS build uses shared Rust services, Slint/winit/FemtoVG, AppKit window integration (`NSGlassEffectView` on macOS 26+ with `NSVisualEffectView` fallback on macOS 13–25) and AVFoundation background playback. Starting with **v0.9.0**, macOS releases target **Apple Silicon (`arm64`) on macOS 13.0+** only; Intel Mac (`x86_64`) remains supported on stable **v0.8.6**.
 
 ## Get and install the app
 
-Download the v0.6.3 Universal DMG and its SHA-256 checksum from GitHub Releases. [macOS DMG](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.6.3/PortCanvas_0.6.3_universal.dmg) · [SHA-256](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.6.3/PortCanvas_0.6.3_universal.dmg.sha256)
+Download the Apple Silicon (`arm64`) DMG and `SHA256SUMS` from GitHub Releases. Intel Mac users should stay on `v0.8.6` Universal.
 
 Quit any running PortCanvas before replacing an installed copy. Open the DMG, drag `PortCanvas.app` to Applications, then open the copy in Applications and eject the disk image.
 
@@ -29,7 +29,7 @@ Install Xcode 26+ (or Command Line Tools with the macOS 26+ SDK) and Rust 1.90.0
 
 ```bash
 rustup toolchain install 1.90.0 --profile minimal
-rustup target add --toolchain 1.90.0 aarch64-apple-darwin x86_64-apple-darwin
+rustup target add --toolchain 1.90.0 aarch64-apple-darwin
 
 # Choose cache locations outside any synchronized project directory.
 export CARGO_TARGET_DIR="$HOME/Library/Caches/PortCanvas/build"
@@ -40,16 +40,16 @@ mkdir -p "$CARGO_TARGET_DIR" "$WCS_DATA_DIR" "$TMPDIR" "$HOME/Library/Caches/Por
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export RUSTUP_TOOLCHAIN=1.90.0
 export PORTCANVAS_TEST_KEYCHAIN_SERVICE="io.portcanvas.test.credentials.local-$(uuidgen)"
-cargo fetch --manifest-path app/native-probe/Cargo.toml --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+cargo fetch --manifest-path app/native-probe/Cargo.toml --locked --target aarch64-apple-darwin
 python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads
 python3 -B app/tools/macos_test_keychain.py test --manifest-path app/native-probe/Cargo.toml --locked
 python3 -B -m unittest discover -s app/tests -p 'test_*.py'
 python3 -B app/tools/macos_test_keychain.py cleanup
-bash app/tools/build-macos.sh --output "$HOME/Library/Caches/PortCanvas/packages/native-0.6.3"
+bash app/tools/build-macos.sh --output "$HOME/Library/Caches/PortCanvas/packages/native-0.9.0"
 ```
 
 The test wrapper records exact executable-specific disposable Keychain services in `WCS_TEST_ROOT/test-keychain-items.tsv`, alongside the unit tests' random service ledger. Run `cleanup` even after a failed test: it validates every ownership record, removes only those exact services for the test key account, and verifies their absence. It does not enumerate Keychain entries or delete by prefix. Keep `WCS_TEST_ROOT` isolated for this run.
 
-The output contains `PortCanvas.app`, `PortCanvas_0.6.3_universal.dmg`, `PortCanvas_0.6.3_universal.app.tar.gz`, `SHA256SUMS` and `validation.json`. `Contents/Resources/BUILD-INFO.json` records source revision, whether the checkout has local modifications, build epoch, version and signing status. The packaging check covers both Mach-O slices, macOS 13.0 load commands, system-only dynamic dependencies, bundle metadata, icon, licenses, ad-hoc signature and DMG integrity.
+The output contains `PortCanvas.app`, `PortCanvas_0.9.0_arm64.dmg`, `PortCanvas_0.9.0_arm64.app.tar.gz`, `SHA256SUMS` and `validation.json`. `Contents/Resources/BUILD-INFO.json` records source revision, whether the checkout has local modifications, build epoch, version and signing status. The packaging check covers the `arm64` Mach-O slice, macOS 13.0 load commands, system-only dynamic dependencies, bundle metadata, icon, licenses, ad-hoc signature and DMG integrity.
 
-Cargo lockfiles, Rust version and the deployment target define repeatable build inputs. Tar ownership, timestamps and entry order are normalized from `SOURCE_DATE_EPOCH` (default: source commit time), and archives contain only regular files/directories under one `PortCanvas.app` root. DMG filesystem metadata and host SDK/compiler differences mean the complete output is not claimed to be byte-for-byte reproducible. Mac CI builds the Universal package on the current `macos-26` runner and runs an additional Intel macOS 15 contract/GUI compile check using its installed Xcode 26 SDK. Each run records its actual OS, architecture and SDK. Windows still uses `app/tools/build-native.sh` and its existing installer/CI.
+Cargo lockfiles, Rust version and the deployment target define repeatable build inputs. Tar ownership, timestamps and entry order are normalized from `SOURCE_DATE_EPOCH` (default: source commit time), and archives contain only regular files/directories under one `PortCanvas.app` root. DMG filesystem metadata and host SDK/compiler differences mean the complete output is not claimed to be byte-for-byte reproducible. Mac CI builds and live-tests the Apple Silicon (`arm64`) package on the `macos-26` runner. Each run records its actual OS, architecture and SDK. Windows still uses `app/tools/build-native.sh` and its existing installer/CI.

@@ -17,9 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  universal:
+  macos-arm64:
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -27,7 +27,7 @@ jobs:
       RUSTUP_TOOLCHAIN: '1.90.0'
       CARGO_INCREMENTAL: '0'
       MACOSX_DEPLOYMENT_TARGET: '13.0'
-      PORTCANVAS_TEST_KEYCHAIN_SERVICE: io.portcanvas.test.credentials.ci-${{ github.run_id }}-${{ github.run_attempt }}-universal
+      PORTCANVAS_TEST_KEYCHAIN_SERVICE: io.portcanvas.test.credentials.ci-${{ github.run_id }}-${{ github.run_attempt }}-arm64
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -39,104 +39,61 @@ jobs:
             echo "WCS_DATA_DIR=$RUNNER_TEMP/portcanvas-tests/gui-data"
             echo "TMPDIR=$RUNNER_TEMP/portcanvas-temp/"
           } >> "$GITHUB_ENV"
-      - name: Record host and install the pinned Rust targets
+      - name: Record host and install the pinned Apple Silicon Rust target
         run: |
           sw_vers
           uname -m
+          test "$(uname -m)" = arm64
           xcode-select -p
           xcrun --show-sdk-version
           mkdir -p "$WCS_DATA_DIR" "$TMPDIR"
           rustup toolchain install 1.90.0 --profile minimal
-          rustup target add --toolchain 1.90.0 aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add --toolchain 1.90.0 aarch64-apple-darwin
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             ${{ runner.temp }}/portcanvas-target
-          key: macos26-${{ runner.arch }}-universal-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
+          key: macos26-arm64-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
           restore-keys: |
+            macos26-arm64-rust190-
             macos26-${{ runner.arch }}-universal-rust190-
-      - name: Test shared services and native platform contracts on the runner architecture
+      - name: Test shared services, native platform contracts, and GUI unit tests on ARM64
         run: |
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads
           python3 -B app/tools/macos_test_keychain.py test --manifest-path app/native-probe/Cargo.toml --locked
           cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --test macos_fonts -- --nocapture
+          cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --bin PortCanvasNative
           python3 -B -m unittest discover -s app/tests -p 'test_*.py'
       - name: Remove only exact test Keychain services recorded by this job
         if: always()
         run: python3 -B app/tools/macos_test_keychain.py cleanup
-      - name: Build, inspect and ad-hoc sign the universal test app and DMG
+      - name: Build, inspect and ad-hoc sign the Apple Silicon ARM64 app and DMG
         run: |
           bash app/tools/build-macos.sh --output "$RUNNER_TEMP/portcanvas-macos-artifacts"
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo --config 'profile.release.build-override.strip="none"' build \
-              --manifest-path plugins/fast-downloader/worker/Cargo.toml \
-              --release --target "$target"
-          done
-          lipo -create \
-            "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/pc-downloader-worker" \
-            "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/pc-downloader-worker" \
-            -output "$RUNNER_TEMP/portcanvas-macos-artifacts/pc-downloader-worker"
+          cargo --config 'profile.release.build-override.strip="none"' build \
+            --manifest-path plugins/fast-downloader/worker/Cargo.toml \
+            --release --target aarch64-apple-darwin
+          cp "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/pc-downloader-worker" \
+            "$RUNNER_TEMP/portcanvas-macos-artifacts/pc-downloader-worker"
           chmod +x "$RUNNER_TEMP/portcanvas-macos-artifacts/pc-downloader-worker"
           lipo -info "$RUNNER_TEMP/portcanvas-macos-artifacts/pc-downloader-worker"
-      - name: Preserve test packages and verification details for this PR
+      - name: Verify live macOS 26 ARM64 window, native glass, and clean shutdown
+        run: |
+          python3 -B app/tools/macos_cloud_smoke.py \
+            --app "$RUNNER_TEMP/portcanvas-macos-artifacts/PortCanvas.app" \
+            --out "$RUNNER_TEMP/portcanvas-macos-artifacts/live-smoke"
+      - name: Preserve test packages and verification details
         uses: actions/upload-artifact@v4
         with:
-          name: PortCanvas-macOS-universal-test
+          name: PortCanvas-macOS-arm64-test
           path: |
             ${{ runner.temp }}/portcanvas-macos-artifacts/*.dmg
             ${{ runner.temp }}/portcanvas-macos-artifacts/*.app.tar.gz
             ${{ runner.temp }}/portcanvas-macos-artifacts/SHA256SUMS
             ${{ runner.temp }}/portcanvas-macos-artifacts/validation.json
             ${{ runner.temp }}/portcanvas-macos-artifacts/pc-downloader-worker
+            ${{ runner.temp }}/portcanvas-macos-artifacts/live-smoke/*
           if-no-files-found: error
           retention-days: 14
-
-  intel-compatibility:
-    # Verified runner-images labels: macos-15-intel is x64; default Xcode is 16.4.
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      RUSTUP_TOOLCHAIN: '1.90.0'
-      CARGO_INCREMENTAL: '0'
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-      PORTCANVAS_TEST_KEYCHAIN_SERVICE: io.portcanvas.test.credentials.ci-${{ github.run_id }}-${{ github.run_attempt }}-intel
-      PYTHONDONTWRITEBYTECODE: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure isolated test paths
-        run: |
-          {
-            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/portcanvas-target"
-            echo "WCS_TEST_ROOT=$RUNNER_TEMP/portcanvas-tests"
-            echo "WCS_DATA_DIR=$RUNNER_TEMP/portcanvas-tests/gui-data"
-            echo "TMPDIR=$RUNNER_TEMP/portcanvas-temp/"
-          } >> "$GITHUB_ENV"
-      - name: Record the Intel compatibility host and SDK
-        run: |
-          sw_vers
-          test "$(uname -m)" = x86_64
-          xcrun --show-sdk-version
-          mkdir -p "$WCS_DATA_DIR" "$TMPDIR"
-          rustup toolchain install 1.90.0 --profile minimal
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/portcanvas-target
-          key: macos15-intel-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
-          restore-keys: |
-            macos15-intel-rust190-
-      - name: Test shared and native contracts on Intel macOS 15
-        run: |
-          python3 -B app/tools/macos_test_keychain.py test --manifest-path app/core/Cargo.toml --locked --features downloads
-          python3 -B app/tools/macos_test_keychain.py test --manifest-path app/native-probe/Cargo.toml --locked
-          cargo test --manifest-path app/native-probe/Cargo.toml --locked --features gui --test macos_fonts -- --nocapture
-          cargo check --manifest-path app/native-probe/Cargo.toml --locked --features gui
-          python3 -B -m unittest discover -s app/tests -p 'test_*.py'
-      - name: Remove only exact test Keychain services recorded by this job
-        if: always()
-        run: python3 -B app/tools/macos_test_keychain.py cleanup

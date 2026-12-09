@@ -66,6 +66,10 @@ class MacPackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'link|regular'):
                 self.package.create_archive(app, root / 'bad.tar.gz', 0)
 
+    def test_package_stem_defaults_to_arm64_and_keeps_universal_option(self):
+        self.assertEqual(self.package.package_stem('0.9.0'), 'PortCanvas_0.9.0_arm64')
+        self.assertEqual(self.package.package_stem('0.9.0', universal=True), 'PortCanvas_0.9.0_universal')
+
     def test_output_must_be_new_and_parent_exists(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

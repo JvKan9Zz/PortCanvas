@@ -20,6 +20,234 @@ use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 type PendingHost = Arc<Mutex<Option<(u64, oneshot::Sender<bool>)>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingDisconnect {
+    generation: u64,
+    device_id: String,
+    device_name: String,
+    reason: String,
+}
+
+#[derive(Default)]
+struct DisconnectNotices {
+    queued: Option<PendingDisconnect>,
+    active: Option<PendingDisconnect>,
+}
+
+impl DisconnectNotices {
+    fn queue(&mut self, notice: PendingDisconnect) {
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|existing| existing.generation > notice.generation)
+        {
+            return;
+        }
+        self.queued = Some(notice);
+    }
+
+    fn take_ready(&mut self, current_dialog: i32, latest_generation: u64) -> Option<PendingDisconnect> {
+        let ready = self.queued.as_ref()?;
+        if ready.generation < latest_generation {
+            self.queued = None;
+            return None;
+        }
+        if current_dialog == 0 || matches!(current_dialog, 4 | 5 | 16) {
+            let notice = self.queued.take();
+            self.active = notice.clone();
+            return notice;
+        }
+        None
+    }
+
+    fn take_active(&mut self) -> Option<PendingDisconnect> {
+        self.active.take()
+    }
+
+    fn clear_all(&mut self) {
+        self.queued = None;
+        self.active = None;
+    }
+}
+
+fn present_disconnect_dialog(ui: &Workbench, notice: &PendingDisconnect) {
+    let english = ui.get_english();
+    let reason_text = if notice.reason.trim().is_empty() {
+        text("设备连接意外中断，请检查网络或设备供电状态。", english)
+    } else {
+        text(&notice.reason, english)
+    };
+    let body = if notice.device_name.trim().is_empty() {
+        format!("{}{}", text("断联原因：", english), reason_text)
+    } else {
+        format!(
+            "{}{}\n{}{}",
+            text("设备：", english),
+            notice.device_name,
+            text("断联原因：", english),
+            reason_text
+        )
+    };
+    ui.set_dialog_title(text("设备连接已断开", english).into());
+    ui.set_dialog_message(body.into());
+    ui.set_dialog_kind(22);
+}
+
+fn try_present_disconnect(
+    ui: &Workbench,
+    notices: &Arc<Mutex<DisconnectNotices>>,
+    latest: &Arc<AtomicU64>,
+) {
+    let notice = notices
+        .lock()
+        .unwrap()
+        .take_ready(ui.get_dialog_kind(), latest.load(Ordering::SeqCst));
+    if let Some(notice) = notice {
+        present_disconnect_dialog(ui, &notice);
+    }
+}
+
+fn resolve_saved_profile(devices: &[Profile], target_id: Option<&str>) -> std::result::Result<Profile, &'static str> {
+    let id = target_id.filter(|s| !s.is_empty()).ok_or("找不到指定 ID 的已保存设备。")?;
+    devices
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or("找不到指定 ID 的已保存设备。")
+}
+
+fn profile_needs_password_input(profile: &Profile) -> bool {
+    profile.auth_method == AuthMethod::Password
+        && (!profile.remember_password || profile.encrypted_secret.is_none())
+}
+
+fn reveal_device_error(ui: &Workbench, message: &str) {
+    ui.set_settings_open(false);
+    ui.set_ai_config_open(false);
+    ui.set_page(0);
+    ui.set_error(message.into());
+}
+
+fn step_user_turn(kinds: &[i32], current: i32, dir: i32) -> i32 {
+    if kinds.is_empty() {
+        return -1;
+    }
+    if dir == 0 {
+        if current == -2 {
+            return kinds.iter().position(|&k| k == 0).map(|i| i as i32).unwrap_or(-1);
+        }
+        return kinds.iter().rposition(|&k| k == 0).map(|i| i as i32).unwrap_or(-1);
+    }
+    if dir > 0 {
+        let start = if current < 0 { 0 } else { (current as usize).saturating_add(1) };
+        if let Some(rel) = kinds.get(start..).and_then(|s| s.iter().position(|&k| k == 0)) {
+            return (start + rel) as i32;
+        }
+        if current >= 0 && (current as usize) < kinds.len() && kinds[current as usize] == 0 {
+            return current;
+        }
+        return kinds.iter().rposition(|&k| k == 0).map(|i| i as i32).unwrap_or(-1);
+    }
+    let end = if current < 0 {
+        kinds.len()
+    } else {
+        (current as usize).min(kinds.len())
+    };
+    if let Some(idx) = kinds[..end].iter().rposition(|&k| k == 0) {
+        return idx as i32;
+    }
+    if current >= 0 && (current as usize) < kinds.len() && kinds[current as usize] == 0 {
+        return current;
+    }
+    kinds.iter().position(|&k| k == 0).map(|i| i as i32).unwrap_or(-1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_connect(
+    ui: &Workbench,
+    weak: &slint::Weak<Workbench>,
+    services: &Arc<Services>,
+    runtime: &Arc<tokio::runtime::Runtime>,
+    pending: &PendingHost,
+    ids: &Arc<AtomicU64>,
+    jobs: &Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    operation: &Arc<AtomicU64>,
+    disconnect_notices: &Arc<Mutex<DisconnectNotices>>,
+    profile: Profile,
+    secret: Zeroizing<String>,
+    reveal_error_on_devices: bool,
+) {
+    disconnect_notices.lock().unwrap().clear_all();
+    if ui.get_dialog_kind() == 22 {
+        ui.set_dialog_kind(0);
+    }
+    ui.set_busy(true);
+    let serial = operation.fetch_add(1, Ordering::SeqCst) + 1;
+    let prompt_ui = weak.clone();
+    let host_pending = pending.clone();
+    let ids = ids.clone();
+    let confirm: HostConfirmation = Arc::new(move |identity, cancel| {
+        let id = ids.fetch_add(1, Ordering::Relaxed);
+        let (send, receive) = oneshot::channel();
+        *host_pending.lock().unwrap() = Some((id, send));
+        let pending = host_pending.clone();
+        let show_pending = pending.clone();
+        let show_cancel = cancel.clone();
+        let _ = prompt_ui.upgrade_in_event_loop(move |ui| {
+            if !show_cancel.is_cancelled()
+                && show_pending
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+            {
+                ui.set_dialog_title("首次连接设备".into());
+                ui.set_dialog_message(
+                    format!(
+                        "{}\n{}\n{}",
+                        text("请核对目标设备的SSH身份", ui.get_english()),
+                        identity.address,
+                        identity.fingerprint
+                    )
+                    .into(),
+                );
+                ui.set_dialog_kind(2);
+            }
+        });
+        Box::pin(async move {
+            let accepted = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => false,
+                result = receive => result.unwrap_or(false)
+            };
+            let mut slot = pending.lock().unwrap();
+            if slot.as_ref().is_some_and(|(current, _)| *current == id) {
+                slot.take();
+            }
+            Ok(accepted)
+        })
+    });
+    let service = services.clone();
+    let weak = weak.clone();
+    let operation = operation.clone();
+    let pending = pending.clone();
+    jobs.lock().unwrap().push(runtime.spawn(async move {
+        let result = service.connect(profile, secret, confirm).await;
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if operation.load(Ordering::SeqCst) == serial {
+                if let Err(e) = result {
+                    if reveal_error_on_devices {
+                        reveal_device_error(&ui, &e.to_string());
+                    } else {
+                        ui.set_error(e.to_string().into());
+                    }
+                }
+                device_state(&ui, &service.devices.snapshot(), &pending);
+            }
+        });
+    }));
+}
 pub(super) fn text(source: &str, english: bool) -> String {
     if source.is_empty() {
         return String::new();
@@ -216,10 +444,14 @@ pub fn run() -> Result<()> {
         if let Some(ui)=weak.upgrade(){ui.set_toast_message(text(&message,ui.get_english()).into());ui.set_toast_open(true);let weak=ui.as_weak();timer.start(slint::TimerMode::SingleShot,std::time::Duration::from_secs(3),move||{if let Some(ui)=weak.upgrade(){ui.set_toast_open(false);}});}
     }});
     let pending: PendingHost = Arc::new(Mutex::new(None));
+    let last_connected: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+    let disconnect_notices: Arc<Mutex<DisconnectNotices>> = Arc::new(Mutex::new(DisconnectNotices::default()));
     let request_id = Arc::new(AtomicU64::new(1));
     let generation = Arc::new(AtomicU64::new(0));
     let weak = ui.as_weak();
     let host_pending = pending.clone();
+    let event_last_connected = last_connected.clone();
+    let event_disconnect_notices = disconnect_notices.clone();
     let latest = generation.clone();
     let file_wake=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let found_model = Rc::new(VecModel::<DeviceRow>::default());
@@ -232,17 +464,71 @@ pub fn run() -> Result<()> {
             let ssh = value["ssh"].as_str().unwrap_or("disconnected").to_owned();
             let stage = value["connectionStage"].as_str().unwrap_or("").to_owned();
             let message = value["message"].as_str().unwrap_or("").to_owned();
+            let unexpected_disconnect = value["unexpectedDisconnect"].as_bool().unwrap_or(false);
+            let disconnect_reason = value["disconnectReason"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(message.as_str())
+                .to_owned();
             if ssh == "error" {
                 debug_log::warn("ssh", &format!("state={ssh} stage={stage} msg={message}"));
+            } else if unexpected_disconnect {
+                debug_log::warn("ssh", &format!("state={ssh} unexpected=true reason={disconnect_reason}"));
             } else if matches!(ssh.as_str(), "connected" | "disconnected") {
                 debug_log::info("ssh", &format!("state={ssh} stage={stage}"));
             }
             latest.fetch_max(number, Ordering::SeqCst);
             let latest = latest.clone();
             let pending = host_pending.clone();
+            let last_connected = event_last_connected.clone();
+            let notices = event_disconnect_notices.clone();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if number >= latest.load(Ordering::SeqCst) {
+                    let prev_connected = last_connected.lock().unwrap().clone();
                     device_state(&ui, &value, &pending);
+                    if ssh == "connected" {
+                        let dev_id = value["deviceId"].as_str().unwrap_or("").to_owned();
+                        let dev_name = value["device"].as_str().unwrap_or("").to_owned();
+                        *last_connected.lock().unwrap() = Some((dev_id, dev_name));
+                        notices.lock().unwrap().clear_all();
+                        if ui.get_dialog_kind() == 22 {
+                            ui.set_dialog_kind(0);
+                        }
+                    } else if ssh == "connecting" {
+                        notices.lock().unwrap().clear_all();
+                        if ui.get_dialog_kind() == 22 {
+                            ui.set_dialog_kind(0);
+                        }
+                    } else if ssh == "disconnected" {
+                        if unexpected_disconnect {
+                            let (fallback_id, fallback_name) = prev_connected.unwrap_or_default();
+                            let dev_id = value["deviceId"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or(fallback_id);
+                            let dev_name = value["device"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| (!fallback_name.is_empty()).then_some(fallback_name))
+                                .unwrap_or_else(|| ui.get_device_name().to_string());
+                            notices.lock().unwrap().queue(PendingDisconnect {
+                                generation: number,
+                                device_id: dev_id,
+                                device_name: dev_name,
+                                reason: disconnect_reason,
+                            });
+                            try_present_disconnect(&ui, &notices, &latest);
+                        } else {
+                            notices.lock().unwrap().clear_all();
+                            if ui.get_dialog_kind() == 22 {
+                                ui.set_dialog_kind(0);
+                            }
+                        }
+                        *last_connected.lock().unwrap() = None;
+                    }
                     ui.invoke_terminal_reload();
                     ui.invoke_desktop_view_changed();
                     ui.invoke_files_sync();
@@ -396,6 +682,14 @@ pub fn run() -> Result<()> {
         }});
     }
     let background=crate::workbench_background::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone(),material.clone());
+    {
+        let bg = Rc::downgrade(&background);
+        material.set_window_resize_hook(move |w, h| {
+            if let Some(bg) = bg.upgrade() {
+                bg.sync_window_size(w, h);
+            }
+        });
+    }
     let monitor=crate::workbench_monitor::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
     let plugins=crate::workbench_plugins::Controller::install(&ui,services.plugins.clone(),runtime.clone(),jobs.clone());
     let declarative=crate::workbench_declarative::Controller::install(&ui,services.clone(),runtime.clone(),jobs.clone());
@@ -635,6 +929,7 @@ pub fn run() -> Result<()> {
         let ids = request_id.clone();
         let jobs = jobs.clone();
         let operation = operation.clone();
+        let disconnect_notices = disconnect_notices.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let secret = Zeroizing::new(ui.get_password().to_string());
@@ -650,82 +945,66 @@ pub fn run() -> Result<()> {
             // secret. It stays in this form only, and is cleared on success.
             ui.set_password(secret.as_str().into());
             let _ = profiles(&ui, &services);
-            ui.set_busy(true);
-            let serial = operation.fetch_add(1, Ordering::SeqCst) + 1;
-            let prompt_ui = weak.clone();
-            let host_pending = pending.clone();
-            let ids = ids.clone();
-            let confirm: HostConfirmation = Arc::new(move |identity, cancel| {
-                let id = ids.fetch_add(1, Ordering::Relaxed);
-                let (send, receive) = oneshot::channel();
-                *host_pending.lock().unwrap() = Some((id, send));
-                let pending = host_pending.clone();
-                let show_pending = pending.clone();
-                let show_cancel = cancel.clone();
-                let _ = prompt_ui.upgrade_in_event_loop(move |ui| {
-                    if !show_cancel.is_cancelled()
-                        && show_pending
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|(current, _)| *current == id)
-                    {
-                        ui.set_dialog_title("首次连接设备".into());
-                        ui.set_dialog_message(
-                            format!(
-                                "{}\n{}\n{}",
-                                text("请核对目标设备的SSH身份", ui.get_english()),
-                                identity.address,
-                                identity.fingerprint
-                            )
-                            .into(),
-                        );
-                        ui.set_dialog_kind(2);
-                    }
-                });
-                Box::pin(async move {
-                    let accepted = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => false,
-                        result = receive => result.unwrap_or(false)
-                    };
-                    let mut slot = pending.lock().unwrap();
-                    if slot.as_ref().is_some_and(|(current, _)| *current == id) {
-                        slot.take();
-                    }
-                    Ok(accepted)
-                })
-            });
-            let service = services.clone();
-            let weak = weak.clone();
-            let operation = operation.clone();
-            let pending = pending.clone();
-            jobs.lock().unwrap().push(runtime.spawn(async move {
-                let result = service.connect(profile, secret, confirm).await;
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if operation.load(Ordering::SeqCst) == serial {
-                        if let Err(e) = result {
-                            ui.set_error(e.to_string().into());
-                        }
-                        device_state(&ui, &service.devices.snapshot(), &pending);
-                    }
-                });
-            }));
+            start_connect(
+                &ui,
+                &weak,
+                &services,
+                &runtime,
+                &pending,
+                &ids,
+                &jobs,
+                &operation,
+                &disconnect_notices,
+                profile,
+                secret,
+                false,
+            );
         }
     });
     ui.on_disconnect_device({
+        let weak = ui.as_weak();
         let services = services.clone();
         let runtime = runtime.clone();
         let jobs = jobs.clone();
         let pending = pending.clone();
         let operation = operation.clone();
+        let disconnect_notices = disconnect_notices.clone();
         move || {
             operation.fetch_add(1, Ordering::SeqCst);
             pending.lock().unwrap().take();
+            disconnect_notices.lock().unwrap().clear_all();
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_dialog_kind() == 22 {
+                    ui.set_dialog_kind(0);
+                }
+            }
             let service = services.clone();
             jobs.lock().unwrap().push(runtime.spawn(async move {
                 service.disconnect().await;
             }));
+        }
+    });
+    ui.on_dialog_closed({
+        let weak = ui.as_weak();
+        let notices = disconnect_notices.clone();
+        let latest = generation.clone();
+        move || {
+            let notices = notices.clone();
+            let latest = latest.clone();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                try_present_disconnect(&ui, &notices, &latest);
+            });
+        }
+    });
+    ui.on_ai_step_turn({
+        let weak = ui.as_weak();
+        move |cur, dir| {
+            let Some(ui) = weak.upgrade() else { return -1 };
+            let feed = ui.get_ai_feed();
+            let kinds: Vec<i32> = (0..feed.row_count())
+                .filter_map(|i| feed.row_data(i).map(|item| item.kind))
+                .collect();
+            step_user_turn(&kinds, cur, dir)
         }
     });
     let remove = Arc::new(Mutex::new(None::<String>));
@@ -776,9 +1055,56 @@ pub fn run() -> Result<()> {
         let migration=migration.clone();
         let updater=updater.clone();
         let plugins=plugins.clone();
+        let disconnect_notices = disconnect_notices.clone();
+        let ids = request_id.clone();
+        let operation = operation.clone();
         move |accepted| {
             if let Some(ui) = weak.upgrade() {
                 let kind = ui.get_dialog_kind();
+                if kind == 22 {
+                    ui.set_dialog_kind(0);
+                    let notice = disconnect_notices.lock().unwrap().take_active();
+                    if accepted {
+                        let resolved = match services.profiles.lock().unwrap().read() {
+                            Ok(data) => resolve_saved_profile(
+                                &data.devices,
+                                notice.as_ref().map(|n| n.device_id.as_str()),
+                            )
+                            .map_err(str::to_owned),
+                            Err(e) => Err(e.to_string()),
+                        };
+                        match resolved {
+                            Ok(profile) => {
+                                fill(&ui, Some(&profile));
+                                if profile_needs_password_input(&profile) {
+                                    reveal_device_error(
+                                        &ui,
+                                        "请输入设备登录密码，或勾选使用已保存的密码。",
+                                    );
+                                } else {
+                                    start_connect(
+                                        &ui,
+                                        &weak,
+                                        &services,
+                                        &runtime,
+                                        &pending,
+                                        &ids,
+                                        &jobs,
+                                        &operation,
+                                        &disconnect_notices,
+                                        profile,
+                                        Zeroizing::new(String::new()),
+                                        true,
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                reveal_device_error(&ui, &err);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if kind==21{ui.set_dialog_kind(0);return;}
                 if kind==20{plugins.respond_import(accepted);return;}
                 if kind==19{ui.set_dialog_kind(0);return;}
@@ -940,13 +1266,17 @@ pub fn run() -> Result<()> {
                     }
                     if event.state == ElementState::Pressed
                         && !event.repeat
-                        && ui.get_dialog_kind() == 0
-                        && !ui.get_settings_open()
-                        && !ui.get_quick_open()
+                        && !ui.get_secondary_overlay_open()
                     {
                         if matches!(&event.logical_key, Key::Named(NamedKey::F11))
                             || (matches!(&event.logical_key, Key::Named(NamedKey::Escape))
-                                && (ui.get_desktop_expanded()||ui.get_decl_video_fullscreen()||window.is_fullscreen())&&!ui.get_terminal_completion_active()&&!ui.get_desktop_tools_open())
+                                && (ui.get_desktop_expanded()||ui.get_decl_video_fullscreen()||window.is_fullscreen())
+                                && !ui.get_terminal_completion_active()
+                                && !ui.get_desktop_tools_open()
+                                && !ui.get_terminal_actions_open()
+                                && !ui.get_ai_session_menu_open()
+                                && !ui.get_context_menu_open()
+                                && !ui.get_select_popup_open())
                         {
                             local_keys.borrow_mut().insert(event.physical_key);
                             ui.invoke_fullscreen();
@@ -1124,6 +1454,183 @@ pub fn run() -> Result<()> {
     }
     result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod round13_tests {
+    use super::*;
+    use portcanvas_native_probe::{
+        glass_model::Rect,
+        liquid_physics::{
+            sample_overlay_luma_color, sample_overlay_luma_rgba, sample_surface_luma_color,
+            AdaptiveInkState,
+        },
+    };
+
+    fn sample_profile(id: &str, name: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            name: name.into(),
+            host: "192.168.1.10".into(),
+            port: 22,
+            username: "bcsh".into(),
+            display: ":0".into(),
+            xauthority: String::new(),
+            auth_method: AuthMethod::Password,
+            private_key_path: String::new(),
+            remember_password: false,
+            encrypted_secret: None,
+        }
+    }
+
+    #[test]
+    fn resolve_saved_profile_requires_exact_disconnected_id() {
+        let devices = vec![sample_profile("dev-a", "A"), sample_profile("dev-b", "B")];
+        assert!(resolve_saved_profile(&devices, None).is_err());
+        assert!(resolve_saved_profile(&devices, Some("")).is_err());
+        assert!(resolve_saved_profile(&devices, Some("missing")).is_err());
+        let found = resolve_saved_profile(&devices, Some("dev-a")).expect("must match dev-a");
+        assert_eq!(found.id, "dev-a");
+        assert_eq!(found.name, "A");
+    }
+
+    #[test]
+    fn disconnect_notice_queues_behind_blocking_modal_and_clears_on_stale_or_new_connect() {
+        let mut notices = DisconnectNotices::default();
+        let n1 = PendingDisconnect {
+            generation: 5,
+            device_id: "dev-a".into(),
+            device_name: "Robot A".into(),
+            reason: "SSH 保活超时，设备未响应。".into(),
+        };
+        notices.queue(n1.clone());
+        // ColorPicker (14) and folder dialog (15) defer presentation without dropping the notice.
+        assert!(notices.take_ready(14, 5).is_none());
+        assert!(notices.take_ready(15, 5).is_none());
+        // Once the modal closes (dialog_kind == 0), the cached disconnect notice is shown.
+        let shown = notices.take_ready(0, 5).expect("queued notice must surface when modal closes");
+        assert_eq!(shown, n1);
+        assert_eq!(notices.take_active(), Some(n1));
+
+        // Stale disconnect from an older generation is discarded after a newer connection state.
+        notices.queue(PendingDisconnect {
+            generation: 6,
+            device_id: "dev-a".into(),
+            device_name: "Robot A".into(),
+            reason: "SSH 连接被重置。".into(),
+        });
+        assert!(notices.take_ready(0, 7).is_none());
+        assert!(notices.take_ready(0, 6).is_none());
+
+        // Starting a new connection or manual disconnect clears queued and active notices.
+        notices.queue(PendingDisconnect {
+            generation: 8,
+            device_id: "dev-a".into(),
+            device_name: "Robot A".into(),
+            reason: "SSH 连接被重置。".into(),
+        });
+        notices.clear_all();
+        assert!(notices.take_ready(0, 8).is_none());
+        assert!(notices.take_active().is_none());
+    }
+
+    #[test]
+    fn step_user_turn_navigates_only_user_messages() {
+        // User turns at indices 0, 3, 6; assistant/tool items in between.
+        let kinds = [0, 1, 2, 0, 3, 1, 0, 1];
+        assert_eq!(step_user_turn(&kinds, -1, 0), 6); // End / initial focus -> last user turn
+        assert_eq!(step_user_turn(&kinds, -2, 0), 0); // Home -> first user turn
+        assert_eq!(step_user_turn(&kinds, 6, -1), 3);
+        assert_eq!(step_user_turn(&kinds, 3, -1), 0);
+        assert_eq!(step_user_turn(&kinds, 0, -1), 0); // Clamped at first user turn
+        assert_eq!(step_user_turn(&kinds, 0, 1), 3);
+        assert_eq!(step_user_turn(&kinds, 3, 1), 6);
+        assert_eq!(step_user_turn(&kinds, 6, 1), 6); // Clamped at last user turn
+        assert_eq!(step_user_turn(&[1, 2, 3], -1, 0), -1); // No user turns
+    }
+
+    #[test]
+    fn fixed_50_percent_float_polarity_diverges_from_zero_percent_work_on_mid_gray_dark_theme() {
+        let now = std::time::Instant::now();
+        let mid_gray = [153u8, 153, 153]; // #999999
+        let dark_tint = [28u8, 32, 38];
+        let (work_m, work_bf) = sample_surface_luma_color(mid_gray, dark_tint, 0.0);
+        let (float_m, float_bf) =
+            sample_overlay_luma_color(mid_gray, dark_tint, 0.0, [0, 0, 0], 0.0, false);
+        let work_on_dark = AdaptiveInkState::new(false).update(work_m, work_bf, true, now);
+        let float_on_dark = AdaptiveInkState::new(false).update(float_m, float_bf, true, now);
+        assert!(!work_on_dark, "0% main glass over #999999 uses dark ink");
+        assert!(
+            float_on_dark,
+            "50% dark-tinted Slot 2 floater over #999999 must switch to light ink"
+        );
+    }
+
+    #[test]
+    fn profile_needs_password_input_flags_unremembered_password_profiles_only() {
+        let mut p = sample_profile("dev-a", "A");
+        assert!(profile_needs_password_input(&p));
+
+        p.remember_password = true;
+        assert!(profile_needs_password_input(&p));
+
+        p.encrypted_secret = Some("sealed".into());
+        assert!(!profile_needs_password_input(&p));
+
+        p.auth_method = AuthMethod::Key;
+        p.remember_password = false;
+        p.encrypted_secret = None;
+        assert!(!profile_needs_password_input(&p));
+    }
+
+    #[test]
+    fn simultaneous_top_dark_preview_and_bottom_light_scroll_btn_get_opposite_polarities() {
+        let now = std::time::Instant::now();
+        let (w, h) = (120u32, 80u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let rgb = if y < h / 2 { [6u8, 8, 12] } else { [248u8, 250, 254] };
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        // Dark-tinted 50% glass over a split top-black / bottom-white wallpaper at 0% main glass,
+        // and Light-tinted 50% glass over a split top-black / bottom-white wallpaper:
+        let dark_tint = [28u8, 32, 38];
+        let win = (1200.0_f32, 800.0_f32);
+        let crop = [0.0, 0.0, 1.0, 1.0];
+        let top_preview = Rect { x: 860.0, y: 120.0, width: 300.0, height: 84.0 };
+        let bottom_btn = Rect { x: 1158.0, y: 690.0, width: 34.0, height: 34.0 };
+        let (top_m, top_bf) = sample_overlay_luma_rgba(
+            &rgba,
+            (w, h),
+            crop,
+            win,
+            top_preview,
+            dark_tint,
+            0.0,
+            [0, 0, 0],
+            0.0,
+            false,
+        );
+        let (bot_m, bot_bf) = sample_overlay_luma_rgba(
+            &rgba,
+            (w, h),
+            crop,
+            win,
+            bottom_btn,
+            dark_tint,
+            0.0,
+            [0, 0, 0],
+            0.0,
+            false,
+        );
+        let preview_on_dark = AdaptiveInkState::new(false).update(top_m, top_bf, true, now);
+        let scroll_btn_on_dark = AdaptiveInkState::new(false).update(bot_m, bot_bf, true, now);
+        assert!(preview_on_dark, "top preview over black half must use light ink");
+        assert!(!scroll_btn_on_dark, "bottom scroll button over white half must use dark ink");
+    }
 }
 
 #[cfg(all(test, windows))]

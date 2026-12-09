@@ -164,12 +164,12 @@ impl DeviceManager {
         let manager = self.clone();
         tokio::spawn(async move {
             loop {
-                tokio::select! {_=cancel.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{if connection.handle.is_closed(){manager.closed(generation);break;}}}
+                tokio::select! {_=cancel.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{if connection.handle.is_closed(){manager.closed(generation, connection.disconnect_reason().await);break;}}}
             }
         });
         Ok(self.snapshot())
     }
-    fn closed(&self, generation: u64) {
+    fn closed(&self, generation: u64, reason: String) {
         let state = {
             let mut inner = self.inner.lock().unwrap();
             if inner.generation != generation {
@@ -178,7 +178,16 @@ impl DeviceManager {
             inner.cancel.cancel();
             inner.connection.take();
             inner.generation += 1;
-            inner.state = json!({"generation":inner.generation,"ssh":"disconnected","desktop":"disconnected","message":"设备连接已关闭，请重新连接。"});
+            inner.state = json!({
+                "generation": inner.generation,
+                "ssh": "disconnected",
+                "desktop": "disconnected",
+                "unexpectedDisconnect": true,
+                "disconnectReason": reason,
+                "device": inner.state["device"],
+                "deviceId": inner.state["deviceId"],
+                "message": "设备连接已关闭，请重新连接。"
+            });
             inner.state.clone()
         };
         (self.events)("device-state", state);
@@ -189,7 +198,7 @@ impl DeviceManager {
             inner.cancel.cancel();
             inner.generation += 1;
             let old = inner.connection.take();
-            inner.state = json!({"generation":inner.generation,"ssh":"disconnected","desktop":"disconnected","message":"设备已断开"});
+            inner.state = json!({"generation":inner.generation,"ssh":"disconnected","desktop":"disconnected","unexpectedDisconnect":false,"message":"设备已断开"});
             (old, inner.state.clone())
         };
         (self.events)("device-state", state);
@@ -204,13 +213,27 @@ mod tests {
     #[test]
     fn stale_updates_cannot_change_new_session() {
         let m = DeviceManager::new(Arc::new(|_, _| {}));
-        m.closed(0);
+        m.update(0, json!({"device":"fixture","deviceId":"fixture-id","ssh":"connected"}));
+        m.closed(0, "SSH 连接被重置。".into());
+        assert_eq!(m.snapshot()["unexpectedDisconnect"], true);
+        assert_eq!(m.snapshot()["disconnectReason"], "SSH 连接被重置。");
+        assert_eq!(m.snapshot()["device"], "fixture");
+        assert_eq!(m.snapshot()["deviceId"], "fixture-id");
         m.update(0, json!({"ssh":"connected"}));
         assert_eq!(m.snapshot()["ssh"], "disconnected");
         assert_eq!(m.generation(), 1);
         m.connection_progress(0,"authenticate");
         assert!(m.snapshot()["connectionStage"].is_null());
     }
+    #[tokio::test]
+    async fn manual_disconnect_does_not_report_unexpected_loss() {
+        let manager = DeviceManager::new(Arc::new(|_, _| {}));
+        manager.update(0, json!({"unexpectedDisconnect":true, "disconnectReason":"stale"}));
+        manager.disconnect().await;
+        assert_eq!(manager.snapshot()["unexpectedDisconnect"], false);
+        assert!(manager.snapshot()["disconnectReason"].is_null());
+    }
+
     #[test]
     fn failure_keeps_stage_and_late_progress_cannot_replace_it() {
         let m=DeviceManager::new(Arc::new(|_,_|{}));

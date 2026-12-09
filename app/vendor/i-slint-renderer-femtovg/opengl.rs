@@ -88,7 +88,7 @@ unsafe impl OpenGLInterface for SuspendedRenderer {
 }
 
 pub struct OpenGLBackend {
-    opengl_context: RefCell<Box<dyn OpenGLInterface>>,
+    opengl_context: Rc<RefCell<Box<dyn OpenGLInterface>>>,
     #[cfg(target_family = "wasm")]
     html_canvas: RefCell<Option<web_sys::HtmlCanvasElement>>,
 }
@@ -148,7 +148,25 @@ impl OpenGLBackend {
         }
 
         let canvas = Rc::new(RefCell::new(femtovg_canvas));
-        renderer.reset_canvas(canvas);
+        renderer.reset_canvas(canvas.clone());
+        let weak_canvas = Rc::downgrade(&canvas);
+        let weak_ctx = Rc::downgrade(&self.opengl_context);
+        crate::register_opengl_reclaim(Box::new(move || {
+            let (Some(canvas), Some(ctx)) = (weak_canvas.upgrade(), weak_ctx.upgrade()) else {
+                return false;
+            };
+            let Ok(ctx_ref) = ctx.try_borrow() else {
+                return false;
+            };
+            if ctx_ref.ensure_current().is_err() {
+                return false;
+            }
+            let Ok(mut canvas_mut) = canvas.try_borrow_mut() else {
+                return false;
+            };
+            canvas_mut.reclaim_liquid_glass_caches();
+            true
+        }));
         Ok(())
     }
 }
@@ -168,13 +186,14 @@ impl GraphicsBackend for OpenGLBackend {
 
     fn new_suspended() -> Self {
         Self {
-            opengl_context: RefCell::new(Box::new(SuspendedRenderer {})),
+            opengl_context: Rc::new(RefCell::new(Box::new(SuspendedRenderer {}))),
             #[cfg(target_family = "wasm")]
             html_canvas: RefCell::new(None),
         }
     }
 
     fn clear_graphics_context(&self) {
+        crate::clear_opengl_reclaim();
         *self.opengl_context.borrow_mut() = Box::new(SuspendedRenderer {});
     }
 

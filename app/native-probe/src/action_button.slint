@@ -1,27 +1,37 @@
 import {Palette} from "std-widgets.slint";
-export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <bool> english:false;in-out property <color> preferred-accent:#356ce5;
+export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <bool> inline-glass:false;in-out property <bool> adaptive-surface-dark:false;in-out property <float> glass-opacity:1.0;in-out property <bool> english:false;in-out property <color> preferred-accent:#356ce5;
     out property <int> bold-weight:macos?600:700;
+    out property <int> medium-weight:macos?500:600;
+    out property <int> body-weight:macos?400:(inline-glass?500:400);
     in-out property <string> macos-cjk-font:"PingFang SC";
     in-out property <string> windows-ui-font:"";
     in-out property <bool> high-contrast:false;
-    out property <color> accent:high-contrast?Palette.accent-background:dark?(preferred-accent==#2b8169?#4ca88b:preferred-accent==#53657f?#869ab5:#5c8df2):preferred-accent;
-    in-out property <bool> motion:true;
     // System is an input preference; use the resolved palette for the actual colors.
     out property <bool> dark:Palette.background.red*299+Palette.background.green*587+Palette.background.blue*114<128000;
-    out property <color> edge:high-contrast?Palette.border:dark?#ffffff1a:#536d8b20;
+    // Live linear-sRGB adaptive foreground mode: switches automatically to crisp pure white ink
+    // over dark/saturated/high-contrast glass and pure deep charcoal ink over genuinely light glass.
+    out property <bool> effective-dark:high-contrast?dark:(inline-glass?adaptive-surface-dark:dark);
+    out property <float> eff-op:clamp(glass-opacity,0.0,1.0);
+    out property <color> accent:high-contrast?Palette.accent-background:effective-dark?(preferred-accent==#2b8169?#2f9678:preferred-accent==#53657f?#5e7494:#3b82f6):preferred-accent;
+    in-out property <bool> motion:true;
+    out property <color> edge:high-contrast?Palette.border:effective-dark?#ffffff26:#0f172a20;
     out property <color> surface:high-contrast?Palette.background:dark?#1b1e24:#f9fbff;
-    out property <color> field:high-contrast?Palette.control-background:dark?#252931:#ffffffb8;
-    out property <color> inset:high-contrast?Palette.background:dark?#16191f:#f6f8fc;
-    out property <color> ink:high-contrast?Palette.foreground:dark?#e6e8ec:#202a3b;
-    out property <color> muted:high-contrast?Palette.foreground:dark?#9ca2ae:#5d697f;
-    out property <color> soft:high-contrast?Palette.alternate-background:dark?#2b313c:#e7effc;
-    out property <color> danger:high-contrast?Palette.foreground:dark?#f08a84:#b84646;
-    out property <color> ok:high-contrast?Palette.foreground:dark?#7ad4a8:#235d42;
-    out property <color> warn:high-contrast?Palette.foreground:dark?#ecc06d:#b36b00;
-    out property <color> on-accent:high-contrast?Palette.accent-foreground:dark?#0e131b:#ffffff;
-    out property <color> accent-ink:high-contrast?Palette.foreground:dark?(preferred-accent==#2b8169?#7ed4b8:preferred-accent==#53657f?#bacce3:#92b8ff):accent;
+    // Theme-locked RGB + smooth 0%..100% Liquid Glass alpha (zero heavy opaque slabs at low
+    // opacity, and adaptive-ink-safe contrast in all 4 combinations of Light/Dark x White/Black ink):
+    // - Light mode (`!dark`) ALWAYS uses luminous white/ice RGB (never dark slate!).
+    // - Dark mode (`dark`) ALWAYS uses deep obsidian-slate RGB (never blinding white!).
+    out property <color> field:high-contrast?Palette.control-background:dark?(inline-glass?(effective-dark?rgba(15,23,42,0.22 + 0.56 * eff-op):rgba(15,23,42,0.10 + 0.18 * eff-op)):#252931):(inline-glass?(effective-dark?rgba(255,255,255,0.12 + 0.16 * eff-op):rgba(255,255,255,0.24 + 0.64 * eff-op)):#ffffffb8);
+    out property <color> inset:high-contrast?Palette.background:dark?(inline-glass?(effective-dark?rgba(11,17,30,0.10 + 0.58 * eff-op):rgba(11,17,30,0.06 + 0.14 * eff-op)):#16191f):(inline-glass?(effective-dark?rgba(241,246,255,0.06 + 0.12 * eff-op):rgba(240,245,253,0.10 + 0.58 * eff-op)):#f6f8fc);
+    out property <color> ink:high-contrast?Palette.foreground:effective-dark?#f8fafc:rgb(11,18,32);
+    out property <color> muted:high-contrast?Palette.foreground:effective-dark?#dbe4f0:#273549;
+    out property <color> soft:high-contrast?Palette.alternate-background:dark?(inline-glass?(effective-dark?rgba(30,41,59,0.26 + 0.54 * eff-op):rgba(30,41,59,0.14 + 0.18 * eff-op)):#2b313c):(inline-glass?(effective-dark?rgba(226,239,255,0.16 + 0.16 * eff-op):rgba(222,235,252,0.24 + 0.56 * eff-op)):#e7effc);
+    out property <color> danger:high-contrast?Palette.foreground:effective-dark?#fda4af:#b83232;
+    out property <color> ok:high-contrast?Palette.foreground:effective-dark?#7ad4a8:#235d42;
+    out property <color> warn:high-contrast?Palette.foreground:effective-dark?#f3cb78:#b36b00;
+    out property <color> on-accent:high-contrast?Palette.accent-foreground:#ffffff;
+    out property <color> accent-ink:high-contrast?Palette.foreground:effective-dark?(preferred-accent==#2b8169?#7ed4b8:preferred-accent==#53657f?#cbd5e1:#93c5fd):accent;
     out property <color> terminal:dark?#14171d:#172331;
-    out property <color> card:high-contrast?Palette.background:dark?#1f232ae0:#ffffff9c;
+    out property <color> card:high-contrast?Palette.background:dark?(inline-glass?(effective-dark?rgba(15,23,42,0.14 + 0.58 * eff-op):rgba(15,23,42,0.08 + 0.16 * eff-op)):#1f232ae0):(inline-glass?(effective-dark?rgba(255,255,255,0.08 + 0.14 * eff-op):rgba(255,255,255,0.14 + 0.62 * eff-op)):#ffffff9c);
 }
 export global ActivityPattern {callback choose()->int;}
 export component ActivityIndicator inherits Rectangle {
@@ -48,22 +58,37 @@ export component ActionButton inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon:false;
     in property <bool> busy:false;
+    in property <bool> surface-dark:AppColors.effective-dark;
     callback clicked;
     out property <bool> focused:keys.has-focus;
     out property <int> busy-phase:progress-dots.phase;out property <int> busy-wave:progress-dots.wave;
+    property <color> btn-ink:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#f8fafc:rgb(11,18,32));
+    property <color> btn-muted:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#dbe4f0:#273549);
+    property <color> btn-edge:AppColors.high-contrast?Palette.border:(root.surface-dark?#ffffff26:#0f172a20);
+    property <float> press-morph:AppColors.motion&&root.enabled&&touch.pressed?1.0:0.0;
+    animate press-morph {duration:AppColors.motion?(touch.pressed?95ms:220ms):0ms;easing:cubic-bezier(0.22,1.35,0.36,1);}
+    property <bool> press-crystal:AppColors.inline-glass&&!AppColors.high-contrast&&!root.primary&&!root.danger&&root.press-morph>0.01;
     min-width:64px;height:36px;horizontal-stretch:0;vertical-stretch:0;
     preferred-width:label.preferred-width + 24px + (root.has-icon||root.busy?24px:0px);
-    border-radius:10px;border-width:1px;
-    border-color:root.danger&&root.enabled?AppColors.danger.with-alpha(0.38):AppColors.edge;
-    background:!root.enabled?AppColors.inset:root.primary?(touch.pressed?AppColors.accent.darker(1.2):touch.has-hover?AppColors.accent.darker(1.1):AppColors.accent):root.danger?(touch.pressed?AppColors.danger.with-alpha(0.22):touch.has-hover?AppColors.danger.with-alpha(0.15):AppColors.danger.with-alpha(0.09)):root.selected?AppColors.soft:touch.pressed?AppColors.soft:touch.has-hover?AppColors.field:AppColors.surface.with-alpha(0.7);
-    animate background,border-color {duration:AppColors.motion?160ms:0ms;}
-    transform-origin:{x:self.width/2,y:self.height/2};transform-scale:AppColors.motion&&touch.pressed?0.94:1;animate transform-scale {duration:AppColors.motion?(touch.pressed?90ms:280ms):0ms;easing:touch.pressed?cubic-bezier(0.16,1,0.3,1):cubic-bezier(0.2,2.4,0.4,1);}
+    border-radius:10px;border-width:root.press-crystal?0px:1px;
+    border-color:root.danger&&root.enabled?AppColors.danger.with-alpha(0.38):root.btn-edge;
+    background:!root.enabled?(AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.12 + 0.26 * AppColors.eff-op):rgba(15,23,42,0.06 + 0.10 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.06 + 0.08 * AppColors.eff-op):rgba(241,246,255,0.14 + 0.40 * AppColors.eff-op))):AppColors.inset):root.primary?(touch.pressed?AppColors.accent.darker(1.12):touch.has-hover?AppColors.accent.darker(1.06):AppColors.accent):root.danger?(AppColors.inline-glass&&!AppColors.dark&&!root.surface-dark?(touch.pressed?rgba(254,205,211,0.58 + 0.34 * AppColors.eff-op):touch.has-hover?rgba(254,226,226,0.48 + 0.40 * AppColors.eff-op):rgba(255,241,242,0.34 + 0.50 * AppColors.eff-op)):(touch.pressed?AppColors.danger.with-alpha(0.24 + 0.08 * AppColors.eff-op):touch.has-hover?AppColors.danger.with-alpha(0.18 + 0.08 * AppColors.eff-op):AppColors.danger.with-alpha(0.12 + 0.08 * AppColors.eff-op))):root.press-crystal?transparent:AppColors.inline-glass?(root.selected||touch.pressed?(AppColors.dark?(root.surface-dark?rgba(51,65,85,0.36 + 0.46 * AppColors.eff-op):rgba(30,41,59,0.22 + 0.18 * AppColors.eff-op)):(root.surface-dark?rgba(226,239,255,0.26 + 0.14 * AppColors.eff-op):rgba(218,233,252,0.34 + 0.54 * AppColors.eff-op))):touch.has-hover?(AppColors.dark?(root.surface-dark?rgba(30,41,59,0.30 + 0.48 * AppColors.eff-op):rgba(15,23,42,0.16 + 0.18 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.22 + 0.14 * AppColors.eff-op):rgba(255,255,255,0.36 + 0.56 * AppColors.eff-op))):(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.22 + 0.50 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.13 + 0.15 * AppColors.eff-op):rgba(255,255,255,0.24 + 0.60 * AppColors.eff-op)))):(root.selected?AppColors.soft:touch.pressed?AppColors.soft:touch.has-hover?AppColors.field:AppColors.surface.with-alpha(0.7));
+    // Authentic iOS 26/27 elastic outward press swell + crystal clarity morph while held.
+    transform-origin:{x:self.width/2,y:self.height/2};
+    transform-scale:AppColors.motion&&root.enabled&&touch.pressed?1.045:1.0;
+    animate transform-scale {duration:AppColors.motion?(touch.pressed?110ms:260ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.45,0.36,1):cubic-bezier(0.20,1.38,0.35,1);}
     accessible-role:button;accessible-label:root.text;accessible-enabled:root.enabled;
     accessible-action-default=>{if root.enabled{root.clicked();}}
     forward-focus:keys;
-    Image {visible:root.has-icon&&!root.busy;x:12px;y:(parent.height - 16px)/2;width:16px;height:16px;source:root.icon;colorize:!root.enabled?AppColors.muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:AppColors.ink;}
+    if root.press-crystal:Rectangle {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        border-radius:root.border-radius;
+        opacity:root.press-morph;
+        background:root.surface-dark?#070dc801:#070d4801;
+    }
+    Image {visible:root.has-icon&&!root.busy;x:12px;y:(parent.height - 16px)/2;width:16px;height:16px;source:root.icon;colorize:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.btn-ink;}
     progress-dots:=ActivityIndicator {active:root.busy;ink:root.enabled&&root.primary?AppColors.on-accent:AppColors.accent;x:12px;y:(parent.height - 18px)/2;}
-    label:=Text {x:root.has-icon||root.busy?36px:12px;y:0px;width:parent.width - 24px - (root.has-icon||root.busy?24px:0px);height:parent.height;text:root.text;color:!root.enabled?AppColors.muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.selected?AppColors.accent-ink:AppColors.ink;font-size:12px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+    label:=Text {x:root.has-icon||root.busy?36px:12px;y:0px;width:parent.width - 24px - (root.has-icon||root.busy?24px:0px);height:parent.height;text:root.text;color:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.selected?AppColors.accent-ink:root.btn-ink;font-size:12px;font-weight:AppColors.medium-weight;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
     touch:=TouchArea {enabled:root.enabled;clicked=>{keys.focus();root.clicked();}}
 }

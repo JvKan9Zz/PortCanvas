@@ -1,18 +1,30 @@
 import {AppColors} from "action_button.slint";
+import {ContextMenu} from "context_menu.slint";
 import {ScrollView,Palette} from "std-widgets.slint";
 export component CommandEditor inherits Rectangle {
     in-out property <string> text;
     in property <bool> enabled:true;
     in property <bool> expanded:false;
     in property <string> label;
+    in property <string> placeholder-text:"";
     in property <int> caret;
     in property <int> revision;
     out property <bool> has-focus:input.has-focus;
+    property <int> ctx-ticket:-1;
+    property <int> ctx-delivery:ContextMenu.committed;
+    changed ctx-delivery=>{
+        if root.ctx-ticket==ContextMenu.committed {
+            if ContextMenu.chosen-id=="cut" {input.focus();input.cut();}
+            else if ContextMenu.chosen-id=="copy" {input.focus();input.copy();}
+            else if ContextMenu.chosen-id=="paste" {input.focus();input.paste();}
+            else if ContextMenu.chosen-id=="select-all" {input.focus();input.select-all();}
+        }
+    }
     callback edited(string,int);callback focused(bool);callback key(string,bool,bool,bool)->bool;
     forward-focus:input;
     horizontal-stretch:1;vertical-stretch:0;
-    background:AppColors.dark?AppColors.field:Palette.background;border-radius:4px;border-width:1px;
-    border-color:AppColors.dark?AppColors.edge:Palette.border;
+    background:AppColors.inline-glass||AppColors.effective-dark?AppColors.field:Palette.background;border-radius:8px;border-width:1px;
+    border-color:AppColors.inline-glass||AppColors.effective-dark?AppColors.edge:Palette.border;
     min-height:34px;preferred-height:root.expanded?100px:min(110px,max(34px,input.preferred-height+12px));
     // The pinned Slint TextInput exposes UTF-8 byte offsets, matching the Rust word scanner.
     changed revision=>{input.set-selection-offsets(root.caret,root.caret);}
@@ -20,15 +32,23 @@ export component CommandEditor inherits Rectangle {
         x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;
         viewport-width:self.visible-width;viewport-height:max(self.visible-height,input.preferred-height);
         vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-        ContextMenuArea {
+        TouchArea {
             width:scroll.viewport-width;height:scroll.viewport-height;
             enabled:root.enabled;
-            Menu {
-                MenuItem {title:AppColors.english?"Cut":"剪切";enabled:root.enabled&&!root.text.is-empty;activated=>{input.focus();input.cut();}}
-                MenuItem {title:AppColors.english?"Copy":"复制";enabled:!root.text.is-empty;activated=>{input.focus();input.copy();}}
-                MenuItem {title:AppColors.english?"Paste":"粘贴";enabled:root.enabled;activated=>{input.focus();input.paste();}}
-                MenuSeparator {}
-                MenuItem {title:AppColors.english?"Select All":"全选";enabled:!root.text.is-empty;activated=>{input.focus();input.select-all();}}
+            pointer-event(event)=>{
+                if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right {
+                    if !input.has-focus {input.focus();}
+                    root.ctx-ticket=ContextMenu.open(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                        [
+                            {id:"cut",title:AppColors.english?"Cut":"剪切",enabled:root.enabled&&!root.text.is-empty,separator-before:false},
+                            {id:"copy",title:AppColors.english?"Copy":"复制",enabled:!root.text.is-empty,separator-before:false},
+                            {id:"paste",title:AppColors.english?"Paste":"粘贴",enabled:root.enabled,separator-before:false},
+                            {id:"select-all",title:AppColors.english?"Select All":"全选",enabled:!root.text.is-empty,separator-before:true},
+                        ]
+                    );
+                }
             }
             input:=TextInput {
                 width:parent.width;height:parent.height;
@@ -44,10 +64,17 @@ export component CommandEditor inherits Rectangle {
                     else if pos.y+scroll.viewport-y>scroll.visible-height - 21px {scroll.viewport-y=min(0px,scroll.visible-height - pos.y - 21px);}
                 }
                 key-pressed(event)=>{
+                    if ContextMenu.handle-key(event.text){return accept;}
                     if self.preedit-text!=""{return reject;}
                     if root.key(event.text,AppColors.macos?event.modifiers.meta:event.modifiers.control,event.modifiers.shift,event.modifiers.alt){return accept;}
                     return reject;
                 }
+            }
+            if root.text==""&&root.placeholder-text!="":Text {
+                x:2px;y:0px;width:parent.width - 4px;height:parent.height;
+                text:root.placeholder-text;font-size:12px;
+                color:AppColors.muted.with-alpha(0.72);
+                vertical-alignment:center;overflow:elide;
             }
         }
     }
