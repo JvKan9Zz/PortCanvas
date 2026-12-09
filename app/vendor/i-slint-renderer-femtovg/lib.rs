@@ -115,6 +115,7 @@ mod sentinel_tests {
 pub struct LiquidGlassSurface {
     pub corner_radius: f32,
     pub shadow_pad: f32,
+    pub shadow_elevation: f32,
     pub opacity: f32,       // 0.0 .. 1.0
     pub quality: i32,       // 0 = Perf, 1 = Balanced, 2 = Full
     pub backdrop_kind: i32, // 0 = Wallpaper, 1 = LiveUI readability guardrail

@@ -2438,7 +2438,7 @@ component AiFeedScrollView inherits Rectangle {
             height: parent.height;
             border-radius: 14px;
             background: AppColors.inline-glass && !AppColors.high-contrast
-                ? (root.preview-surface-dark ? #070dc201 : #070d4201)
+                ? (root.preview-surface-dark ? #070dc901 : #070d4901)
                 : AppColors.surface;
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
@@ -2446,7 +2446,7 @@ component AiFeedScrollView inherits Rectangle {
             drop-shadow-blur: 24px;
             drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
                 ? transparent
-                : (root.preview-surface-dark ? #00000058 : #223a6624);
+                : AppColors.shadow-l3-color;
         }
 
         preview-col:= VerticalBox {
@@ -2517,13 +2517,13 @@ component AiFeedScrollView inherits Rectangle {
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: sb-touch.has-hover ? AppColors.accent.with-alpha(0.45) : AppColors.edge;
             background: AppColors.inline-glass && !AppColors.high-contrast
-                ? (root.scroll-btn-surface-dark ? #070dc201 : #070d4201)
+                ? (root.scroll-btn-surface-dark ? #070dc901 : #070d4901)
                 : (sb-touch.pressed ? AppColors.soft : (root.scroll-btn-surface-dark ? #232a36 : AppColors.surface));
-            drop-shadow-offset-y: 5px;
-            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 24px;
             drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
                 ? transparent
-                : (AppColors.dark ? #00000050 : #223a6622);
+                : AppColors.shadow-l3-color;
         }
         Rectangle {
             x: 0px;
@@ -2676,12 +2676,12 @@ component AiModelEffortPicker inherits Rectangle {
 
         Rectangle {
             border-radius: 14px;
-            background: AppColors.inline-glass && !AppColors.high-contrast ? (AppColors.effective-dark ? #070dc201 : #070d4201) : AppColors.surface;
+            background: AppColors.inline-glass && !AppColors.high-contrast ? (AppColors.effective-dark ? #070dc901 : #070d4901) : AppColors.surface;
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
             drop-shadow-offset-y: 8px;
-            drop-shadow-blur: 26px;
-            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : (AppColors.effective-dark ? #00000058 : #223a6624);
+            drop-shadow-blur: 24px;
+            drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : AppColors.shadow-l3-color;
         }
 
         mp-keys:= FocusScope {
@@ -4490,15 +4490,15 @@ export component AiView inherits Rectangle {
             height: parent.height;
             border-radius: 13px;
             background: AppColors.inline-glass && !AppColors.high-contrast
-                ? (root.session-menu-surface-dark ? #070dc201 : #070d4201)
+                ? (root.session-menu-surface-dark ? #070dc901 : #070d4901)
                 : AppColors.surface;
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 24px;
             drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast
                 ? transparent
-                : (root.session-menu-surface-dark ? #00000050 : #223a661f);
+                : AppColors.shadow-l3-color;
         }
 
         session-menu-keys:= FocusScope {

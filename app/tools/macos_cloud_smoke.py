@@ -55,62 +55,109 @@ def write_test_wallpaper(path: Path, w: int = 1280, h: int = 720) -> None:
     path.write_bytes(png)
 
 
-def find_window(pid: int) -> dict | None:
-    swift = r"""
-import CoreGraphics
-import Foundation
-let target = Int32(CommandLine.arguments[1])!
-let opts: CGWindowListOption = [.optionAll]
-if let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] {
-    for info in list {
-        guard let owner = info[kCGWindowOwnerPID as String] as? Int32, owner == target else { continue }
-        let layer = info[kCGWindowLayer as String] as? Int ?? 0
-        guard layer == 0 else { continue }
-        if let bounds = info[kCGWindowBounds as String] as? [String: Any],
-           let w = bounds["Width"] as? Double,
-           let h = bounds["Height"] as? Double,
-           w >= 400, h >= 300 {
-            let wid = info[kCGWindowNumber as String] as? Int ?? 0
-            let name = info[kCGWindowName as String] as? String ?? ""
-            let out: [String: Any] = ["id": wid, "width": w, "height": h, "name": name]
-            if let data = try? JSONSerialization.data(withJSONObject: out),
-               let s = String(data: data, encoding: .utf8) {
-                print(s)
-            }
-            exit(0)
+HELPER_OBJC = r"""
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc < 3) {
+            return 2;
         }
+        pid_t target = (pid_t)atoi(argv[2]);
+        if (strcmp(argv[1], "find") == 0) {
+            CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+            if (!list) return 1;
+            NSArray *windows = (__bridge_transfer NSArray *)list;
+            for (NSDictionary *info in windows) {
+                NSNumber *owner = info[(__bridge NSString *)kCGWindowOwnerPID];
+                if (!owner || owner.intValue != (int)target) continue;
+                NSNumber *layer = info[(__bridge NSString *)kCGWindowLayer];
+                if (layer && layer.intValue != 0) continue;
+                NSDictionary *bounds = info[(__bridge NSString *)kCGWindowBounds];
+                double w = [bounds[@"Width"] doubleValue];
+                double h = [bounds[@"Height"] doubleValue];
+                if (w >= 400.0 && h >= 300.0) {
+                    NSNumber *wid = info[(__bridge NSString *)kCGWindowNumber] ?: @0;
+                    NSString *name = info[(__bridge NSString *)kCGWindowName] ?: @"";
+                    NSDictionary *out = @{@"id": wid, @"width": @(w), @"height": @(h), @"name": name};
+                    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+                    if (data) {
+                        fwrite(data.bytes, 1, data.length, stdout);
+                        fputc('\n', stdout);
+                    }
+                    return 0;
+                }
+            }
+            return 1;
+        }
+        if (strcmp(argv[1], "quit") == 0) {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:target];
+            if (!app) {
+                puts("missing");
+                return 0;
+            }
+            puts([app terminate] ? "sent" : "failed");
+            return 0;
+        }
+        return 2;
     }
 }
 """
+
+
+def build_helper(work_dir: Path) -> Path:
+    src = work_dir / "smoke_helper.m"
+    exe = work_dir / "smoke_helper"
+    src.write_text(HELPER_OBJC, encoding="utf-8")
     res = subprocess.run(
-        ["/usr/bin/swift", "-", str(pid)],
-        input=swift,
+        [
+            "/usr/bin/clang",
+            "-fobjc-arc",
+            "-O2",
+            "-framework",
+            "AppKit",
+            "-framework",
+            "CoreGraphics",
+            "-framework",
+            "Foundation",
+            str(src),
+            "-o",
+            str(exe),
+        ],
         text=True,
         capture_output=True,
-        timeout=15,
+        timeout=60,
+    )
+    if res.returncode != 0:
+        raise SystemExit(
+            f"Failed to compile macOS smoke helper (exit {res.returncode})\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+    return exe
+
+
+def find_window(helper: Path, pid: int) -> dict | None:
+    res = subprocess.run(
+        [str(helper), "find", str(pid)],
+        text=True,
+        capture_output=True,
+        timeout=10,
     )
     if res.returncode == 0 and res.stdout.strip():
         return json.loads(res.stdout.strip().splitlines()[-1])
     return None
 
 
-def terminate_app(pid: int) -> bool:
-    swift = r"""
-import AppKit
-import Foundation
-let pid = pid_t(CommandLine.arguments[1])!
-if let app = NSRunningApplication(processIdentifier: pid) {
-    print(app.terminate() ? "sent" : "failed")
-} else {
-    print("missing")
-}
-"""
+def terminate_app(helper: Path, pid: int) -> bool:
     res = subprocess.run(
-        ["/usr/bin/swift", "-", str(pid)],
-        input=swift,
+        [str(helper), "quit", str(pid)],
         text=True,
         capture_output=True,
-        timeout=15,
+        timeout=10,
     )
     return "sent" in res.stdout
 
@@ -149,6 +196,7 @@ def main() -> int:
     report_path = args.out / "workbench-report.json"
 
     with tempfile.TemporaryDirectory(prefix="portcanvas-macos-smoke-") as tmp:
+        helper = build_helper(Path(tmp))
         data_dir = Path(tmp) / "data"
         bg_dir = data_dir / "backgrounds"
         bg_dir.mkdir(parents=True)
@@ -187,7 +235,7 @@ def main() -> int:
                 raise SystemExit(
                     f"PortCanvasNative exited early with code {proc.returncode}\nSTDOUT:\n{out}\nSTDERR:\n{err}"
                 )
-            win = find_window(proc.pid)
+            win = find_window(helper, proc.pid)
             if win:
                 break
             time.sleep(0.5)
@@ -205,7 +253,7 @@ def main() -> int:
         shot_mode = capture_screen(shot_path, win.get("id"))
 
         # Request clean AppKit quit (exercises pc_should_terminate -> Rust shutdown -> report write).
-        terminate_app(proc.pid)
+        terminate_app(helper, proc.pid)
         try:
             out, err = proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:

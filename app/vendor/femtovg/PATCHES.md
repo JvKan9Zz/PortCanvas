@@ -19,4 +19,9 @@ Original source and license files (`LICENSE-MIT`, `LICENSE-APACHE`) are retained
   floating-point math during rasterization.
 - Caps the Liquid Glass Dual-Kawase blur pyramid first downsample (`blur_d1_dims`) long edge
   at 640px preserving aspect ratio to cut fullscreen 1440p/4K GPU blur fill-rate and VRAM.
+- Upgrades the Liquid Glass outer shadow in `GLASS_V2_FRAG` to an analytical 3-layer
+  Gaussian-CDF elevation model (`shadow_elevation`: Contact AO + Directional Key +
+  Atmospheric Ambient with hue-tinted light/dark palettes, negative spread, small-widget
+  proportion scaling, and smooth viewport-edge feathering) while capping backdrop capture
+  padding to 28px so L4 modals incur zero extra blur fill-rate.
 - macOS and other non-Windows targets remain unchanged in rendering output.

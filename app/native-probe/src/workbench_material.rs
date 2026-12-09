@@ -1863,6 +1863,7 @@ impl Controller {
 
         let make = |corner_radius: f32,
                     shadow_pad: f32,
+                    shadow_elevation: f32,
                     opacity: f32,
                     backdrop_kind: i32,
                     press_boost: f32,
@@ -1874,6 +1875,7 @@ impl Controller {
             Some(LiquidGlassSurface {
                 corner_radius,
                 shadow_pad,
+                shadow_elevation,
                 opacity,
                 quality,
                 backdrop_kind,
@@ -1893,6 +1895,14 @@ impl Controller {
 
         // Fixed 50% opacity for Settings & all secondary modals/popups/context menus (independent of slider).
         const SECONDARY_MODAL_OPACITY: f32 = 0.50;
+        // Unified default 5-tier Liquid Glass shadow elevation scale (L0 inset = 0.0):
+        // L1 Base Shell (1.0) < L2 Active Crystal (1.6) < L3 Floating Dock (2.4)
+        // < L3+ Popover/Menu/Tooltip (2.95) < L4 Top-Level Modal (3.8).
+        const SHADOW_ELEV_L1_SHELL: f32 = 1.0;
+        const SHADOW_ELEV_L2_CRYSTAL: f32 = 1.6;
+        const SHADOW_ELEV_L3_DOCK: f32 = 2.4;
+        const SHADOW_ELEV_L3_POPOVER: f32 = 2.95;
+        const SHADOW_ELEV_L4_MODAL: f32 = 3.8;
         let floating_ui_op = (base_opacity * 0.72 + 0.12).min(1.0);
         let panel_disp = if quality == 2 {
             0.095
@@ -1904,37 +1914,38 @@ impl Controller {
         let work_ink_light = ui.get_work_on_dark();
         let nav_ink_light = ui.get_nav_on_dark();
         let settings_ink_light = ui.get_settings_on_dark();
-        let slot2_ink_light = if ui.get_context_menu_open() || ui.get_select_popup_open() {
-            ui.get_popup_on_dark()
-        } else if ui.get_painted_dialog() != 0 {
+        let popup_ink_light = ui.get_popup_on_dark();
+        let slot2_ink_light = if ui.get_painted_dialog() != 0 {
             ui.get_dialog_on_dark()
         } else {
             settings_ink_light
         };
 
         // Inline FemtoVG Liquid Glass Slot Table (matched by sentinel rgba(7, 13, slot_id, 1/255)):
-        // 0: Primary wallpaper panels (nav, header, work, terminal, fullscreen floating toolbars)
-        // 1: Settings panel (fixed 50% Liquid Glass over blurred workbench, cached when settled)
-        // 2: Dialogs, AI modals, quick-connect, dropdown popups, context menus, toasts (fixed 50%)
-        // 3: Scroll-through floating surfaces (AI bottom composer dock & queued tray)
-        // 4: Left nav rail active vertical jelly crystal bubble
-        // 5: Settings sidebar active vertical jelly crystal bubble
-        // 6: iOS 26/27 LiquidSlider active crystal refracting thumb
-        // 7: SegmentedChoice active crystal sliding pill
-        // 8: Interactive button (ActionButton / DesktopTool / settings-entry) press clarity lens
+        // 0: L1 Base shell panels (nav, header, work, terminal, fullscreen floating toolbars)
+        // 1: L4 Settings modal panel (fixed 50% Liquid Glass over blurred workbench, cached when settled)
+        // 2: L4 Dialogs, QuickConnect, AI modals, terminal rename (fixed 50% modal elevation)
+        // 3: L3 Scroll-through floating UI docks (AI bottom composer, queued tray, desktop toolbar)
+        // 4: L2 Left nav rail active vertical jelly crystal bubble
+        // 5: L2 Settings sidebar active vertical jelly crystal bubble
+        // 6: L2 iOS 26/27 LiquidSlider active crystal refracting thumb
+        // 7: L2 SegmentedChoice active crystal sliding pill
+        // 8: L2 Interactive button (ActionButton / DesktopTool / NavButton) press clarity lens
+        // 9: L3+ Floating popovers, context menus, dropdowns, tooltips, FAB, preview card, toast (fixed 50%)
         let slots = [
-            // Slot 0: Primary wallpaper panels (shared full-window GPU backdrop cache!)
-            make(0.0, 20.0, base_opacity, 0, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
-            // Slot 1: Settings panel (fixed 50% opacity, cached across fade-in & settled!)
-            make(0.0, 22.0, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
-            // Slot 2: Dialogs / AI modals / dropdowns / right-click context menus / toast (fixed 50%)
-            make(0.0, 20.0, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
-            // Slot 3: Scroll-through floating UI surfaces (AI composer dock)
-            make(0.0, 18.0, floating_ui_op, 1, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
-            // Slot 4: Active left nav rail vertical crystal slider bubble
+            // Slot 0 (L1): Primary wallpaper shell panels (shared full-window GPU backdrop cache!)
+            make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
+            // Slot 1 (L4): Settings modal panel (fixed 50% opacity, cached across fade-in & settled!)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
+            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (fixed 50%)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
+            // Slot 3 (L3): Scroll-through floating UI docks (AI composer dock & queued tray)
+            make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
+            // Slot 4 (L2): Active left nav rail vertical crystal slider bubble
             make(
                 16.0 + nav_m * 14.0,
-                20.0,
+                22.0,
+                nav_m * SHADOW_ELEV_L2_CRYSTAL,
                 base_opacity,
                 0,
                 nav_m * 1.44,
@@ -1944,10 +1955,11 @@ impl Controller {
                 0,
                 nav_ink_light,
             ),
-            // Slot 5: Active settings sidebar vertical crystal slider bubble
+            // Slot 5 (L2): Active settings sidebar vertical crystal slider bubble
             make(
                 12.0 + set_m * 8.0,
-                18.0,
+                20.0,
+                set_m * SHADOW_ELEV_L2_CRYSTAL,
                 SECONDARY_MODAL_OPACITY,
                 0,
                 set_m * 1.42,
@@ -1957,12 +1969,14 @@ impl Controller {
                 0,
                 settings_ink_light,
             ),
-            // Slot 6: Active iOS 26/27 LiquidSlider crystal thumb (auto-pill: corner_radius = -1.0)
-            make(-1.0, 14.0, 0.0, 0, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
-            // Slot 7: Active SegmentedChoice crystal sliding pill (auto-pill: corner_radius = -1.0)
-            make(-1.0, 14.0, 0.0, 0, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
-            // Slot 8: Active interactive button press clarity lens (inherits exact Slint border-radius)
-            make(0.0, 14.0, 0.0, 0, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
+            // Slot 6 (L2): Active iOS 26/27 LiquidSlider crystal thumb (auto-pill: corner_radius = -1.0)
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
+            // Slot 7 (L2): Active SegmentedChoice crystal sliding pill (auto-pill: corner_radius = -1.0)
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
+            // Slot 8 (L2): Active interactive button press clarity lens (inherits exact Slint border-radius)
+            make(0.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
+            // Slot 9 (L3+): Floating popovers / menus / dropdowns / tooltips / FAB / preview / toast (fixed 50%)
+            make(0.0, 36.0, SHADOW_ELEV_L3_POPOVER, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, popup_ink_light),
         ];
         set_liquid_glass_surfaces(&slots);
 
@@ -2085,12 +2099,69 @@ mod tests {
         // Shared Slot 0 (nav/header/work): dark header (#070dc001) vs light work (#070d4001)
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC0, 1), Some((0, Some(true))));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x40, 1), Some((0, Some(false))));
-        // Shared Slot 2 (ColorPicker + ContextMenu simultaneously): independent polarities
+        // Shared Slot 2 (Modal dialogs): independent polarities
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x42, 1), Some((2, Some(false))));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC2, 1), Some((2, Some(true))));
+        // Dedicated Slot 9 (L3+ Popovers / ContextMenu / ToolHint / Toast): independent polarities
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x49, 1), Some((9, Some(false))));
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC9, 1), Some((9, Some(true))));
         // Legacy sentinels without override bit fall back to slot spec
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x00, 1), Some((0, None)));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x02, 1), Some((2, None)));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC0, 2), None);
+    }
+
+    #[test]
+    fn default_shadow_elevation_tiers_are_strictly_ordered_and_unclipped() {
+        fn cdf(d: f32, sigma: f32) -> f32 {
+            let u = (d / sigma.max(0.5)).clamp(-6.0, 6.0);
+            0.5 * (1.0 - (u * (0.79788456 + 0.0356774 * u * u)).tanh())
+        }
+        fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        fn bottom_alpha(dist: f32, elev: f32, pad: f32, dark: bool) -> f32 {
+            if pad <= 0.5 || elev <= 0.01 {
+                return 0.0;
+            }
+            let e = elev.clamp(0.0, 4.0);
+            let t = ((e - 1.0) / 2.8).clamp(0.0, 1.0);
+            let tk = t.powf(1.15);
+            let ta = t.powf(1.20);
+            let fade = 1.0 - smoothstep(pad * 0.80, pad, dist.max(0.0));
+            let env = smoothstep(0.0, 1.0, e) * fade;
+            let a1 = cdf(dist - (0.8 + 1.2 * t) + (0.6 - 0.35 * t), 1.8 + 1.2 * t)
+                * if dark { 0.20 + 0.13 * t } else { 0.068 + 0.057 * t }
+                * env;
+            let a2 = cdf(dist - (3.5 + 8.5 * tk) + (2.6 + 2.9 * t), 5.8 + 8.7 * tk)
+                * if dark { 0.22 + 0.16 * t } else { 0.082 + 0.076 * t }
+                * env;
+            let a3 = cdf(dist - (8.0 + 14.0 * ta) + (4.8 + 5.7 * t), 11.0 + 11.0 * tk)
+                * if dark { 0.14 + 0.14 * t } else { 0.055 + 0.067 * t }
+                * env;
+            let a23 = a2 + (1.0 - a2) * a3;
+            a1 + (1.0 - a1) * a23
+        }
+        let tiers = [
+            (0.0f32, 0.0f32), // L0 inset
+            (1.0, 24.0),      // L1 base shell
+            (1.6, 22.0),      // L2 active crystal
+            (2.4, 32.0),      // L3 floating dock
+            (2.95, 36.0),     // L3+ popover/menu/tooltip/toast
+            (3.8, 56.0),      // L4 top-level modal
+        ];
+        for dark in [false, true] {
+            let near: Vec<f32> = tiers
+                .iter()
+                .map(|&(e, pad)| bottom_alpha(1.0, e, pad, dark))
+                .collect();
+            for pair in near.windows(2) {
+                assert!(pair[1] > pair[0], "elevation order broken (dark={dark}): {near:?}");
+            }
+            for &(e, pad) in &tiers[1..] {
+                assert!(bottom_alpha(pad, e, pad, dark) < 1e-5, "clipped at pad={pad}");
+            }
+        }
     }
 }

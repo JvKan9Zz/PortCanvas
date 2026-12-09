@@ -1330,13 +1330,13 @@ slint::slint! {
             width:clamp(toast-measure.preferred-width + 48px, 140px, min(440px, root.width - 160px));
             height:toast-text.preferred-height+26px;
             opacity:root.toast-phase;
-            background:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#070dc201:#070d4201):(AppColors.high-contrast?Palette.background:AppColors.dark?#1f232af2:#fffffff2);
+            background:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#070dc901:#070d4901):(AppColors.high-contrast?Palette.background:AppColors.dark?#1f232af2:#fffffff2);
             border-radius:14px;
             border-width:root.inline-glass&&!AppColors.high-contrast?0px:1px;
             border-color:AppColors.high-contrast?Palette.border:AppColors.dark?#ffffff24:#536d8b28;
             drop-shadow-offset-y:8px;
-            drop-shadow-blur:26px;
-            drop-shadow-color:root.inline-glass&&!AppColors.high-contrast?transparent:(AppColors.dark?#00000048:#223a6624);
+            drop-shadow-blur:24px;
+            drop-shadow-color:root.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
             Rectangle {x:16px;y:(parent.height - 6px)/2;width:6px;height:6px;border-radius:3px;background:AppColors.accent;}
             toast-text:=Text {x:30px;y:13px;width:parent.width - 46px;text:root.toast-message;color:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#f8fafc:rgb(11,18,32)):AppColors.ink;font-size:13px;wrap:word-wrap;}
             TouchArea {}

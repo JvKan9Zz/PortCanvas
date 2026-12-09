@@ -181,10 +181,10 @@ export component DesktopView inherits Rectangle {
         y:52px;width:min(188px,parent.width);height:self.target-h*root.menu-phase;clip:true;background:transparent;
         Rectangle {
             x:0px;y:0px;width:parent.width;height:parent.height;
-            background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc201:#070d4201):AppColors.surface;
+            background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
             border-radius:13px;border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;border-color:AppColors.edge;
-            drop-shadow-offset-y:6px;drop-shadow-blur:22px;
-            drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:#223a661f;
+            drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+            drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
         }
         menu-focus:=FocusScope {
             x:6px;y:6px;width:parent.width - 12px;height:tools-menu.target-h - 12px;

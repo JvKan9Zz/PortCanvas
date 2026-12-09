@@ -42,6 +42,9 @@ pub struct LiquidGlassCommand {
     pub corner_radius: f32,
     /// Logical outer shadow padding on each side.
     pub shadow_pad: f32,
+    /// Analytical 3-layer elevation tier (0.0 = off, 1.0 = L1 shell, 1.6 = L2 crystal,
+    /// 2.4 = L3 floating dock, 2.8 = L3+ popover/menu/tooltip, 3.8 = L4 modal).
+    pub shadow_elevation: f32,
     /// Opacity 0.0 (crystal clear) .. 1.0 (solid).
     pub opacity: f32,
     /// Quality tier: 0 = Performance, 1 = Balanced, 2 = Full.

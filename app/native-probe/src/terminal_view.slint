@@ -419,9 +419,9 @@ export component TerminalView inherits Rectangle {
                 border-radius:13px;
                 border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
                 border-color:AppColors.edge;
-                background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc201:#070d4201):AppColors.surface;
-                drop-shadow-offset-y:6px;drop-shadow-blur:24px;
-                drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:#223a661f;
+                background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
+                drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+                drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
             }
             completion-content:=VerticalBox {x:0px;y:parent.height - parent.target-h;width:parent.width;height:parent.target-h;padding:6px;spacing:2px;
             if root.completion-loading:Text {text:root.tr("正在补全…",root.english);color:root.menu-ink;font-size:12px;vertical-stretch:0;}
@@ -464,11 +464,11 @@ export component TerminalView inherits Rectangle {
         Rectangle {
             x:0px;y:0px;width:parent.width;height:parent.height;
             border-radius:13px;
-            background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc201:#070d4201):AppColors.surface;
+            background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
             border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
             border-color:AppColors.edge;
-            drop-shadow-offset-y:6px;drop-shadow-blur:24px;
-            drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:#223a661f;
+            drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+            drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
         }
         actions-menu-keys:=FocusScope {
             x:6px;y:6px;width:parent.width - 12px;height:actions-menu.target-h - 12px;

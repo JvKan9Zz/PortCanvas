@@ -285,6 +285,7 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
             dpi_scale: sf,
             corner_radius: eff_radius,
             shadow_pad: spec.shadow_pad,
+            shadow_elevation: spec.shadow_elevation,
             opacity: spec.opacity,
             quality: spec.quality,
             backdrop_kind: spec.backdrop_kind,

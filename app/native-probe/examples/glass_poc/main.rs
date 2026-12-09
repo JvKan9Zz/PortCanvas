@@ -1072,6 +1072,7 @@ fn build_slot_table(ui: &Probe) -> Vec<Option<LiquidGlassSurface>> {
         Some(LiquidGlassSurface {
             corner_radius: r,
             shadow_pad,
+            shadow_elevation: 1.8,
             opacity,
             quality,
             backdrop_kind: kind,

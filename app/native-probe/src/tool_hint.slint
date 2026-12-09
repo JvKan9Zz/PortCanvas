@@ -33,9 +33,9 @@ export component ToolHintHost inherits Rectangle {
         border-radius:10px;
         border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
         border-color:AppColors.high-contrast?AppColors.edge:(root.surface-dark?#ffffff24:#0f172a1c);
-        background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc201:#070d4201):AppColors.surface;
-        drop-shadow-offset-y:6px;drop-shadow-blur:18px;
-        drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:#17233126;
+        background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
+        drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+        drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
         caption:=Text {x:10px;y:7px;width:parent.width - 20px;text:ToolHint.text;font-size:12px;color:AppColors.high-contrast?AppColors.ink:(root.surface-dark?#f8fafc:rgb(11,18,32));wrap:word-wrap;}
     }
 }

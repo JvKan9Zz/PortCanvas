@@ -106,6 +106,7 @@ uniform vec2 blur_alloc;          // Allocated dimensions of blurred texture
 uniform vec2 surface_size;        // Logical widget size (excluding shadow_pad)
 uniform float corner_radius;      // Logical corner radius
 uniform float shadow_pad;         // Logical outer shadow padding
+uniform float shadow_elevation;   // Analytical 3-layer elevation (0=off, 1=L1 .. 3.8=L4)
 uniform float dpi_scale;          // Physical px per logical px
 uniform vec3 tint;                // Theme tint RGB
 uniform int quality;              // 0 = Perf, 1 = Balanced, 2 = Full
@@ -128,6 +129,13 @@ float sdGlass(vec2 p, vec2 hs, float r, float power) {
     float outside = pow(pow(c.x, power) + pow(c.y, power), 1.0 / power);
     float inside = min(max(q.x, q.y), 0.0);
     return outside + inside - r;
+}
+
+// Analytical Gaussian CDF tail `0.5 * erfc(d / (sqrt(2) * sigma))` matching true Gaussian box blur
+// with C-infinity smoothness across d = 0 (zero flat shelf under edges, zero hard outer cutoff).
+float glassShadowCdf(float d_layer, float sigma) {
+    float u = clamp(d_layer / max(sigma, 0.5), -6.0, 6.0);
+    return 0.5 * (1.0 - tanh(u * (0.79788456 + 0.0356774 * u * u)));
 }
 
 vec2 clampCapUv(vec2 u) {
@@ -258,7 +266,7 @@ void main() {
 
     float aa = max(0.55 / max(dpi_scale, 1.0), 0.26);
     float alpha = 1.0 - smoothstep(-aa, aa, d);
-    if (alpha <= 0.001 && (shadow_pad <= 0.5 || d > shadow_pad + 1.0)) {
+    if (alpha <= 0.001 && (shadow_pad <= 0.5 || shadow_elevation <= 0.01 || d > shadow_pad + 1.0)) {
         discard;
     }
 
@@ -292,18 +300,64 @@ void main() {
     float amount = raw_amount * (1.0 - cm);
     float dark = 1.0 - step(0.5, dot(tint, vec3(0.2126, 0.7152, 0.0722)));
 
-    // Exact-silhouette outer soft float shadow (inset shadow core so falloff begins immediately
-    // at the glass rim with zero flat dark shelf underneath the bottom edge!).
+    // Analytical 3-layer physical elevation shadow (Contact AO + Directional Key + Atmospheric Ambient).
+    // Runs strictly on outer fringe pixels (alpha < 1.0); ~85% flat panel interior skips this completely.
     vec4 out_shadow = vec4(0.0);
-    if (shadow_pad > 0.5 && alpha < 1.0) {
-        float sh_off = mix(3.0, 6.0, cm);
-        float sh_inset = mix(3.5, 2.5, cm);
-        float d_sh = sdGlass(p - vec2(0.0, sh_off), max(hs - vec2(sh_inset), vec2(1.0)), max(r - sh_inset, 0.0), power);
-        float sh_falloff = 1.0 - smoothstep(0.0, max(shadow_pad - sh_off + sh_inset, 1.0), max(d_sh, 0.0));
-        float sh_curve = sh_falloff * sh_falloff * sh_falloff;
-        float sh_a = sh_curve * mix(0.14, 0.30, dark) * mix(1.0, 1.20, cm) * mix(1.0, 0.85, amount) * settle_att;
-        vec3 sh_col = mix(vec3(0.06, 0.11, 0.22), vec3(0.0, 0.02, 0.06), dark);
-        out_shadow = vec4(sh_col * sh_a, sh_a);
+    if (shadow_pad > 0.5 && shadow_elevation > 0.01 && alpha < 1.0) {
+        float e = clamp(shadow_elevation, 0.0, 4.0);
+        float e_scale = smoothstep(0.0, 1.0, e);
+        float t = clamp((e - 1.0) / 2.8, 0.0, 1.0);
+        float t_key = pow(t, 1.15);
+        float t_amb = pow(t, 1.20);
+        // Proportionally restrain long-tail offsets/spreads on compact pills & circular FABs (<44px).
+        float size_s = clamp(min_hs / 22.0, 0.48, 1.0);
+
+        // Layer 1: Contact AO (tight bottom-edge separation, anchors silhouette crisply).
+        float y1 = mix(0.8, 2.0, t) * mix(1.0, 1.25, cm);
+        float in1 = min(mix(0.6, 0.25, t), min_hs * 0.12);
+        float s1 = mix(1.8, 3.0, t);
+        vec2 hs1 = max(hs - vec2(in1), vec2(0.5));
+        float r1 = min(max(r - in1 * 0.85, 0.0), min(hs1.x, hs1.y));
+        float d1 = sdGlass(p - vec2(0.0, y1), hs1, r1, power);
+
+        // Layer 2: Directional Key Cast (overhead soft light with negative spread to keep sides clean).
+        float y2 = mix(3.5, 12.0, t_key) * size_s * mix(1.0, 1.18, cm);
+        float in2 = min(mix(2.6, 5.5, t), min_hs * 0.24);
+        float s2 = mix(5.8, 14.5, t_key) * mix(0.75, 1.0, size_s);
+        vec2 hs2 = max(hs - vec2(in2), vec2(0.5));
+        float r2 = min(max(r - in2 * 0.85, 0.0), min(hs2.x, hs2.y));
+        float d2 = sdGlass(p - vec2(0.0, y2), hs2, r2, power);
+
+        // Layer 3: Atmospheric Ambient Diffusion (wide airy float, deep negative spread).
+        float y3 = mix(8.0, 22.0, t_amb) * size_s * mix(1.0, 1.12, cm);
+        float in3 = min(mix(4.8, 10.5, t), min_hs * 0.36);
+        float s3 = mix(11.0, 22.0, t_key) * mix(0.70, 1.0, size_s);
+        vec2 hs3 = max(hs - vec2(in3), vec2(0.5));
+        float r3 = min(max(r - in3 * 0.85, 0.0), min(hs3.x, hs3.y));
+        float d3 = sdGlass(p - vec2(0.0, y3), hs3, r3, power);
+
+        // Smooth outer viewport feather guarantees exact 0.0 alpha before draw_rect edge (zero clip seam).
+        float box_out = max(max(abs(p.x) - hs.x, abs(p.y) - hs.y), 0.0);
+        float edge_fade = 1.0 - smoothstep(shadow_pad * 0.80, shadow_pad, box_out);
+
+        // Optical glass transmission modulation: crystal clear (0%) transmits slightly more ambient light,
+        // while frosted glass (50..100%) casts full physical density; pressed droplets pop crisply.
+        float glass_mod = mix(0.84, 1.0, smoothstep(0.0, 0.75, amount)) * mix(1.0, 1.14, cm);
+        float env_scale = glass_mod * settle_att * e_scale * edge_fade;
+
+        float a1 = glassShadowCdf(d1, s1) * mix(mix(0.068, 0.125, t), mix(0.20, 0.33, t), dark) * env_scale;
+        float a2 = glassShadowCdf(d2, s2) * mix(mix(0.082, 0.158, t), mix(0.22, 0.38, t), dark) * env_scale;
+        float a3 = glassShadowCdf(d3, s3) * mix(mix(0.055, 0.122, t), mix(0.14, 0.28, t), dark) * env_scale;
+
+        // Hue-tinted shadow palette (cool slate-indigo on light theme; deep obsidian-navy on dark theme).
+        vec3 col_contact = mix(vec3(0.035, 0.075, 0.165), vec3(0.0, 0.008, 0.025), dark);
+        vec3 col_ambient = mix(vec3(0.065, 0.125, 0.255), vec3(0.008, 0.022, 0.058), dark);
+
+        // Exact premultiplied over-composition: Layer 1 over Layer 2 over Layer 3.
+        float a23 = a2 + (1.0 - a2) * a3;
+        float sh_a = a1 + (1.0 - a1) * a23;
+        vec3 sh_rgb = col_contact * a1 + col_ambient * ((1.0 - a1) * a23);
+        out_shadow = vec4(sh_rgb, sh_a);
     }
 
     if (alpha <= 0.001) {
@@ -626,6 +680,7 @@ struct GlassUniforms {
     surface_size: Option<<glow::Context as HasContext>::UniformLocation>,
     corner_radius: Option<<glow::Context as HasContext>::UniformLocation>,
     shadow_pad: Option<<glow::Context as HasContext>::UniformLocation>,
+    shadow_elevation: Option<<glow::Context as HasContext>::UniformLocation>,
     dpi_scale: Option<<glow::Context as HasContext>::UniformLocation>,
     tint: Option<<glow::Context as HasContext>::UniformLocation>,
     quality: Option<<glow::Context as HasContext>::UniformLocation>,
@@ -770,6 +825,7 @@ unsafe fn cache_glass_uniforms(
         surface_size: gl.get_uniform_location(p, "surface_size"),
         corner_radius: gl.get_uniform_location(p, "corner_radius"),
         shadow_pad: gl.get_uniform_location(p, "shadow_pad"),
+        shadow_elevation: gl.get_uniform_location(p, "shadow_elevation"),
         dpi_scale: gl.get_uniform_location(p, "dpi_scale"),
         tint: gl.get_uniform_location(p, "tint"),
         quality: gl.get_uniform_location(p, "quality"),
@@ -1501,10 +1557,12 @@ impl LiquidGlassEngine {
         let (cap_x0, gl_cap_y0, cap_w, cap_h) = if use_cache_slot == 1 {
             (0i32, 0i32, read_w as u32, read_h as u32)
         } else {
+            // Backdrop VRAM capture only needs refraction/blur halo margin (<=28px),
+            // never the full L4 outer shadow_pad (up to 56px), saving blur fill-rate on modals.
             let pad_logical = if need_blur {
-                spec.shadow_pad.max(24.0)
+                spec.shadow_pad.min(28.0).max(24.0)
             } else {
-                spec.shadow_pad.max(18.0)
+                spec.shadow_pad.min(24.0).max(18.0)
             };
             let pad_phys = (pad_logical * dpi).ceil();
             let req_x0 = (read_x - pad_phys).floor().clamp(0.0, read_w as f32) as i32;
@@ -1955,6 +2013,8 @@ impl LiquidGlassEngine {
                 .uniform_2_f32(u.blur_alloc.as_ref(), blur_alloc.0 as f32, blur_alloc.1 as f32);
             self.gl.uniform_1_f32(u.shadow_pad.as_ref(), spec.shadow_pad);
             self.gl
+                .uniform_1_f32(u.shadow_elevation.as_ref(), spec.shadow_elevation);
+            self.gl
                 .uniform_1_i32(u.backdrop_kind.as_ref(), spec.backdrop_kind);
             self.gl
                 .uniform_1_f32(u.press_boost.as_ref(), spec.press_boost);
@@ -2039,5 +2099,114 @@ impl LiquidGlassEngine {
             self.gl.delete_program(p);
         }
         self.gl.delete_program(self.prog_v2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blur_d1_dims;
+
+    fn glass_shadow_cdf(d_layer: f32, sigma: f32) -> f32 {
+        let u = (d_layer / sigma.max(0.5)).clamp(-6.0, 6.0);
+        0.5 * (1.0 - (u * (0.79788456 + 0.0356774 * u * u)).tanh())
+    }
+
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn eval_bottom_shadow_alpha(
+        dist_below: f32,
+        elevation: f32,
+        shadow_pad: f32,
+        min_hs: f32,
+        dark: bool,
+        opacity: f32,
+    ) -> f32 {
+        if shadow_pad <= 0.5 || elevation <= 0.01 {
+            return 0.0;
+        }
+        let e = elevation.clamp(0.0, 4.0);
+        let e_scale = smoothstep(0.0, 1.0, e);
+        let t = ((e - 1.0) / 2.8).clamp(0.0, 1.0);
+        let t_key = t.powf(1.15);
+        let t_amb = t.powf(1.20);
+        let size_s = (min_hs / 22.0).clamp(0.48, 1.0);
+        let y1 = 0.8 + (2.0 - 0.8) * t;
+        let in1 = (0.6 + (0.25 - 0.6) * t).min(min_hs * 0.12);
+        let s1 = 1.8 + (3.0 - 1.8) * t;
+        let d1 = dist_below - y1 + in1;
+
+        let y2 = (3.5 + (12.0 - 3.5) * t_key) * size_s;
+        let in2 = (2.6 + (5.5 - 2.6) * t).min(min_hs * 0.24);
+        let s2 = (5.8 + (14.5 - 5.8) * t_key) * (0.75 + 0.25 * size_s);
+        let d2 = dist_below - y2 + in2;
+
+        let y3 = (8.0 + (22.0 - 8.0) * t_amb) * size_s;
+        let in3 = (4.8 + (10.5 - 4.8) * t).min(min_hs * 0.36);
+        let s3 = (11.0 + (22.0 - 11.0) * t_key) * (0.70 + 0.30 * size_s);
+        let d3 = dist_below - y3 + in3;
+
+        let edge_fade = 1.0 - smoothstep(shadow_pad * 0.80, shadow_pad, dist_below.max(0.0));
+        let glass_mod = 0.84 + 0.16 * smoothstep(0.0, 0.75, opacity);
+        let env_scale = glass_mod * e_scale * edge_fade;
+
+        let w1 = if dark { 0.20 + 0.13 * t } else { 0.068 + 0.057 * t };
+        let w2 = if dark { 0.22 + 0.16 * t } else { 0.082 + 0.076 * t };
+        let w3 = if dark { 0.14 + 0.14 * t } else { 0.055 + 0.067 * t };
+
+        let a1 = glass_shadow_cdf(d1, s1) * w1 * env_scale;
+        let a2 = glass_shadow_cdf(d2, s2) * w2 * env_scale;
+        let a3 = glass_shadow_cdf(d3, s3) * w3 * env_scale;
+        let a23 = a2 + (1.0 - a2) * a3;
+        a1 + (1.0 - a1) * a23
+    }
+
+    #[test]
+    fn analytical_shadow_cdf_matches_gaussian_reference() {
+        assert!((glass_shadow_cdf(0.0, 5.0) - 0.5).abs() < 1e-4);
+        assert!((glass_shadow_cdf(5.0, 5.0) - 0.1587).abs() < 0.002);
+        assert!((glass_shadow_cdf(-5.0, 5.0) - 0.8413).abs() < 0.002);
+        assert!(glass_shadow_cdf(15.0, 5.0) < 0.002);
+        assert!(glass_shadow_cdf(1000.0, 5.0).is_finite());
+    }
+
+    #[test]
+    fn multi_layer_shadow_hierarchy_is_strictly_ordered_and_unclipped() {
+        let tiers = [
+            (0.0f32, 0.0f32),  // L0 inset
+            (1.0, 24.0),       // L1 base shell
+            (1.6, 22.0),       // L2 active crystal
+            (2.4, 32.0),       // L3 floating dock
+            (2.8, 36.0),       // L3+ popover/menu/tooltip
+            (3.8, 56.0),       // L4 top-level modal
+        ];
+        for dark in [false, true] {
+            let near_alphas: Vec<f32> = tiers
+                .iter()
+                .map(|&(e, pad)| eval_bottom_shadow_alpha(1.0, e, pad, 160.0, dark, 0.5))
+                .collect();
+            for pair in near_alphas.windows(2) {
+                assert!(
+                    pair[1] > pair[0],
+                    "expected strict elevation ordering (dark={dark}): {near_alphas:?}"
+                );
+            }
+            // Boundary feather must guarantee zero visible seam at shadow_pad.
+            for &(e, pad) in &tiers[1..] {
+                let at_edge = eval_bottom_shadow_alpha(pad, e, pad, 160.0, dark, 0.5);
+                assert!(at_edge < 1e-5, "shadow clipped at pad={pad}: {at_edge}");
+                let pre_edge = eval_bottom_shadow_alpha(pad * 0.92, e, pad, 160.0, dark, 0.5);
+                assert!(pre_edge < 0.02, "abrupt fade before pad={pad}: {pre_edge}");
+            }
+        }
+    }
+
+    #[test]
+    fn blur_d1_caps_long_edge_to_640() {
+        assert_eq!(blur_d1_dims(2560, 1440, 1.0), (640, 360));
+        assert_eq!(blur_d1_dims(1920, 1080, 1.5), (640, 360));
+        assert_eq!(blur_d1_dims(800, 600, 1.0), (400, 300));
     }
 }

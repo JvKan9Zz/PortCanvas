@@ -44,10 +44,11 @@ export component MaterialPanel inherits Rectangle {
     in property <bool> surface-dark:AppColors.effective-dark;
     property <bool> gpu-glass:root.active&&!root.flat&&!root.solid&&!AppColors.native-material&&AppColors.inline-glass;
     border-radius:24px;clip:false;background:transparent;border-width:0px;
-    // Inline GPU Liquid Glass draws exact-silhouette outer shadow & dual-lobe Fresnel rim highlight
-    // directly in OpenGL, avoiding both the flat 1px white outline and Slint software shadow blur.
-    drop-shadow-offset-y:8px;drop-shadow-blur:28px;
-    drop-shadow-color:root.flat||root.gpu-glass?transparent:AppColors.dark?#00000026:#2d436e14;
+    // Inline GPU Liquid Glass draws analytical 3-layer elevation shadows & dual-lobe Fresnel rim
+    // directly in OpenGL; fallback software/macOS panels mirror the same L1/L3/L4 elevation tokens.
+    drop-shadow-offset-y:(root.glass-slot==1||root.glass-slot==2)?16px:(root.glass-slot==3?8px:4px);
+    drop-shadow-blur:(root.glass-slot==1||root.glass-slot==2)?42px:(root.glass-slot==3?24px:16px);
+    drop-shadow-color:root.flat||root.gpu-glass?transparent:((root.glass-slot==1||root.glass-slot==2)?AppColors.shadow-l4-color:(root.glass-slot==3?AppColors.shadow-l3-color:AppColors.shadow-l1-color));
     if root.gpu-glass:Rectangle {
         x:0px;y:0px;width:parent.width;height:parent.height;
         border-radius:root.border-radius;

@@ -32,6 +32,10 @@ export global AppColors {in-out property <bool> macos:false;in-out property <boo
     out property <color> accent-ink:high-contrast?Palette.foreground:effective-dark?(preferred-accent==#2b8169?#7ed4b8:preferred-accent==#53657f?#cbd5e1:#93c5fd):accent;
     out property <color> terminal:dark?#14171d:#172331;
     out property <color> card:high-contrast?Palette.background:dark?(inline-glass?(effective-dark?rgba(15,23,42,0.14 + 0.58 * eff-op):rgba(15,23,42,0.08 + 0.16 * eff-op)):#1f232ae0):(inline-glass?(effective-dark?rgba(255,255,255,0.08 + 0.14 * eff-op):rgba(255,255,255,0.14 + 0.62 * eff-op)):#ffffff9c);
+    // Unified fallback elevation shadow colors (L1 shell, L3 floating popover/dock, L4 top-level modal).
+    out property <color> shadow-l1-color:high-contrast?transparent:(dark?rgba(0,4,12,0.24):rgba(12,26,54,0.09));
+    out property <color> shadow-l3-color:high-contrast?transparent:(dark?rgba(0,4,12,0.40):rgba(12,26,54,0.16));
+    out property <color> shadow-l4-color:high-contrast?transparent:(dark?rgba(0,4,12,0.56):rgba(12,26,54,0.24));
 }
 export global ActivityPattern {callback choose()->int;}
 export component ActivityIndicator inherits Rectangle {
