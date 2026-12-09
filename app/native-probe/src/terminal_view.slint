@@ -6,9 +6,9 @@ import {FormInput} from "form_input.slint";
 component TerminalTool inherits DesktopTool { surfaced:true; icon-only-width:36px; min-width:32px; }
 component ShimmerBar inherits Rectangle {
     in property <float> sweep:0;
-    in property <color> base-color:AppColors.dark?#ffffff1a:#536d8b26;
-    in property <color> sheen-color:AppColors.dark?#d8e6ff:#ffffff;
-    in property <float> sheen-alpha:AppColors.dark?0.32:0.88;
+    in property <color> base-color:AppColors.effective-dark?#ffffff1a:#536d8b26;
+    in property <color> sheen-color:AppColors.effective-dark?#d8e6ff:#ffffff;
+    in property <float> sheen-alpha:AppColors.effective-dark?0.32:0.88;
     clip:true;
     background:root.base-color;
     Rectangle {
@@ -89,6 +89,7 @@ export component TerminalView inherits Rectangle {
     in property <bool> sending;
     in property <bool> enabled:true;
     in property <bool> english;
+    in property <bool> surface-dark:AppColors.effective-dark;
     in-out property <string> draft;
     in-out property <string> project;
     in-out property <bool> expanded:false;
@@ -104,8 +105,15 @@ export component TerminalView inherits Rectangle {
     callback committed(string);callback key(string,bool,bool,bool)->bool;
     callback draft-edited(string,int);callback project-edited(string);callback send-command();
     callback editor-key(string,bool,bool,bool,bool)->bool;callback editor-focused(bool);callback choose-completion(int);
-    callback connect-device();callback configure-program();callback run-program();
+    callback connect-device();callback configure-program();callback run-program();callback actions-open-changed(bool);
+    property <bool> is-ai-tab:root.active=="ai";
     property <bool> live:root.connected&&root.phase=="connected"&&!root.busy&&root.enabled;
+    property <bool> writable:root.live&&!root.is-ai-tab;
+    property <color> menu-ink:AppColors.high-contrast?AppColors.ink:(root.surface-dark?#f8fafc:rgb(11,18,32));
+    property <color> menu-muted:AppColors.high-contrast?AppColors.muted:(root.surface-dark?#cbd5e1:#475569);
+    property <color> menu-disabled:AppColors.high-contrast?AppColors.muted:(root.surface-dark?rgba(219,228,240,0.42):rgba(71,85,105,0.45));
+    property <color> menu-hover:AppColors.high-contrast?AppColors.soft:(root.surface-dark?rgba(255,255,255,0.14):rgba(15,23,42,0.09));
+    property <color> menu-active-bg:AppColors.high-contrast?AppColors.soft:(root.surface-dark?rgba(96,165,250,0.22):rgba(53,108,229,0.12));
     property <bool> panel-skeleton:root.loading;
     property <bool> viewport-skeleton:!root.panel-skeleton&&(root.phase=="connecting"||root.busy);
     property <bool> skeleton-active:root.panel-skeleton||root.viewport-skeleton;
@@ -126,10 +134,67 @@ export component TerminalView inherits Rectangle {
     property <bool> show-tool-labels:root.width>=(root.english?502px:422px);
     property <length> tool-size:root.width<360px?32px:36px;
     property <bool> actions-open:false;
-    changed enabled=>{if !root.enabled{root.actions-open=false;actions-popup.close();}}
-    property <bool> completions-visible:root.completion-loading||root.completions.length>0;
-    property <float> completion-phase:root.completions-visible?1:0;
-    animate completion-phase {duration:AppColors.motion?140ms:0ms;}
+    changed actions-open=>{root.actions-open-changed(root.actions-open);}
+    property <int> actions-selected:-1;
+    property <float> actions-phase:root.actions-open?1.0:0.0;
+    animate actions-phase {duration:AppColors.motion?(root.actions-open?180ms:120ms):0ms;easing:cubic-bezier(0.16,1,0.3,1);}
+    property <length> completion-est-h:root.completions.length>0?(min(4,root.completions.length)*32px+(root.completion-truncated?28px:12px)):32px;
+    out property <length> float-x:root.actions-open?actions-menu.absolute-position.x:root.completions-visible?command.absolute-position.x:0px;
+    out property <length> float-y:root.actions-open?actions-menu.absolute-position.y:root.completions-visible?max(0px,command.absolute-position.y - root.completion-est-h - 6px):0px;
+    out property <length> float-width:root.actions-open?actions-menu.width:root.completions-visible?command.width:0px;
+    out property <length> float-height:root.actions-open?actions-menu.target-h:root.completions-visible?root.completion-est-h:0px;
+    pure function action-enabled(index: int) -> bool {
+        if index==0 { return root.writable; }
+        if index==1 { return root.enabled; }
+        if index==2 { return root.writable; }
+        if index==3 { return true; }
+        if index==4||index==5 { return root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab; }
+        return false;
+    }
+    pure function next-enabled-action(start: int, delta: int) -> int {
+        let c0 = mod(start + delta + 6, 6);
+        if root.action-enabled(c0) { return c0; }
+        let c1 = mod(c0 + delta + 6, 6);
+        if root.action-enabled(c1) { return c1; }
+        let c2 = mod(c1 + delta + 6, 6);
+        if root.action-enabled(c2) { return c2; }
+        let c3 = mod(c2 + delta + 6, 6);
+        if root.action-enabled(c3) { return c3; }
+        let c4 = mod(c3 + delta + 6, 6);
+        if root.action-enabled(c4) { return c4; }
+        let c5 = mod(c4 + delta + 6, 6);
+        if root.action-enabled(c5) { return c5; }
+        return -1;
+    }
+    function close-actions(){
+        if root.actions-open {
+            root.actions-open=false;
+            root.actions-selected=-1;
+            more-tool.focus();
+        }
+    }
+    function invoke-menu-action(index: int){
+        if index==0&&root.writable {root.close-actions();root.configure-program();}
+        else if index==1&&root.enabled {root.copy();root.close-actions();}
+        else if index==2&&root.writable {root.paste();root.close-actions();}
+        else if index==3 {root.horizontal-lines=!root.horizontal-lines;terminal-scroll.viewport-x=0px;root.close-actions();}
+        else if index==4&&root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab {
+            root.close-actions();
+            if root.active-index>=0&&root.active-index<root.tabs.length {
+                root.request-rename-tab(root.tabs[root.active-index].key,root.tabs[root.active-index].custom-name,root.tabs[root.active-index].default-title);
+            }
+        }
+        else if index==5&&root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab {
+            root.action("remove");root.close-actions();
+        }
+    }
+    changed enabled=>{if !root.enabled{root.actions-open=false;root.actions-selected=-1;}}
+    changed drawer-visible=>{if !root.drawer-visible{root.actions-open=false;root.actions-selected=-1;}}
+    changed active=>{root.actions-open=false;root.actions-selected=-1;}
+    property <bool> completions-visible:!root.actions-open&&(root.completion-loading||root.completions.length>0);
+    property <int> completion-hovered:-1;
+    property <float> completion-phase:root.completions-visible?1.0:0.0;
+    animate completion-phase {duration:AppColors.motion&&root.completions-visible?160ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
     VerticalBox {
         visible:!root.panel-skeleton;
         x:0px;y:0px;width:parent.width;height:parent.height;
@@ -157,8 +222,7 @@ export component TerminalView inherits Rectangle {
                     width:root.tab-item-width(index);horizontal-stretch:0;height:32px;
                     border-radius:9px;border-width:1px;
                     border-color:self.is-active?AppColors.edge:self.tab-hovered?AppColors.edge.with-alpha(0.55):AppColors.edge.with-alpha(0);
-                    background:self.is-active?AppColors.field:self.tab-hovered?AppColors.field.with-alpha(AppColors.dark?0.65:0.62):AppColors.field.with-alpha(0);
-                    animate background,border-color {duration:AppColors.motion?140ms:0ms;}
+                    background:self.is-active?AppColors.field:self.tab-hovered?(AppColors.inline-glass?(AppColors.dark?(AppColors.effective-dark?rgba(15,23,42,0.22 + 0.48 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(AppColors.effective-dark?rgba(255,255,255,0.14 + 0.14 * AppColors.eff-op):rgba(255,255,255,0.24 + 0.54 * AppColors.eff-op))):AppColors.field.with-alpha(0.62)):transparent;
                     HorizontalLayout {
                         x:0px;y:0px;width:parent.width;height:parent.height;
                         padding-left:10px;padding-right:tab.closable?30px:10px;padding-top:0px;padding-bottom:0px;
@@ -177,9 +241,9 @@ export component TerminalView inherits Rectangle {
                         mouse-cursor:pointer;
                         scroll-event(event)=>{root.scroll-tabs(event.delta-x,event.delta-y);return accept;}
                         clicked=>{tabs-keys.focus();root.select-tab(tab.key);}
-                        double-clicked=>{if root.connected{root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);}}
+                        double-clicked=>{if root.connected&&tab.closable{root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);}}
                         pointer-event(event)=>{
-                            if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right&&root.connected {
+                            if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right&&root.connected&&tab.closable {
                                 tabs-keys.focus();root.select-tab(tab.key);root.request-rename-tab(tab.key,tab.custom-name,tab.default-title);
                             }
                         }
@@ -197,34 +261,19 @@ export component TerminalView inherits Rectangle {
             horizontal-stretch:0;
             min-width:root.width<360px?(root.english?72px:68px):(root.english?92px:84px);
             preferred-width:root.phase=="connecting"?(root.english?112px:98px):root.width<360px?(root.english?74px:70px):(root.english?98px:88px);
-            primary:root.phase!="connected";
+            primary:root.phase!="connected"&&!root.is-ai-tab;
             busy:root.phase=="connecting";
-            text:root.tr(!root.connected?"连接":root.phase=="connected"?"断开":root.phase=="connecting"?"取消":"连接",root.english);
-            enabled:root.enabled&&!root.busy&&(!root.connected||root.active!="");
-            clicked=>{if !root.connected{root.connect-device();}else{root.resize-grid(grid.columns,grid.rows);root.action(root.phase=="connected"||root.phase=="connecting"?"stop":"start");}}
+            text:root.tr(!root.connected?"连接":root.is-ai-tab?"AI 托管":root.phase=="connected"?"断开":root.phase=="connecting"?"取消":"连接",root.english);
+            enabled:root.enabled&&!root.busy&&(!root.connected||(root.active!=""&&!root.is-ai-tab));
+            clicked=>{if !root.connected{root.connect-device();}else if !root.is-ai-tab{root.resize-grid(grid.columns,grid.rows);root.action(root.phase=="connected"||root.phase=="connecting"?"stop":"start");}}
         }
         Rectangle {background:transparent;horizontal-stretch:1;min-width:0px;}
-        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{root.action("reset");}}
-        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!="";clicked=>{root.action("clear");}}
-        TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.live&&!root.sending;clicked=>{root.run-program();}}
+        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("重启",root.english);label:root.tr("重启",root.english);icon:@image-url("icons/restart.svg");enabled:root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab;clicked=>{root.action("reset");}}
+        TerminalTool {height:36px;icon-only-width:root.tool-size;show-text:root.show-tool-labels;text:root.tr("清屏",root.english);label:root.tr("清屏",root.english);icon:@image-url("icons/eraser.svg");enabled:root.enabled&&root.active!=""&&!root.is-ai-tab;clicked=>{root.action("clear");}}
+        TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;label:root.tr("运行程序",root.english);icon:@image-url("icons/play.svg");enabled:root.writable&&!root.sending;clicked=>{root.run-program();}}
         TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;danger:true;label:root.tr("终止当前程序 (Ctrl+C)",root.english);icon:@image-url("icons/stop.svg");enabled:root.live;clicked=>{root.action("interrupt");}}
         TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;show-text:false;label:root.tr("新建终端",root.english);icon:@image-url("icons/plus.svg");enabled:root.connected&&!root.busy&&root.enabled;clicked=>{root.action("create");}}
-        Rectangle {width:root.tool-size;height:36px;horizontal-stretch:0;
-            TerminalTool {width:parent.width;height:36px;icon-only-width:root.tool-size;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:@image-url("icons/more.svg");enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=true;actions-popup.show();}}
-            actions-popup:=PopupWindow {x:parent.width - 180px;y:40px;width:180px;height:228px;forward-focus:menu-keys;
-                Rectangle {border-radius:13px;background:AppColors.surface;border-width:1px;border-color:AppColors.edge;drop-shadow-offset-y:6px;drop-shadow-blur:24px;drop-shadow-color:#223a661f;}
-                menu-keys:=FocusScope {focus-changed-event=>{if !self.has-focus{root.actions-open=false;}}key-pressed(event)=>{if event.text==Key.Escape{actions-popup.close();root.actions-open=false;return accept;}return reject;}
-                    VerticalBox {padding:6px;spacing:0px;
-                        ActionButton {text:root.tr("设置启动程序",root.english);enabled:root.live;clicked=>{actions-popup.close();root.actions-open=false;root.configure-program();}}
-                        ActionButton {text:root.tr("复制选区",root.english);enabled:root.enabled;clicked=>{root.copy();actions-popup.close();root.actions-open=false;}}
-                        ActionButton {text:root.tr("粘贴",root.english);enabled:root.live;clicked=>{root.paste();actions-popup.close();root.actions-open=false;}}
-                        ActionButton {text:root.tr("按窗口折行",root.english);selected:!root.horizontal-lines;accessible-checkable:true;accessible-checked:!root.horizontal-lines;clicked=>{root.horizontal-lines=!root.horizontal-lines;terminal-scroll.viewport-x=0px;actions-popup.close();root.actions-open=false;}}
-                        ActionButton {text:root.tr("重命名终端",root.english);enabled:root.connected&&!root.busy&&root.enabled&&root.active!="";clicked=>{actions-popup.close();root.actions-open=false;if root.active-index>=0&&root.active-index<root.tabs.length{root.request-rename-tab(root.tabs[root.active-index].key,root.tabs[root.active-index].custom-name,root.tabs[root.active-index].default-title);}}}
-                        ActionButton {text:root.tr("关闭终端",root.english);enabled:root.connected&&!root.busy&&root.enabled&&root.active!=""&&root.active!="ai";clicked=>{root.action("remove");actions-popup.close();root.actions-open=false;}}
-                    }
-                }
-            }
-        }
+        more-tool:=TerminalTool {width:root.tool-size;height:36px;icon-only-width:root.tool-size;label:root.tr("更多",root.english);show-text:false;text:root.tr("更多",root.english);icon:@image-url("icons/more.svg");enabled:root.enabled&&root.active!="";clicked=>{root.actions-open=!root.actions-open;if root.actions-open{root.actions-selected=-1;actions-menu-keys.focus();}}}
     }
     Rectangle {height:max(32px,status-label.preferred-height+16px);vertical-stretch:0;border-radius:9px;background:(root.error!=""||root.log-error?AppColors.danger:AppColors.muted).with-alpha(0.06);
         Rectangle {x:10px;y:14px;width:4px;height:4px;border-radius:2px;background:root.error!=""||root.log-error?AppColors.danger:root.phase=="connected"?#4f9e7d:AppColors.muted;}
@@ -251,7 +300,7 @@ export component TerminalView inherits Rectangle {
             Text {text:cell.text;color:cell.ink;font-family:AppColors.macos?(cell.wide?AppColors.macos-cjk-font:"Menlo"):cell.wide?AppColors.windows-ui-font:"Consolas";font-size:14px;font-weight:cell.bold?700:400;vertical-alignment:center;}
             if cell.underline:Rectangle {y:19px;height:1px;background:cell.ink;}
         }
-        Rectangle {visible:root.cursor-visible&&root.live&&root.cursor-row<grid.rows;
+        Rectangle {visible:root.cursor-visible&&root.writable&&root.cursor-row<grid.rows;
             x:8px+root.cursor-column*9px;y:8px+root.cursor-row*21px;width:9px;height:21px;border-width:1px;border-color:#d8dfeb;
         }
         touch:=TouchArea {
@@ -282,7 +331,7 @@ export component TerminalView inherits Rectangle {
             color:#d8dfeb;font-family:AppColors.macos?"Menlo":"Consolas";font-size:14px;single-line:true;
             accessible-label:root.tr("终端远端输入",root.english);
             enabled:root.live;
-            edited=>{if self.text!=""{root.committed(self.text);self.text="";}}
+            edited=>{if self.text!=""{if !root.is-ai-tab{root.committed(self.text);}self.text="";}}
             key-pressed(event)=>{
                 if self.preedit-text!=""{return reject;}
                 if event.modifiers.shift&&event.text==Key.PageUp{root.scroll(grid.rows);return accept;}
@@ -290,6 +339,7 @@ export component TerminalView inherits Rectangle {
                 if event.modifiers.control&&event.modifiers.shift&&event.text==Key.Home{root.scroll(root.history-lines);return accept;}
                 if event.modifiers.control&&event.modifiers.shift&&event.text==Key.End{root.scroll(-root.history-lines);return accept;}
                 if event.modifiers.control&&(AppColors.macos||event.modifiers.shift)&&(event.text=="c"||event.text=="C"){root.copy();return accept;}
+                if root.is-ai-tab {return reject;}
                 if event.modifiers.control&&(event.text=="v"||event.text=="V"){root.paste();return accept;}
                 if event.text==Key.Tab&&event.modifiers.control {command.focus();return accept;}
                 if root.key(event.text,AppColors.macos?event.modifiers.meta:event.modifiers.control,event.modifiers.alt&&(!AppColors.macos||event.text==Key.LeftArrow||event.text==Key.RightArrow||event.text==Key.Backspace),event.modifiers.shift){return accept;}
@@ -347,43 +397,148 @@ export component TerminalView inherits Rectangle {
     }
     Rectangle {height:root.expanded?120px:42px;vertical-stretch:0;background:transparent;
         HorizontalBox {padding:0px;spacing:8px;
-        command:=CommandEditor {text<=>root.draft;label:root.tr("命令输入",root.english);enabled:root.live&&!root.sending;expanded:root.expanded;
+        command:=CommandEditor {text<=>root.draft;label:root.tr("命令输入",root.english);placeholder-text:root.is-ai-tab?root.tr("AI 终端仅支持只读查看与终止程序",root.english):"";enabled:root.writable&&!root.sending;expanded:root.expanded;
             caret:root.command-caret;revision:root.command-revision;
             edited(value,cursor)=>{root.draft-edited(value,cursor);}
             focused(value)=>{root.editor-focused(value);}
             key(value,ctrl,shift,alt)=>{return root.editor-key(value,ctrl,shift,alt,root.expanded);}
         }
         Rectangle {width:36px;min-height:36px;horizontal-stretch:0;
-            expand-button:=TerminalTool {width:parent.width;height:36px;y:(parent.height - self.height)/2;show-text:false;label:root.tr(root.expanded?"收起命令输入框":"展开命令输入框",root.english);icon:root.expanded?@image-url("icons/collapse.svg"):@image-url("icons/expand.svg");enabled:root.enabled;clicked=>{root.expanded=!root.expanded;}}
+            expand-button:=TerminalTool {width:parent.width;height:36px;y:(parent.height - self.height)/2;show-text:false;label:root.tr(root.expanded?"收起命令输入框":"展开命令输入框",root.english);icon:root.expanded?@image-url("icons/collapse.svg"):@image-url("icons/expand.svg");enabled:root.enabled&&!root.is-ai-tab;clicked=>{root.expanded=!root.expanded;}}
         }
         Rectangle {width:64px;min-height:36px;horizontal-stretch:0;
-            ActionButton {width:parent.width;height:36px;y:(parent.height - self.height)/2;text:root.tr("发送",root.english);primary:true;enabled:root.live&&!root.sending;clicked=>{root.send-command();}}
+            ActionButton {width:parent.width;height:36px;y:(parent.height - self.height)/2;text:root.tr("发送",root.english);primary:true;enabled:root.writable&&!root.sending;clicked=>{root.send-command();}}
         }
         }
-        if root.completions-visible||root.completion-phase>0:Rectangle {
-            x:0px;y:-self.height - 6px;width:command.width;height:completion-content.preferred-height+12px;opacity:root.completion-phase;
-            border-radius:13px;border-width:1px;border-color:AppColors.edge;background:AppColors.surface;drop-shadow-offset-y:6px;drop-shadow-blur:24px;drop-shadow-color:#223a661f;
-            completion-content:=VerticalBox {padding:6px;spacing:2px;
-            if root.completion-loading:Text {text:root.tr("正在补全…",root.english);color:AppColors.ink;vertical-stretch:0;}
+        if root.completions-visible||root.completion-phase>0.01:Rectangle {
+            property <length> target-h:completion-content.preferred-height+12px;
+            x:0px;y:-self.height - 6px;width:command.width;height:self.target-h*root.completion-phase;
+            clip:true;background:transparent;
+            Rectangle {
+                x:0px;y:0px;width:parent.width;height:parent.height;
+                border-radius:13px;
+                border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
+                border-color:AppColors.edge;
+                background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
+                drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+                drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
+            }
+            completion-content:=VerticalBox {x:0px;y:parent.height - parent.target-h;width:parent.width;height:parent.target-h;padding:6px;spacing:2px;
+            if root.completion-loading:Text {text:root.tr("正在补全…",root.english);color:root.menu-ink;font-size:12px;vertical-stretch:0;}
             if root.completions.length>0:VerticalBox {padding:0px;spacing:2px;vertical-stretch:0;
-        ListView {height:min(4,root.completions.length)*32px;
+        ListView {height:min(4,root.completions.length)*32px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
             property <int> selected:root.completion-index;
             changed selected=>{
                 if self.selected*32px+self.viewport-y<0px{self.viewport-y= -self.selected*32px;}
                 else if self.selected*32px+self.viewport-y>self.height - 32px{self.viewport-y=self.height - (self.selected+1)*32px;}
             }
             for item[index] in root.completions:Rectangle {
-                height:32px;background:index==root.completion-index?AppColors.soft:transparent;
+                height:32px;border-radius:8px;
+                background:index==root.completion-index?root.menu-active-bg:index==root.completion-hovered?root.menu-hover:transparent;
                 accessible-role:button;accessible-label:item.label;accessible-action-default=>{root.choose-completion(index);}
-                Text {x:8px;width:parent.width - 16px;text:item.label;color:index==root.completion-index?AppColors.accent-ink:AppColors.ink;vertical-alignment:center;overflow:elide;}
-                TouchArea {clicked=>{root.choose-completion(index);}}
+                Text {x:8px;width:parent.width - 16px;text:item.label;font-size:12px;color:index==root.completion-index?AppColors.accent-ink:root.menu-ink;vertical-alignment:center;overflow:elide;}
+                TouchArea {mouse-cursor:pointer;
+                    changed has-hover=>{if self.has-hover{root.completion-hovered=index;}else if root.completion-hovered==index{root.completion-hovered=-1;}}
+                    clicked=>{root.choose-completion(index);}
+                }
             }
         }
-        if root.completion-truncated:Text {text:root.tr("补全结果较多，请继续输入。",root.english);color:AppColors.ink;}
+        if root.completion-truncated:Text {text:root.tr("补全结果较多，请继续输入。",root.english);font-size:11px;color:root.menu-muted;}
     }
             }
         }
     }
+    }
+    if root.actions-open:TouchArea {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        pointer-event(event)=>{if event.kind==PointerEventKind.down{root.close-actions();}}
+        scroll-event(_)=>{root.close-actions();return reject;}
+    }
+    actions-menu:=Rectangle {
+        property <length> target-h:214px;
+        visible:!root.panel-skeleton&&(root.actions-open||root.actions-phase>0.01);
+        x:max(0px,parent.width - self.width);
+        y:(root.tabs.length>0?84px:40px);
+        width:min(184px,parent.width);height:self.target-h*root.actions-phase;
+        clip:true;background:transparent;
+        Rectangle {
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            border-radius:13px;
+            background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
+            border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
+            border-color:AppColors.edge;
+            drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+            drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
+        }
+        actions-menu-keys:=FocusScope {
+            x:6px;y:6px;width:parent.width - 12px;height:actions-menu.target-h - 12px;
+            enabled:root.actions-open;
+            key-pressed(event)=>{
+                if event.text==Key.Escape||event.text==Key.Tab||event.text==Key.Backtab{root.close-actions();return accept;}
+                if event.text==Key.DownArrow{root.actions-selected=root.next-enabled-action(root.actions-selected<0?5:root.actions-selected,1);return accept;}
+                if event.text==Key.UpArrow{root.actions-selected=root.next-enabled-action(root.actions-selected<0?0:root.actions-selected,-1);return accept;}
+                if event.text==Key.Home{root.actions-selected=root.next-enabled-action(5,1);return accept;}
+                if event.text==Key.End{root.actions-selected=root.next-enabled-action(0,-1);return accept;}
+                if (event.text==Key.Return||event.text==" ")&&root.actions-selected>=0&&root.action-enabled(root.actions-selected){root.invoke-menu-action(root.actions-selected);return accept;}
+                return reject;
+            }
+            VerticalLayout {padding:0px;spacing:2px;
+                Rectangle {
+                    property <bool> item-enabled:root.writable;
+                    height:32px;border-radius:8px;
+                    background:self.item-enabled&&root.actions-selected==0?root.menu-hover:transparent;
+                    accessible-role:button;accessible-label:root.tr("设置启动程序",root.english);accessible-enabled:self.item-enabled;
+                    accessible-action-default=>{root.invoke-menu-action(0);}
+                    Text {x:10px;width:parent.width - 20px;height:parent.height;text:root.tr("设置启动程序",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:parent.item-enabled?root.menu-ink:root.menu-disabled;vertical-alignment:center;overflow:elide;}
+                    TouchArea {enabled:parent.item-enabled;mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=0;}else if root.actions-selected==0{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(0);}}
+                }
+                Rectangle {
+                    property <bool> item-enabled:root.enabled;
+                    height:32px;border-radius:8px;
+                    background:self.item-enabled&&root.actions-selected==1?root.menu-hover:transparent;
+                    accessible-role:button;accessible-label:root.tr("复制选区",root.english);accessible-enabled:self.item-enabled;
+                    accessible-action-default=>{root.invoke-menu-action(1);}
+                    Text {x:10px;width:parent.width - 20px;height:parent.height;text:root.tr("复制选区",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:parent.item-enabled?root.menu-ink:root.menu-disabled;vertical-alignment:center;overflow:elide;}
+                    TouchArea {enabled:parent.item-enabled;mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=1;}else if root.actions-selected==1{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(1);}}
+                }
+                Rectangle {
+                    property <bool> item-enabled:root.writable;
+                    height:32px;border-radius:8px;
+                    background:self.item-enabled&&root.actions-selected==2?root.menu-hover:transparent;
+                    accessible-role:button;accessible-label:root.tr("粘贴",root.english);accessible-enabled:self.item-enabled;
+                    accessible-action-default=>{root.invoke-menu-action(2);}
+                    Text {x:10px;width:parent.width - 20px;height:parent.height;text:root.tr("粘贴",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:parent.item-enabled?root.menu-ink:root.menu-disabled;vertical-alignment:center;overflow:elide;}
+                    TouchArea {enabled:parent.item-enabled;mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=2;}else if root.actions-selected==2{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(2);}}
+                }
+                Rectangle {
+                    height:32px;border-radius:8px;
+                    background:root.actions-selected==3?root.menu-hover:!root.horizontal-lines?root.menu-active-bg:transparent;
+                    accessible-role:button;accessible-label:root.tr("按窗口折行",root.english);accessible-checkable:true;accessible-checked:!root.horizontal-lines;
+                    accessible-action-default=>{root.invoke-menu-action(3);}
+                    Text {x:10px;width:parent.width - 34px;height:parent.height;text:root.tr("按窗口折行",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:!root.horizontal-lines?AppColors.accent-ink:root.menu-ink;vertical-alignment:center;overflow:elide;}
+                    if !root.horizontal-lines:Image {x:parent.width - 24px;y:9px;width:14px;height:14px;source:@image-url("icons/check.svg");colorize:AppColors.accent-ink;}
+                    TouchArea {mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=3;}else if root.actions-selected==3{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(3);}}
+                }
+                Rectangle {
+                    property <bool> item-enabled:root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab;
+                    height:32px;border-radius:8px;
+                    background:self.item-enabled&&root.actions-selected==4?root.menu-hover:transparent;
+                    accessible-role:button;accessible-label:root.tr("重命名终端",root.english);accessible-enabled:self.item-enabled;
+                    accessible-action-default=>{root.invoke-menu-action(4);}
+                    Text {x:10px;width:parent.width - 20px;height:parent.height;text:root.tr("重命名终端",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:parent.item-enabled?root.menu-ink:root.menu-disabled;vertical-alignment:center;overflow:elide;}
+                    TouchArea {enabled:parent.item-enabled;mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=4;}else if root.actions-selected==4{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(4);}}
+                }
+                Rectangle {
+                    property <bool> item-enabled:root.connected&&!root.busy&&root.enabled&&root.active!=""&&!root.is-ai-tab;
+                    height:32px;border-radius:8px;
+                    background:self.item-enabled&&root.actions-selected==5?AppColors.danger.with-alpha(0.14):transparent;
+                    accessible-role:button;accessible-label:root.tr("关闭终端",root.english);accessible-enabled:self.item-enabled;
+                    accessible-action-default=>{root.invoke-menu-action(5);}
+                    Text {x:10px;width:parent.width - 20px;height:parent.height;text:root.tr("关闭终端",root.english);font-size:12px;font-weight:AppColors.medium-weight;color:parent.item-enabled?AppColors.danger:root.menu-disabled;vertical-alignment:center;overflow:elide;}
+                    TouchArea {enabled:parent.item-enabled;mouse-cursor:pointer;changed has-hover=>{if self.has-hover{root.actions-selected=5;}else if root.actions-selected==5{root.actions-selected=-1;}}clicked=>{root.invoke-menu-action(5);}}
+                }
+            }
+        }
     }
     if root.panel-skeleton: VerticalBox {
         x:0px;y:0px;width:parent.width;height:parent.height;
@@ -450,6 +605,7 @@ export component TerminalRenameBody inherits VerticalBox {
     callback cancel();
     callback confirm();
     forward-focus: rename-input;
+    public function focus-last() { confirm-btn.focus(); }
 
     padding: 22px;
     spacing: 14px;
@@ -514,7 +670,7 @@ export component TerminalRenameBody inherits VerticalBox {
             text: root.tr("取消", root.english);
             clicked => { root.cancel(); }
         }
-        ActionButton {
+        confirm-btn:= ActionButton {
             height: 32px;
             text: root.tr("保存", root.english);
             primary: true;

@@ -6,6 +6,7 @@ export struct WindowDragRegion {x:float,y:float,width:float,height:float}
 export component WindowControls inherits Rectangle {
     in property <bool> english;
     in property <bool> restore;
+    in property <bool> surface-dark:AppColors.effective-dark;
     callback minimize();
     callback toggle-maximize();
     callback close();
@@ -13,21 +14,21 @@ export component WindowControls inherits Rectangle {
     preferred-width:buttons.preferred-width;preferred-height:30px;horizontal-stretch:0;
     buttons:=HorizontalBox {x:0px;y:(parent.height - self.height)/2;width:parent.width;height:30px;padding:0px;spacing:3px;
         Rectangle {width:6px;background:transparent;
-            Rectangle {x:0px;y:(parent.height - 18px)/2;width:1px;height:18px;background:AppColors.edge;}
+            Rectangle {x:0px;y:(parent.height - 18px)/2;width:1px;height:18px;background:AppColors.high-contrast?AppColors.edge:(root.surface-dark?rgba(255,255,255,0.22):AppColors.edge);}
         }
         DesktopTool {
-            width:34px;caption-button:true;show-text:false;elastic:false;
+            width:34px;caption-button:true;surface-dark:root.surface-dark;show-text:false;elastic:false;
             label:root.english?"Minimize window":"最小化窗口";icon:@image-url("icons/window-minimize.svg");
             clicked=>{root.minimize();}
         }
         DesktopTool {
-            width:34px;caption-button:true;show-text:false;elastic:false;
+            width:34px;caption-button:true;surface-dark:root.surface-dark;show-text:false;elastic:false;
             label:root.restore?(root.english?"Restore window":"还原窗口"):(root.english?"Maximize window":"最大化窗口");
             icon:root.restore?@image-url("icons/window-restore.svg"):@image-url("icons/window-maximize.svg");
             clicked=>{root.toggle-maximize();}
         }
         DesktopTool {
-            width:34px;caption-button:true;show-text:false;elastic:false;danger:true;
+            width:34px;caption-button:true;surface-dark:root.surface-dark;show-text:false;elastic:false;danger:true;
             label:root.english?"Close window":"关闭窗口";icon:@image-url("icons/close.svg");
             clicked=>{root.close();}
         }
@@ -39,11 +40,23 @@ export component MaterialPanel inherits Rectangle {
     in property <float> strength:100;
     in property <bool> solid:false;
     in property <bool> flat:false;
+    in property <int> glass-slot:0;
+    in property <bool> surface-dark:AppColors.effective-dark;
+    property <bool> gpu-glass:root.active&&!root.flat&&!root.solid&&!AppColors.native-material&&AppColors.inline-glass;
     border-radius:24px;clip:false;background:transparent;border-width:0px;
-    drop-shadow-offset-y:8px;drop-shadow-blur:28px;drop-shadow-color:root.flat?transparent:AppColors.dark?#00000026:#2d436e14;
-    if !root.flat&&(!root.active||root.solid||root.material.width==0):ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:root.solid?AppColors.surface:AppColors.surface.with-alpha(AppColors.native-material?(root.strength>100?0.96:0.12+0.58*root.strength/100):(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*clamp(root.strength,0,100)/100);}
-    if root.active&&!root.flat&&root.material.width>0:Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.material;image-fit:fill;}
-    if !root.flat:ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:transparent;stroke-width:1px;stroke:AppColors.high-contrast?AppColors.edge:AppColors.dark?#ffffff1c:#ffffffeb;}
+    // Inline GPU Liquid Glass draws analytical 3-layer elevation shadows & dual-lobe Fresnel rim
+    // directly in OpenGL; fallback software/macOS panels mirror the same L1/L3/L4 elevation tokens.
+    drop-shadow-offset-y:(root.glass-slot==1||root.glass-slot==2)?16px:(root.glass-slot==3?8px:4px);
+    drop-shadow-blur:(root.glass-slot==1||root.glass-slot==2)?42px:(root.glass-slot==3?24px:16px);
+    drop-shadow-color:root.flat||root.gpu-glass?transparent:((root.glass-slot==1||root.glass-slot==2)?AppColors.shadow-l4-color:(root.glass-slot==3?AppColors.shadow-l3-color:AppColors.shadow-l1-color));
+    if root.gpu-glass:Rectangle {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        border-radius:root.border-radius;
+        background:root.glass-slot==1?(root.surface-dark?#070dc101:#070d4101):root.glass-slot==2?(root.surface-dark?#070dc201:#070d4201):root.glass-slot==3?(root.surface-dark?#070dc301:#070d4301):(root.surface-dark?#070dc001:#070d4001);
+    }
+    if !root.flat&&!root.gpu-glass&&(!root.active||root.solid||root.material.width==0):ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:root.solid?AppColors.surface:AppColors.surface.with-alpha(AppColors.native-material?(root.strength>100?0.96:0.12+0.58*root.strength/100):(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*clamp(root.strength,0,100)/100);}
+    if root.active&&!root.flat&&!root.gpu-glass&&root.material.width>0:Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.material;image-fit:fill;}
+    if !root.flat&&!root.gpu-glass:ContinuousOutline {x:0px;y:0px;width:parent.width;height:parent.height;radius:root.border-radius;fill:transparent;stroke-width:1px;stroke:AppColors.high-contrast?AppColors.edge:AppColors.dark?#ffffff1c:#ffffffeb;}
     @children
 }
 export component NavButton inherits Rectangle {
@@ -52,12 +65,18 @@ export component NavButton inherits Rectangle {
     in property <bool> selected;
     in property <bool> enabled:true;
     in property <bool> shared-selection:false;
+    in property <bool> surface-dark:AppColors.effective-dark;
     callback clicked();
     preferred-height:58px;min-height:58px;vertical-stretch:0;
     border-radius:16px;
-    // Shared selections have one moving plate in the parent, including on press.
-    background:root.shared-selection?transparent:touch.pressed||root.selected?AppColors.soft:transparent;
-    out property <float> press-scale:AppColors.motion&&touch.pressed?0.94:1;animate press-scale {duration:AppColors.motion?(touch.pressed?90ms:280ms):0ms;easing:touch.pressed?cubic-bezier(0.16,1,0.3,1):cubic-bezier(0.2,2.4,0.4,1);}
+    property <float> press-morph:AppColors.motion&&!root.shared-selection&&root.enabled&&touch.pressed?1.0:0.0;
+    animate press-morph {duration:AppColors.motion?(touch.pressed?95ms:220ms):0ms;easing:cubic-bezier(0.22,1.35,0.36,1);}
+    property <bool> press-crystal:AppColors.inline-glass&&!AppColors.high-contrast&&!root.shared-selection&&root.press-morph>0.01;
+    property <color> icon-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f066:AppColors.muted.with-alpha(0.45)):root.surface-dark?(root.selected?#ffffff:#e2ecfb):(root.selected?AppColors.accent:rgb(30,41,59));
+    property <color> text-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f080:AppColors.muted.with-alpha(0.6)):root.surface-dark?(root.selected?#ffffff:#e2ecfb):(root.selected?AppColors.accent:rgb(37,50,71));
+    background:root.shared-selection||root.press-crystal?transparent:(touch.pressed||root.selected?AppColors.soft:transparent);
+    out property <float> press-scale:AppColors.motion&&!root.shared-selection&&root.enabled&&touch.pressed?1.06:1.0;
+    animate press-scale {duration:AppColors.motion?(touch.pressed?110ms:260ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.45,0.36,1):cubic-bezier(0.20,1.38,0.35,1);}
     transform-origin:{x:self.width/2,y:self.height/2};transform-scale:root.press-scale;
     border-width:0px;
     animate background {duration:AppColors.motion?160ms:0ms;}
@@ -65,12 +84,33 @@ export component NavButton inherits Rectangle {
     accessible-checkable:true;accessible-checked:root.selected;
     accessible-action-default=>{if root.enabled{root.clicked();}}
     forward-focus:keys;
-    VerticalBox {padding:4px;spacing:2px;alignment:center;
-        Image {source:root.icon;image-fit:contain;preferred-width:22px;preferred-height:22px;horizontal-stretch:0;vertical-stretch:0;colorize:!root.enabled?AppColors.muted.with-alpha(0.45):root.selected&&!AppColors.dark?AppColors.accent:Palette.foreground;}
-        Text {text:root.text;color:!root.enabled?AppColors.muted.with-alpha(0.6):root.selected?AppColors.accent-ink:AppColors.muted;font-size:11px;horizontal-alignment:center;vertical-stretch:0;}
+    if root.press-crystal:Rectangle {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        border-radius:root.border-radius;
+        opacity:root.press-morph;
+        background:root.surface-dark?#070dc801:#070d4801;
+    }
+    // Exact 0.0px geometric centering inside 58px height so icon & label align dead-center with sliding pill.
+    if AppColors.inline-glass&&!AppColors.high-contrast&&(root.surface-dark||AppColors.eff-op<0.55):Image {
+        x:(parent.width - 22px)/2;y:10px;width:22px;height:22px;source:root.icon;image-fit:contain;
+        colorize:root.surface-dark?rgba(2,6,18,0.42):rgba(255,255,255,0.58);
+    }
+    Image {
+        x:(parent.width - 22px)/2;y:9px;width:22px;height:22px;source:root.icon;image-fit:contain;
+        colorize:root.icon-color;
+    }
+    if AppColors.inline-glass&&!AppColors.high-contrast&&(root.surface-dark||AppColors.eff-op<0.55):Text {
+        x:2px;y:35px;width:parent.width - 4px;height:15px;text:root.text;
+        color:root.surface-dark?rgba(2,6,18,0.44):rgba(255,255,255,0.68);font-size:11px;font-weight:root.selected?AppColors.medium-weight:AppColors.body-weight;
+        horizontal-alignment:center;vertical-alignment:center;
+    }
+    Text {
+        x:2px;y:34px;width:parent.width - 4px;height:15px;text:root.text;
+        color:root.text-color;font-size:11px;font-weight:root.selected?AppColors.medium-weight:AppColors.body-weight;
+        horizontal-alignment:center;vertical-alignment:center;
     }
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled;clicked=>{keys.focus();root.clicked();}}
+    touch:=TouchArea {enabled:root.enabled&&!root.shared-selection;clicked=>{keys.focus();root.clicked();}}
 }
 export component DeviceListItem inherits Rectangle {
     in property <string> name;
@@ -80,9 +120,8 @@ export component DeviceListItem inherits Rectangle {
     callback clicked();
     height:80px;vertical-stretch:0;
     border-radius:13px;
-    background:touch.pressed?AppColors.soft:root.selected?AppColors.soft:touch.has-hover?AppColors.field:AppColors.field.with-alpha(0.45);
-    border-width:0px;
-    animate background,border-color {duration:AppColors.motion?160ms:0ms;}
+    background:touch.pressed?AppColors.soft:root.selected?AppColors.soft:touch.has-hover?AppColors.field:AppColors.card;
+    border-width:1px;border-color:root.selected?AppColors.accent.with-alpha(0.32):AppColors.edge;
     accessible-role:button;accessible-label:root.name+" "+root.address;accessible-enabled:root.enabled;
     accessible-checkable:true;accessible-checked:root.selected;
     accessible-action-default=>{if root.enabled{root.clicked();}}
@@ -97,9 +136,10 @@ export component DeviceListItem inherits Rectangle {
 }
 export component ConnectionBadge inherits Rectangle {
     in property <string> text;in property <int> phase;
-    property <color> tone:root.phase==2?(AppColors.dark?#a9dcc3:#235d42):root.phase==3?AppColors.danger:AppColors.muted;
+    in property <bool> surface-dark:AppColors.effective-dark;
+    property <color> tone:AppColors.high-contrast?Palette.foreground:root.phase==2?(root.surface-dark?#86efac:#15803d):root.phase==3?(root.surface-dark?#fca5a5:AppColors.danger):(root.surface-dark?#e2e8f0:AppColors.muted);
     preferred-width:caption.preferred-width + 30px;height:28px;preferred-height:28px;horizontal-stretch:0;vertical-stretch:0;
-    border-radius:14px;border-width:1px;border-color:root.tone.with-alpha(0.12);background:root.tone.with-alpha(0.06);
+    border-radius:14px;border-width:1px;border-color:root.tone.with-alpha(root.surface-dark?0.24:0.18);background:AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.22 + 0.36 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(!root.surface-dark?(root.phase==2?rgba(240,253,244,0.34 + 0.48 * AppColors.eff-op):root.phase==3?rgba(255,241,242,0.34 + 0.48 * AppColors.eff-op):rgba(255,255,255,0.28 + 0.48 * AppColors.eff-op)):root.tone.with-alpha(0.14))):root.tone.with-alpha(root.surface-dark?0.12:0.07);
     Rectangle {x:10px;y:(parent.height - 5px)/2;width:5px;height:5px;border-radius:3px;background:root.tone;}
-    caption:=Text {x:21px;width:parent.width - 29px;height:parent.height;text:root.text;font-size:12px;color:root.tone;vertical-alignment:center;}
+    caption:=Text {x:21px;width:parent.width - 29px;height:parent.height;text:root.text;font-size:12px;font-weight:AppColors.medium-weight;color:root.tone;vertical-alignment:center;}
 }

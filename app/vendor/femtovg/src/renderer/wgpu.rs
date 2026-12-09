@@ -457,6 +457,7 @@ impl Renderer for WGPURenderer {
                         );
                     }
                 },
+                super::CommandType::LiquidGlass(_) => {}
             }
         }
 

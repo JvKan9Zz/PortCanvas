@@ -3,7 +3,7 @@ use crate::{
     workbench_ui::{CompletionRow, TerminalCell, TerminalTab, Workbench},
 };
 use anyhow::Context;
-use portcanvas_core::{services::Services, terminal::TerminalService};
+use portcanvas_core::{services::Services, terminal::TerminalService, terminal_pool::AI_TAB_KEY};
 use portcanvas_native_probe::{
     terminal_editor::Reply,
     terminal_sessions::{key_bytes, Sessions},
@@ -299,6 +299,7 @@ impl Controller {
         ui.on_terminal_key({
             let c = this.clone();
             move |key, ctrl, alt, shift| {
+                if c.viewing_ai() { return false; }
                 if !ctrl && !alt && matches!(key.as_str(), "\r" | "\n") {
                     let prompt_cmd = c
                         .state
@@ -329,6 +330,7 @@ impl Controller {
         ui.on_terminal_committed({
             let c = this.clone();
             move |value| {
+                if c.viewing_ai() { return; }
                 let text = value.to_string();
                 if text.contains('\r') || text.contains('\n') {
                     let candidate = c
@@ -361,6 +363,7 @@ impl Controller {
         ui.on_terminal_draft_edited({
             let c = this.clone();
             move |value, cursor| {
+                if c.viewing_ai() { return; }
                 if let Some(p) = c.state.borrow_mut().current_mut() {
                     p.draft = value.into();
                     p.editor.changed(&p.draft, cursor.max(0) as usize);
@@ -438,6 +441,7 @@ impl Controller {
         ui.on_terminal_project_edited({
             let c = this.clone();
             move |value| {
+                if c.viewing_ai() { return; }
                 if let Some(p) = c.state.borrow_mut().current_mut() {
                     p.project = value.into();
                 }
@@ -446,6 +450,7 @@ impl Controller {
         ui.on_terminal_send_command({
             let c = this.clone();
             move || {
+                if c.viewing_ai() { return; }
                 if c.state.borrow().current().is_some_and(|p| p.sending) {
                     return;
                 }
@@ -469,13 +474,14 @@ impl Controller {
         });
         ui.on_terminal_program_open({let c=this.clone();move||c.open_program()});
         ui.on_terminal_program_run({let c=this.clone();move||{
+            if c.viewing_ai() { return; }
             let Some(ui)=c.weak.upgrade() else{return};
             let saved=c.services.preferences.lock().unwrap().read().map(|p|p.programs.get(ui.get_selected_id().as_str()).cloned());
             match saved {Ok(Some(program))=>c.run_program(program),Ok(None)=>c.open_program(),Err(error)=>c.error(&error.to_string())}
         }});
         ui.on_terminal_program_response({let c=this.clone();move|accepted|{
             let Some(ui)=c.weak.upgrade() else{return};
-            if !accepted{ui.set_dialog_kind(0);return;}
+            if !accepted || c.viewing_ai() { ui.set_dialog_kind(0); return; }
             let program=portcanvas_core::program::ProgramLaunch{path:ui.get_program_path().trim().into(),directory:ui.get_program_directory().trim().into(),interpreter:ui.get_program_mode() as u8,sudo:ui.get_program_sudo()};
             let result=c.services.preferences.lock().unwrap().save_program(ui.get_selected_id().as_str(),program.clone());
             if let Err(error)=result{ui.set_program_error(error.to_string().into());return;}
@@ -522,33 +528,36 @@ impl Controller {
         });
         ui.on_terminal_paste({
             let c = this.clone();
-            move || match arboard::Clipboard::new().and_then(|mut clip| clip.get_text()) {
-                Ok(raw_clip) => {
-                    let (value, prompt_prefix) = {
-                        let s = c.state.borrow();
-                        let paste = s
-                            .current()
-                            .map(|p| String::from_utf8(p.terminal.paste(&raw_clip)).unwrap());
-                        let prefix = s
-                            .current()
-                            .and_then(|p| p.terminal.current_prompt_command());
-                        (paste, prefix)
-                    };
-                    if let Some(value) = value {
-                        if raw_clip.contains('\r') || raw_clip.contains('\n') {
-                            let candidate = prompt_prefix
-                                .map(|prefix| format!("{prefix}{raw_clip}"))
-                                .unwrap_or_else(|| raw_clip.clone());
-                            if portcanvas_core::terminal_guard::is_code_execution_command(&candidate)
-                            {
-                                c.begin_guard(value, None, false);
-                                return;
+            move || {
+                if c.viewing_ai() { return; }
+                match arboard::Clipboard::new().and_then(|mut clip| clip.get_text()) {
+                    Ok(raw_clip) => {
+                        let (value, prompt_prefix) = {
+                            let s = c.state.borrow();
+                            let paste = s
+                                .current()
+                                .map(|p| String::from_utf8(p.terminal.paste(&raw_clip)).unwrap());
+                            let prefix = s
+                                .current()
+                                .and_then(|p| p.terminal.current_prompt_command());
+                            (paste, prefix)
+                        };
+                        if let Some(value) = value {
+                            if raw_clip.contains('\r') || raw_clip.contains('\n') {
+                                let candidate = prompt_prefix
+                                    .map(|prefix| format!("{prefix}{raw_clip}"))
+                                    .unwrap_or_else(|| raw_clip.clone());
+                                if portcanvas_core::terminal_guard::is_code_execution_command(&candidate)
+                                {
+                                    c.begin_guard(value, None, false);
+                                    return;
+                                }
                             }
+                            c.send(value, None);
                         }
-                        c.send(value, None);
                     }
+                    Err(e) => c.error(&e.to_string()),
                 }
-                Err(e) => c.error(&e.to_string()),
             }
         });
         ui.on_terminal_resize({
@@ -581,7 +590,7 @@ impl Controller {
                         let s = c.state.borrow();
                         let (cols, rows) = s.dimensions();
                         for (key, pane) in &s.panes {
-                            if pane.phase == "connected" {
+                            if key != AI_TAB_KEY && pane.phase == "connected" {
                                 if let Ok(service) = c.services.terminal.get(key, Some(&s.device)) {
                                     if c.input
                                         .try_send(Input::Resize(
@@ -604,7 +613,12 @@ impl Controller {
         this.reload();
         this
     }
+    fn viewing_ai(&self) -> bool {
+        self.state.borrow().active == AI_TAB_KEY
+    }
+
     fn open_program(&self) {
+        if self.viewing_ai() { return; }
         let Some(ui)=self.weak.upgrade() else{return};
         if ui.get_terminal_phase()!="connected"||ui.get_terminal_busy(){return;}
         let saved=self.services.preferences.lock().unwrap().read().map(|p|p.programs.get(ui.get_selected_id().as_str()).cloned().unwrap_or_default());
@@ -614,6 +628,7 @@ impl Controller {
         ui.set_dialog_title("启动程序".into());ui.set_dialog_message("".into());ui.set_dialog_kind(16);
     }
     fn run_program(&self,program:portcanvas_core::program::ProgramLaunch) {
+        if self.viewing_ai() { return; }
         let Some(ui)=self.weak.upgrade() else{return};
         if ui.get_terminal_phase()!="connected"||ui.get_terminal_busy()||ui.get_terminal_sending(){self.error(&text("请先连接终端。",ui.get_english()));return;}
         let command=match program.command(){Ok(command)=>command,Err(error)=>{self.error(&text(&error.to_string(),ui.get_english()));return;}};
@@ -623,6 +638,7 @@ impl Controller {
         }
     }
     fn begin_guard(&self, payload: String, draft: Option<String>, include_self: bool) {
+        if self.viewing_ai() { return; }
         if self.pending_guard.borrow().is_some() {
             return;
         }
@@ -814,12 +830,29 @@ impl Controller {
         self.open_timer.stop();
         match self.services.terminal.list() {
             Ok(catalog) => {
+                let mut catalog = catalog;
+                let mut created_key = None;
+                let device = catalog["deviceKey"].as_str().unwrap_or_default();
+                if !device.is_empty()
+                    && self.weak.upgrade().is_some_and(|ui| ui.get_terminal_visible())
+                    && !catalog["tabs"].as_array().into_iter().flatten()
+                        .any(|tab| tab["key"].as_str().is_some_and(|key| key != AI_TAB_KEY))
+                {
+                    match self.services.terminal.create(Some(device)) {
+                        Ok(created) => {
+                            created_key = created["key"].as_str().map(str::to_owned);
+                            catalog = created["catalog"].clone();
+                        }
+                        Err(error) => self.error(&error.to_string()),
+                    }
+                }
                 let mut s = self.state.borrow_mut();
                 let connected = s.panes.iter()
                     .filter(|(_, p)| p.phase == "connected")
                     .map(|(key, p)| (key.clone(), p.id))
                     .collect::<Vec<_>>();
                 s.sync(&catalog);
+                if let Some(key) = created_key { s.active = key; }
                 if self.pending_guard.borrow().as_ref().is_some_and(|g| {
                     g.device != s.device
                         || s.panes
@@ -832,7 +865,7 @@ impl Controller {
                 // The grid can change while SSH/tmux is still attaching. Its
                 // debounced resize cannot be sent until that stream is ready.
                 for (key, pane) in &s.panes {
-                    if pane.phase == "connected" && !connected.contains(&(key.clone(), pane.id)) {
+                    if key != AI_TAB_KEY && pane.phase == "connected" && !connected.contains(&(key.clone(), pane.id)) {
                         if let Ok(service) = self.services.terminal.get(key, Some(&s.device)) {
                             if self.input.try_send(Input::Resize(service, pane.id, cols as u32, rows as u32)).is_err() {
                                 self.error("终端尺寸队列繁忙，请调整窗口后重试。");
@@ -920,7 +953,20 @@ impl Controller {
         ui.set_terminal_active(s.active.as_str().into());
         if let Some(p) = s.current() {
             ui.set_terminal_phase(p.phase.as_str().into());
-            ui.set_terminal_status(text(&p.message, ui.get_english()).into());
+            let status = if !ui.get_connected() {
+                "连接设备后可打开终端。"
+            } else if s.active == AI_TAB_KEY {
+                if p.phase == "connected" {
+                    "AI 终端运行中（仅 AI 操控，仅可查看或终止程序）。"
+                } else {
+                    "AI 终端待命中（仅 AI 操控，用户只读）。"
+                }
+            } else if p.phase == "disconnected" {
+                "设备已连接，点击「连接」打开此终端。"
+            } else {
+                &p.message
+            };
+            ui.set_terminal_status(text(status, ui.get_english()).into());
             let snapshot=self.services.terminal.get(&s.active,Some(&s.device)).ok().map(|t|t.snapshot()).unwrap_or_default();
             ui.set_terminal_information(format!("{} · {}\n{}",ui.get_host(),snapshot["session"].as_str().unwrap_or_default(),snapshot["window"].as_str().unwrap_or_default()).into());
             ui.set_terminal_project(p.project.as_str().into());
@@ -938,7 +984,12 @@ impl Controller {
             ui.set_terminal_log_error(false);
             ui.set_terminal_information(text("会话信息将在连接后显示",ui.get_english()).into());
             ui.set_terminal_phase("disconnected".into());
-            ui.set_terminal_status(text("连接设备后可打开终端。", ui.get_english()).into());
+            let status = if ui.get_connected() {
+                "设备已连接，点击「连接」打开此终端。"
+            } else {
+                "连接设备后可打开终端。"
+            };
+            ui.set_terminal_status(text(status, ui.get_english()).into());
             ui.set_terminal_project("".into());
         }
         drop(s);
@@ -996,12 +1047,14 @@ impl Controller {
         self.render_editor(false);
     }
     fn choose_completion(&self, index: usize) {
+        if self.viewing_ai() { return; }
         if let Some(p) = self.state.borrow_mut().current_mut() {
             p.editor.choose(&mut p.draft, index);
         }
         self.render_editor(true);
     }
     fn editor_key(&self, key: &str, ctrl: bool, shift: bool, alt: bool, expanded: bool) -> bool {
+        if self.viewing_ai() { return false; }
         if alt {
             return false;
         }
@@ -1065,6 +1118,7 @@ impl Controller {
         false
     }
     fn complete_command(&self) {
+        if self.viewing_ai() { return; }
         let mut s = self.state.borrow_mut();
         let (key, device) = (s.active.clone(), s.device.clone());
         let Some(p) = s.current_mut() else { return };
@@ -1190,19 +1244,18 @@ impl Controller {
             ui.set_terminal_error(text(message, ui.get_english()).into());
         }
     }
-    fn send(&self, value: String, draft: Option<String>) -> bool {
-        let (active, device, p_id) = {
-            let s = self.state.borrow();
-            let active = s.active.clone();
-            let device = s.device.clone();
-            let Some(p) = s.panes.get(&active) else { return false };
-            if p.phase != "connected" {
-                return false;
-            }
-            (active, device, p.id)
-        };
-        self.send_for(&active, &device, p_id, value, draft)
+    fn active_target(&self) -> Option<(String, String, u64)> {
+        let state = self.state.borrow();
+        let pane = state.current()?;
+        (pane.phase == "connected").then(|| (state.active.clone(), state.device.clone(), pane.id))
     }
+
+    fn send(&self, value: String, draft: Option<String>) -> bool {
+        self.active_target().is_some_and(|(key, device, id)| {
+            self.send_for(&key, &device, id, value, draft)
+        })
+    }
+
     fn send_for(
         &self,
         key: &str,
@@ -1211,6 +1264,10 @@ impl Controller {
         value: String,
         draft: Option<String>,
     ) -> bool {
+        key != AI_TAB_KEY && self.queue_text(key, device, expected_id, value, draft)
+    }
+
+    fn queue_text(&self, key: &str, device: &str, expected_id: u64, value: String, draft: Option<String>) -> bool {
         let mut s = self.state.borrow_mut();
         if s.device != device {
             return false;
@@ -1245,6 +1302,7 @@ impl Controller {
         }
     }
     fn rename_tab(&self, key: &str, name: &str) {
+        if key == AI_TAB_KEY { return; }
         let Some(ui) = self.weak.upgrade() else {
             return;
         };
@@ -1271,10 +1329,15 @@ impl Controller {
         }
         ui.set_terminal_error("".into());
         if action == "interrupt" {
-            self.send("\u{3}".into(), None);
+            if let Some((key, device, id)) = self.active_target() {
+                if target.is_none_or(|target| target == key) {
+                    self.queue_text(&key, &device, id, "\u{3}".into(), None);
+                }
+            }
             return;
         }
         if action == "clear" {
+            if self.viewing_ai() { return; }
             if let Some(p) = self.state.borrow_mut().current_mut() {
                 p.terminal.clear();
             }
@@ -1286,7 +1349,7 @@ impl Controller {
         let (key, device) = (target.map(str::to_owned).unwrap_or_else(||s.active.clone()), s.device.clone());
         let (cols, rows) = s.dimensions();
         drop(s);
-        if action == "remove" && key == portcanvas_core::terminal_pool::AI_TAB_KEY {
+        if key == AI_TAB_KEY && action != "create" {
             return;
         }
         if matches!(action, "reset" | "remove") {
@@ -1455,7 +1518,7 @@ impl Controller {
         let Some((key, device, remove)) = self.pending.borrow_mut().take() else {
             return;
         };
-        if !accepted {
+        if !accepted || key == AI_TAB_KEY {
             return;
         }
         let Some(ui) = self.weak.upgrade() else {

@@ -41,10 +41,10 @@ component ToneBar inherits Rectangle {
     in property <int> tone: 0;
     in property <length> bar-height: 4px;
     property <color> fill-color:
-        root.tone == 1 ? (AppColors.dark ? #b3a4d6 : #8d80ac) :
-        root.tone == 2 ? (AppColors.dark ? #f0c97d : #b87a14) :
+        root.tone == 1 ? (AppColors.effective-dark ? #b3a4d6 : #8d80ac) :
+        root.tone == 2 ? (AppColors.effective-dark ? #f0c97d : #b87a14) :
         root.tone == 3 ? AppColors.danger :
-        root.tone == 4 ? (AppColors.dark ? #8fd6b4 : #2a7b58) :
+        root.tone == 4 ? (AppColors.effective-dark ? #8fd6b4 : #2a7b58) :
         AppColors.accent;
     height: root.bar-height;
     vertical-stretch: 0;
@@ -66,7 +66,7 @@ component KpiCard inherits Rectangle {
     in property <MonitorKpi> item;
     property <color> value-color:
         root.item.tone == 3 ? AppColors.danger :
-        root.item.tone == 2 ? (AppColors.dark ? #f0c97d : #9c660e) :
+        root.item.tone == 2 ? (AppColors.effective-dark ? #f0c97d : #9c660e) :
         AppColors.ink;
     background: AppColors.card;
     border-radius: 16px;
@@ -114,9 +114,9 @@ component TrendCard inherits Rectangle {
     in property <[CoreRow]> cores;
     pure callback tr(string, bool) -> string;
     callback plot-resized(float);
-    property <color> mem-color: AppColors.dark ? #b3a4d6 : #8d80ac;
+    property <color> mem-color: AppColors.effective-dark ? #b3a4d6 : #8d80ac;
     property <color> cpu-line-color: AppColors.accent;
-    property <color> hairline: AppColors.dark ? #ffffff14 : #536d8b18;
+    property <color> hairline: AppColors.effective-dark ? #ffffff14 : #536d8b18;
     background: AppColors.card;
     border-radius: 16px;
     border-width: 1px;
@@ -321,7 +321,7 @@ component StorageCard inherits Rectangle {
     in property <bool> english;
     in property <[StorageRow]> storage;
     pure callback tr(string, bool) -> string;
-    property <color> hairline: AppColors.dark ? #ffffff14 : #536d8b18;
+    property <color> hairline: AppColors.effective-dark ? #ffffff14 : #536d8b18;
     background: AppColors.card;
     border-radius: 16px;
     border-width: 1px;
@@ -400,7 +400,7 @@ component StorageCard inherits Rectangle {
                         text: disk.percent;
                         font-size: 12px;
                         font-weight: AppColors.bold-weight;
-                        color: disk.tone == 3 ? AppColors.danger : disk.tone == 2 ? (AppColors.dark ? #f0c97d : #9c660e) : AppColors.ink;
+                        color: disk.tone == 3 ? AppColors.danger : disk.tone == 2 ? (AppColors.effective-dark ? #f0c97d : #9c660e) : AppColors.ink;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
                     }
@@ -500,7 +500,7 @@ component NetworkCard inherits Rectangle {
         for iface in root.networks: Rectangle {
             height: 36px;
             vertical-stretch: 0;
-            background: AppColors.inset.with-alpha(0.75);
+            background: AppColors.inset;
             border-radius: 9px;
             HorizontalBox {
                 padding-left: 12px;
@@ -562,7 +562,7 @@ component SystemCard inherits Rectangle {
                 row: floor(index / 2);
                 preferred-width: 0px;
                 horizontal-stretch: 1;
-                background: AppColors.inset.with-alpha(0.75);
+                background: AppColors.inset;
                 border-radius: 10px;
                 VerticalBox {
                     padding: 10px;

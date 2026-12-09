@@ -29,6 +29,83 @@ pub struct Drawable {
     pub(crate) stroke_verts: Option<(usize, usize)>,
 }
 
+/// Inline Z-order sub-rect Liquid Glass rendering parameters (PortCanvas v0.9.0).
+#[derive(Copy, Clone, Debug)]
+pub struct LiquidGlassCommand {
+    /// Widget bounding rectangle in top-left physical screen pixels (excluding shadow_pad).
+    pub rect_phys: [f32; 4],
+    /// Widget logical dimensions (width, height) in logical px.
+    pub logical_size: [f32; 2],
+    /// DPI scale factor (physical px per logical px).
+    pub dpi_scale: f32,
+    /// Logical corner radius.
+    pub corner_radius: f32,
+    /// Logical outer shadow padding on each side.
+    pub shadow_pad: f32,
+    /// Analytical 3-layer elevation tier (0.0 = off, 1.0 = L1 shell, 1.6 = L2 crystal,
+    /// 2.4 = L3 floating dock, 2.8 = L3+ popover/menu/tooltip, 3.8 = L4 modal).
+    pub shadow_elevation: f32,
+    /// Opacity 0.0 (crystal clear) .. 1.0 (solid).
+    pub opacity: f32,
+    /// Quality tier: 0 = Performance, 1 = Balanced, 2 = Full.
+    pub quality: i32,
+    /// 0 = Wallpaper/Video, 1 = LiveUI/Scrolling content readability guardrail.
+    pub backdrop_kind: i32,
+    /// 1.0 resting, >1.0 when pressed/sliding for iOS 26/27 convex droplet swell.
+    pub press_boost: f32,
+    /// 0.0 resting .. 1.0 active press/slide morph (clears blur/frost & boosts crystal magnification).
+    pub clarity_morph: f32,
+    /// Subtle grazing-rim RGB chromatic dispersion (0.0 resting, ~0.065 during active tab morph).
+    pub dispersion: f32,
+    /// Theme tint RGB [0..1].
+    pub tint: [f32; 3],
+    /// Global alpha multiplier from parent Slint opacity layers.
+    pub global_alpha: f32,
+    /// A/B toggle for PortCanvas v0.8.6 legacy optical shader comparison.
+    pub legacy_v086: bool,
+    /// Optional physical top-left clip scissor [x, y, w, h] if active.
+    pub clip_phys: Option<[f32; 4]>,
+    /// Optional local logical cutout [cx, cy, w, h, radius, alpha] relative to this surface's
+    /// top-left corner, so an active sliding inner crystal bubble samples 100% raw sharp
+    /// background instead of double-refracted / pre-blurred outer bar glass (zero extra passes!).
+    pub cutout_local: Option<[f32; 6]>,
+    /// Backdrop cache channel: 0 = live dynamic capture, 1 = shared full-window wallpaper cache,
+    /// 2 = settled secondary overlay sub-rect cache.
+    pub cache_slot: u8,
+    /// Content revision key for cached backdrop channels (0 disables caching).
+    pub backdrop_cache_key: u64,
+    /// Whether to arm GL_TIME_ELAPSED GPU timer queries (enable in lab/profiler; disable in app for zero stalls).
+    pub measure_gpu_time: bool,
+    /// Optional parent render target to capture the backdrop from when rendering inside a
+    /// transient offscreen layer (such as Slint's `Opacity::need_layer` during popup fade-in/out).
+    pub read_target: Option<RenderTarget>,
+    /// Cumulative physical pixel offset `[dx, dy]` mapping current target coords into `read_target`.
+    pub read_offset: [f32; 2],
+    /// Whether foreground text rendered over this surface currently uses light/white ink (`true`)
+    /// vs dark charcoal ink (`false`), so a capture-failure fallback panel guarantees WCAG AAA contrast
+    /// starting on the very first failed frame.
+    pub ink_is_light: bool,
+}
+
+/// Telemetry counters for inline Liquid Glass passes (read-only diagnostics).
+#[derive(Copy, Clone, Debug, Default)]
+pub struct LiquidGlassStats {
+    /// Latest measured GPU duration in microseconds covering inline Liquid Glass passes.
+    pub last_gpu_us: f64,
+    /// Number of local Dual-Kawase blur passes executed in the latest frame.
+    pub frame_blur_passes: u64,
+    /// Number of inline Liquid Glass surfaces rendered in the latest frame.
+    pub frame_surface_passes: u64,
+    /// Cumulative blur passes across the engine lifetime.
+    pub total_blur_passes: u64,
+    /// Cumulative surface passes across the engine lifetime.
+    pub total_surface_passes: u64,
+    /// Total captured sub-rect pixels in the latest frame.
+    pub frame_capture_pixels: u64,
+    /// Total drawn glass+shadow pixels in the latest frame.
+    pub frame_draw_pixels: u64,
+}
+
 /// Defines different types of commands that can be executed by the renderer.
 #[derive(Debug)]
 pub enum CommandType {
@@ -75,6 +152,8 @@ pub enum CommandType {
         /// Image filter to apply.
         filter: ImageFilter,
     },
+    /// Inline Z-order sub-rect Liquid Glass capture, local blur, and physical optical composite.
+    LiquidGlass(LiquidGlassCommand),
 }
 
 /// Represents a command that can be executed by the renderer.
@@ -164,6 +243,15 @@ pub trait Renderer {
 
     /// Take a screenshot of the current render target.
     fn screenshot(&mut self) -> Result<ImgVec<RGBA8>, ErrorKind>;
+
+    /// Probe and lazily initialize inline Liquid Glass GPU support on the active graphics context.
+    fn probe_liquid_glass(&mut self) -> Result<(), String> {
+        Err("Renderer does not support OpenGL Liquid Glass".to_owned())
+    }
+
+    /// Immediately release cached GPU textures owned by the inline Liquid Glass engine while
+    /// the graphics context is current (no-op for backends without inline Liquid Glass).
+    fn reclaim_liquid_glass_caches(&mut self) {}
 }
 
 /// Marker trait for renderers that don't have a surface.

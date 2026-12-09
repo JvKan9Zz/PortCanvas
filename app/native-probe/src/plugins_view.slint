@@ -223,7 +223,7 @@ component PluginCardTile inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; vertical-stretch: 0; background: AppColors.dark ? #ffffff14 : #536d8b16; }
+        Rectangle { height: 1px; vertical-stretch: 0; background: AppColors.effective-dark ? #ffffff14 : #536d8b16; }
 
         HorizontalBox {
             padding: 0px;
@@ -423,7 +423,10 @@ export component PluginsView inherits VerticalBox {
             y: 0px;
             width: parent.width;
             height: self.preferred-height;
-            padding: 0px;
+            padding-left: 0px;
+            padding-right: 0px;
+            padding-top: 0px;
+            padding-bottom: 12px;
             spacing: 14px;
 
             for item in root.items: PluginCardTile {

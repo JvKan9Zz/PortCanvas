@@ -15,6 +15,10 @@ export component ColorPicker inherits Rectangle {
     property <[string]> preset-names:["#EAF0F8","#DCE9FA","#D7EEE8","#E7DFF4","#F2E2D5","#33465F","#172331","#FFFFFF"];
     in-out property <string> hex;
     in property <string> error;in property <bool> english;
+    in property <bool> surface-dark:AppColors.effective-dark;
+    property <color> picker-ink:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#f8fafc:#0b1220);
+    property <color> picker-muted:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#dbe4f0:#273549);
+    property <color> picker-edge:AppColors.high-contrast?Palette.border:(root.surface-dark?#ffffff26:#0f172a20);
     pure callback tr(string,bool)->string;
     callback change(float,float,float);callback rgb(int,int,int);callback hex-edited(string);callback response(bool);
     public function focus-selection(){cancel-button.focus();}
@@ -23,8 +27,8 @@ export component ColorPicker inherits Rectangle {
     content:=VerticalBox {
     padding:14px;spacing:10px;
     HorizontalBox {padding:0px;vertical-stretch:0;
-        Text {text:root.tr("选择颜色",root.english);font-size:13px;font-weight:AppColors.bold-weight;color:AppColors.ink;horizontal-stretch:1;}
-        Rectangle {background:root.selected-color;width:24px;height:24px;border-radius:7px;border-width:1px;border-color:AppColors.edge;horizontal-stretch:0;}
+        Text {text:root.tr("选择颜色",root.english);font-size:13px;font-weight:AppColors.bold-weight;color:root.picker-ink;horizontal-stretch:1;}
+        Rectangle {background:root.selected-color;width:24px;height:24px;border-radius:7px;border-width:1px;border-color:root.picker-edge;horizontal-stretch:0;}
     }
     plane:=Rectangle {height:133px;border-radius:8px;vertical-stretch:0;clip:true;background:@linear-gradient(90deg,#ffffff,root.hue-color);
         Rectangle {background:@linear-gradient(180deg,#00000000,#000000ff);}
@@ -38,28 +42,28 @@ export component ColorPicker inherits Rectangle {
         TouchArea {mouse-cursor:crosshair;clicked=>{plane-focus.focus();root.change(root.hue,max(0,min(1,self.mouse-x/self.width)),max(0,min(1,1-self.mouse-y/self.height)));}moved=>{if self.pressed{root.change(root.hue,max(0,min(1,self.mouse-x/self.width)),max(0,min(1,1-self.mouse-y/self.height)));}}}
     }
     HorizontalBox {padding:0px;spacing:8px;height:36px;vertical-stretch:0;
-        Text {text:root.tr("色相",root.english);font-size:11px;color:AppColors.muted;horizontal-stretch:0;vertical-alignment:center;}
+        Text {text:root.tr("色相",root.english);font-size:11px;color:root.picker-muted;horizontal-stretch:0;vertical-alignment:center;}
         LiquidSlider {minimum:0;maximum:360;value<=>root.hue-value;fill-rail:false;rail:@linear-gradient(90deg,#ff0000,#ffff00 16.7%,#00ff00 33.3%,#00ffff 50%,#0000ff 66.7%,#ff00ff 83.3%,#ff0000);accessible-label:root.tr("色相",root.english);changed(v)=>{root.change(v,root.saturation,root.brightness);}}
     }
     HorizontalBox {padding:0px;spacing:8px;height:28px;vertical-stretch:0;
         for color[index] in root.presets:Rectangle {width:24px;height:28px;horizontal-stretch:0;background:transparent;
-            Rectangle {y:swatch-touch.has-hover?0px:2px;width:24px;height:24px;border-radius:6px;border-width:1px;border-color:AppColors.edge;background:color;animate y {duration:AppColors.motion?150ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
+            Rectangle {y:swatch-touch.has-hover?0px:2px;width:24px;height:24px;border-radius:6px;border-width:1px;border-color:root.picker-edge;background:color;animate y {duration:AppColors.motion?150ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
             forward-focus:swatch-keys;accessible-role:button;accessible-label:root.tr("选择颜色",root.english)+" "+root.preset-names[index];accessible-action-default=>{root.hex-edited(root.preset-names[index]);}
             swatch-keys:=FocusScope {key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.hex-edited(root.preset-names[index]);return accept;}return reject;}}
             swatch-touch:=TouchArea {clicked=>{swatch-keys.focus();root.hex-edited(root.preset-names[index]);}}
         }
     }
     HorizontalBox {padding:0px;spacing:6px;vertical-stretch:0;
-        VerticalBox {padding:0px;spacing:4px;preferred-width:84px;horizontal-stretch:0;Text {text:"HEX";color:AppColors.muted;font-size:10px;}FormInput {compact:true;label:"HEX";text<=>root.hex;edited(value)=>{root.hex-edited(value);}}}
-        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"R";color:AppColors.muted;font-size:10px;}FormInput {compact:true;label:"R";input-type:InputType.number;text<=>root.red-text;edited(value)=>{if value.is-float(){root.red-text=min(255,max(0,round(value.to-float())))+"";root.rgb(min(255,max(0,round(value.to-float()))),root.green,root.blue);}}}}
-        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"G";color:AppColors.muted;font-size:10px;}FormInput {compact:true;label:"G";input-type:InputType.number;text<=>root.green-text;edited(value)=>{if value.is-float(){root.green-text=min(255,max(0,round(value.to-float())))+"";root.rgb(root.red,min(255,max(0,round(value.to-float()))),root.blue);}}}}
-        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"B";color:AppColors.muted;font-size:10px;}FormInput {compact:true;label:"B";input-type:InputType.number;text<=>root.blue-text;edited(value)=>{if value.is-float(){root.blue-text=min(255,max(0,round(value.to-float())))+"";root.rgb(root.red,root.green,min(255,max(0,round(value.to-float()))));}}}}
+        VerticalBox {padding:0px;spacing:4px;preferred-width:84px;horizontal-stretch:0;Text {text:"HEX";color:root.picker-muted;font-size:10px;}FormInput {compact:true;surface-dark:root.surface-dark;label:"HEX";text<=>root.hex;edited(value)=>{root.hex-edited(value);}}}
+        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"R";color:root.picker-muted;font-size:10px;}FormInput {compact:true;surface-dark:root.surface-dark;label:"R";input-type:InputType.number;text<=>root.red-text;edited(value)=>{if value.is-float(){root.red-text=min(255,max(0,round(value.to-float())))+"";root.rgb(min(255,max(0,round(value.to-float()))),root.green,root.blue);}}}}
+        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"G";color:root.picker-muted;font-size:10px;}FormInput {compact:true;surface-dark:root.surface-dark;label:"G";input-type:InputType.number;text<=>root.green-text;edited(value)=>{if value.is-float(){root.green-text=min(255,max(0,round(value.to-float())))+"";root.rgb(root.red,min(255,max(0,round(value.to-float()))),root.blue);}}}}
+        VerticalBox {padding:0px;spacing:4px;preferred-width:50px;horizontal-stretch:0;Text {text:"B";color:root.picker-muted;font-size:10px;}FormInput {compact:true;surface-dark:root.surface-dark;label:"B";input-type:InputType.number;text<=>root.blue-text;edited(value)=>{if value.is-float(){root.blue-text=min(255,max(0,round(value.to-float())))+"";root.rgb(root.red,root.green,min(255,max(0,round(value.to-float()))));}}}}
     }
     if root.error!="":Text {text:root.tr(root.error,root.english);color:AppColors.danger;font-size:11px;wrap:word-wrap;}
     HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
         Rectangle {horizontal-stretch:1;background:transparent;}
-        cancel-button:=ActionButton {text:root.tr("取消",root.english);clicked=>{root.response(false);}}
-        confirm-button:=ActionButton {text:root.tr("确认",root.english);primary:true;enabled:root.error=="";clicked=>{root.red-text=root.red+"";root.green-text=root.green+"";root.blue-text=root.blue+"";root.response(true);}}
+        cancel-button:=ActionButton {surface-dark:root.surface-dark;text:root.tr("取消",root.english);clicked=>{root.response(false);}}
+        confirm-button:=ActionButton {surface-dark:root.surface-dark;text:root.tr("确认",root.english);primary:true;enabled:root.error=="";clicked=>{root.red-text=root.red+"";root.green-text=root.green+"";root.blue-text=root.blue+"";root.response(true);}}
     }
     }
     FocusScope {width:0px;height:0px;changed has-focus=>{if self.has-focus{plane-focus.focus();}}}

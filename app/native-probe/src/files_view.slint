@@ -159,5 +159,5 @@ export component FilesView inherits VerticalBox {
     if root.current!="":Text {text:root.current;color:AppColors.ink;overflow:elide;vertical-stretch:0;}
     if root.status!="":Rectangle {height:5px;vertical-stretch:0;border-radius:3px;background:AppColors.edge;Rectangle {x:0px;y:0px;width:parent.width*min(1,max(0,root.progress));background:AppColors.accent;animate width {duration:AppColors.motion?160ms:0ms;easing:linear;}}}
     if root.numbers!="":Text {text:root.numbers;color:AppColors.ink;vertical-stretch:0;}
-    if root.error!="":Text {text:root.error;color:#d34b4b;wrap:word-wrap;vertical-stretch:0;}
+    if root.error!="":Text {text:root.error;color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
 }

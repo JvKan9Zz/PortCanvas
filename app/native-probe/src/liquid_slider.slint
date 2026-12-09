@@ -1,28 +1,90 @@
 import {AppColors} from "action_button.slint";
+// Authentic iOS 26/27 Liquid Glass Slider (matched to Video #2):
+// - Slim 6px rounded bar with vivid accent active fill + subtle endpoint/mid tick dots;
+// - Resting 32x19 pure white solid capsule with soft float shadow;
+// - Press / drag swells smoothly into a 46x29 crystal-clear Liquid Glass lens (Slot 6)
+//   real-time refracting the blue/gray (or rainbow hue) track junction, settling cleanly in 155ms!
 export component LiquidSlider inherits Rectangle {
     in-out property <float> value:0;
     in property <float> minimum:0;in property <float> maximum:100;in property <float> step:1;
     in property <bool> enabled:true;in property <bool> fill-rail:true;
-    in property <brush> rail:AppColors.edge;
+    in property <brush> rail:AppColors.effective-dark?rgba(203,213,225,0.28):rgba(15,23,42,0.16);
     callback changed(float);callback released(float);
-    preferred-height:36px;min-height:36px;min-width:48px;horizontal-stretch:1;vertical-stretch:0;
+    preferred-height:38px;min-height:38px;min-width:64px;horizontal-stretch:1;vertical-stretch:0;
     background:transparent;forward-focus:keys;
-    property <float> fraction:max(0,min(1,(root.value - root.minimum)/max(1,root.maximum - root.minimum)));
-    function set-value(v:float){let next=min(root.maximum,max(root.minimum,root.minimum+round((v - root.minimum)/max(0.001,root.step))*max(0.001,root.step)));if next!=root.value{root.value=next;root.changed(next);}}
-    function position(x:length){root.set-value(root.minimum+max(0,min(1,(x - 18px)/max(1px,root.width - 36px)))*(root.maximum - root.minimum));}
+
+    property <bool> dragging:false;
+    property <float> raw-fraction:max(0,min(1,(root.value - root.minimum)/max(0.001,root.maximum - root.minimum)));
+    property <float> visual-fraction:root.raw-fraction;
+    animate visual-fraction {duration:AppColors.motion&&!root.dragging?190ms:0ms;easing:cubic-bezier(0.25,0.88,0.32,1);}
+
+    property <float> thumb-morph:AppColors.motion&&root.enabled&&touch.pressed?1.0:0.0;
+    animate thumb-morph {duration:AppColors.motion?(touch.pressed?135ms:245ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
+
+    property <length> track-pad:23px;
+    property <length> track-w:max(1px,root.width - root.track-pad*2);
+    property <length> thumb-cx:root.track-pad + root.visual-fraction * root.track-w;
+    property <length> thumb-w:32px + 14px * root.thumb-morph;
+    property <length> thumb-h:19px + 10px * root.thumb-morph;
+    property <bool> gpu-thumb:AppColors.inline-glass&&!AppColors.high-contrast&&root.enabled;
+
+    function set-value(v:float){
+        let next=min(root.maximum,max(root.minimum,root.minimum+round((v - root.minimum)/max(0.001,root.step))*max(0.001,root.step)));
+        if next!=root.value{root.value=next;root.changed(next);}
+    }
+    function position(x:length){
+        root.set-value(root.minimum+max(0,min(1,(x - root.track-pad)/root.track-w))*(root.maximum - root.minimum));
+    }
     function commit(v:float){root.set-value(v);root.released(root.value);}
-    Rectangle {x:18px;y:(parent.height - 6px)/2;width:parent.width - 36px;height:6px;border-radius:3px;background:root.enabled?root.rail:AppColors.edge;
-        if root.fill-rail:Rectangle {x:0px;y:0px;width:parent.width*root.fraction;height:parent.height;border-radius:3px;background:AppColors.accent.with-alpha(root.enabled?0.72:0.3);}
+
+    // Subtle reference tick dots right beneath 0%, 50%, 100%
+    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
+        x:root.track-pad - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
+        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
     }
-    thumb:=Rectangle {
-        width:AppColors.motion&&touch.pressed?36px:28px;height:AppColors.motion&&touch.pressed?22px:18px;
-        x:18px+root.fraction*(parent.width - 36px) - self.width/2;y:(parent.height - self.height)/2;
-        border-radius:6px;border-width:1px;border-color:!root.enabled||AppColors.high-contrast?AppColors.edge:AppColors.dark?#ffffff99:#ffffffed;
-        background:!root.enabled?AppColors.inset:AppColors.high-contrast?AppColors.field:AppColors.dark?@linear-gradient(160deg,#b9c8dbcc,#526a88c9):@linear-gradient(160deg,#ffffffef,#e6f0f9bd);
-        drop-shadow-offset-y:2px;drop-shadow-blur:8px;drop-shadow-color:!root.enabled||AppColors.high-contrast?transparent:#20335332;
-        animate width,height {duration:AppColors.motion?(touch.pressed?100ms:280ms):0ms;easing:touch.pressed?cubic-bezier(0.16,1,0.3,1):cubic-bezier(0.2,2.4,0.4,1);}
-        Rectangle {visible:root.enabled&&!AppColors.high-contrast;x:4px;y:3px;width:parent.width - 8px;height:3px;border-radius:2px;background:#ffffffaa;}
+    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
+        x:root.track-pad + root.track-w/2 - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
+        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
     }
+    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
+        x:root.track-pad + root.track-w - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
+        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
+    }
+
+    // Slim 6px rounded trough & vivid active fill
+    Rectangle {
+        x:root.track-pad;y:(parent.height - 6px)/2;width:root.track-w;height:6px;border-radius:3px;
+        background:root.enabled?root.rail:AppColors.edge;
+        if root.fill-rail:Rectangle {
+            x:0px;y:0px;width:max(0px,min(parent.width,root.thumb-cx - root.track-pad));height:parent.height;
+            border-radius:3px;
+            background:root.enabled?AppColors.accent:AppColors.accent.with-alpha(0.32);
+        }
+    }
+
+    // Resting pure white solid capsule (fades smoothly 1 -> 0 as crystal lens takes over on press!)
+    if !root.gpu-thumb||root.thumb-morph<0.995:Rectangle {
+        x:root.thumb-cx - root.thumb-w/2;
+        y:(parent.height - root.thumb-h)/2;
+        width:root.thumb-w;height:root.thumb-h;
+        border-radius:min(self.width,self.height)/2;
+        border-width:!root.enabled||AppColors.high-contrast?1px:0px;
+        border-color:AppColors.edge;
+        background:!root.enabled?AppColors.inset:AppColors.high-contrast?AppColors.field:#ffffff;
+        drop-shadow-offset-y:2px;drop-shadow-blur:6px;
+        drop-shadow-color:!root.enabled||AppColors.high-contrast?transparent:rgba(2,6,18,0.28);
+        opacity:root.gpu-thumb?clamp(1.0 - root.thumb-morph,0.0,1.0):1.0;
+    }
+
+    // Slot 6: Active swollen crystal-clear Liquid Glass thumb refracting the track junction!
+    if root.gpu-thumb&&root.thumb-morph>0.005:Rectangle {
+        x:root.thumb-cx - root.thumb-w/2;
+        y:(parent.height - root.thumb-h)/2;
+        width:root.thumb-w;height:root.thumb-h;
+        opacity:root.thumb-morph;
+        background:AppColors.effective-dark?#070dc601:#070d4601;
+    }
+
     accessible-role:slider;accessible-enabled:root.enabled;accessible-value:root.value;accessible-value-minimum:root.minimum;accessible-value-maximum:root.maximum;accessible-value-step:root.step;
     accessible-action-increment=>{root.commit(root.value+root.step);}accessible-action-decrement=>{root.commit(root.value - root.step);}
     accessible-action-set-value(v)=>{if v.is-float(){root.commit(v.to-float());}}
@@ -32,7 +94,13 @@ export component LiquidSlider inherits Rectangle {
         if event.text==Key.Home{root.commit(root.minimum);return accept;}if event.text==Key.End{root.commit(root.maximum);return accept;}return reject;
     }}
     touch:=TouchArea {enabled:root.enabled;
-        pointer-event(event)=>{if event.button==PointerEventButton.left{if event.kind==PointerEventKind.down{keys.focus();root.position(self.mouse-x);}if event.kind==PointerEventKind.up{root.position(self.mouse-x);root.released(root.value);}}}
-        moved=>{if self.pressed{root.position(self.mouse-x);}}
+        mouse-cursor:MouseCursor.pointer;
+        pointer-event(event)=>{
+            if event.button==PointerEventButton.left{
+                if event.kind==PointerEventKind.down{keys.focus();root.dragging=false;root.position(self.mouse-x);}
+                if event.kind==PointerEventKind.up||event.kind==PointerEventKind.cancel{root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
+            }
+        }
+        moved=>{if self.pressed{root.dragging=true;root.position(self.mouse-x);}}
     }
 }

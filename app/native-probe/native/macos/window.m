@@ -197,7 +197,11 @@ void pc_window_background(void *value,const uint8_t *pixels,uint32_t width,uint3
     size_t length=(size_t)width*height*4;uint8_t *copy=malloc(length);if(!copy)return;memcpy(copy,pixels,length);
     CGDataProviderRef provider=CGDataProviderCreateWithData(NULL,copy,length,pc_release_pixels);CGColorSpaceRef colors=CGColorSpaceCreateDeviceRGB();
     CGImageRef image=CGImageCreate(width,height,8,32,(size_t)width*4,colors,kCGImageAlphaLast|kCGBitmapByteOrderDefault,provider,NULL,false,kCGRenderingIntentDefault);
-    CGImageRef clipped=image?CGImageCreateWithImageInRect(image,CGRectMake(crop[0]*width,crop[1]*height,MAX(1,crop[2]*width),MAX(1,crop[3]*height))):NULL;
+    double cx=fmax(0.0,fmin((double)width-1.0,round(crop[0]*width)));
+    double cy=fmax(0.0,fmin((double)height-1.0,round(crop[1]*height)));
+    double cw=fmax(1.0,fmin((double)width-cx,round(crop[2]*width)));
+    double ch=fmax(1.0,fmin((double)height-cy,round(crop[3]*height)));
+    CGImageRef clipped=image?CGImageCreateWithImageInRect(image,CGRectMake(cx,cy,cw,ch)):NULL;
     [CATransaction begin];[CATransaction setDisableActions:YES];background.layer.contents=(__bridge id)clipped;background.layer.contentsGravity=kCAGravityResizeAspectFill;[CATransaction commit];
     if(clipped)CGImageRelease(clipped);if(image)CGImageRelease(image);CGColorSpaceRelease(colors);CGDataProviderRelease(provider);
 }}

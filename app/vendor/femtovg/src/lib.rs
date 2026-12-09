@@ -48,7 +48,7 @@ mod color;
 pub use color::Color;
 
 pub mod renderer;
-pub use renderer::{RenderTarget, Renderer};
+pub use renderer::{LiquidGlassCommand, LiquidGlassStats, RenderTarget, Renderer};
 
 use renderer::{Command, CommandType, Drawable, Params, ShaderType, SurfacelessRenderer, Vertex};
 
@@ -699,6 +699,22 @@ where
         cmd.triangles_verts = Some((vertex_offset, 6));
 
         self.append_cmd(cmd)
+    }
+
+    /// Enqueues an inline Z-order Liquid Glass pass that captures the currently rendered
+    /// backdrop sub-rectangle on the GPU and composites physical refraction directly back.
+    pub fn draw_liquid_glass(&mut self, spec: LiquidGlassCommand) {
+        self.append_cmd(Command::new(CommandType::LiquidGlass(spec)));
+    }
+
+    /// Probes and initializes inline GPU Liquid Glass support on the current graphics context.
+    pub fn probe_liquid_glass(&mut self) -> Result<(), String> {
+        self.renderer.probe_liquid_glass()
+    }
+
+    /// Immediately reclaims cached GPU textures owned by inline Liquid Glass while the context is current.
+    pub fn reclaim_liquid_glass_caches(&mut self) {
+        self.renderer.reclaim_liquid_glass_caches();
     }
 
     // Transforms

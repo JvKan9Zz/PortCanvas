@@ -31,6 +31,6 @@ export component GlassSettings inherits VerticalBox {
         }
     }
 
-    if root.notice!="":Text {text:root.tr(root.notice,root.english);color:Palette.foreground;wrap:word-wrap;vertical-stretch:0;}
-    if root.error!="":Text {text:root.tr(root.error,root.english);color:Palette.foreground;wrap:word-wrap;vertical-stretch:0;}
+    if root.notice!="":Text {text:root.tr(root.notice,root.english);color:AppColors.ink;wrap:word-wrap;vertical-stretch:0;}
+    if root.error!="":Text {text:root.tr(root.error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
 }

@@ -14,6 +14,11 @@ export component ToolHintHost inherits Rectangle {
     in property <bool> settings-open;
     in property <int> dialog-kind;
     in property <bool> hidden;
+    in property <bool> surface-dark:AppColors.effective-dark;
+    out property <length> hint-x:hint.x;
+    out property <length> hint-y:hint.y;
+    out property <length> hint-width:hint.width;
+    out property <length> hint-height:hint.height;
     changed page=>{ToolHint.clear();}
     changed settings-open=>{ToolHint.clear();}
     changed dialog-kind=>{ToolHint.clear();}
@@ -25,8 +30,12 @@ export component ToolHintHost inherits Rectangle {
         width:min(260px,caption.preferred-width+20px);height:caption.preferred-height+14px;
         x:max(8px,min(ToolHint.anchor-x+(ToolHint.anchor-width - self.width)/2,root.width - self.width - 8px));
         y:ToolHint.anchor-y+ToolHint.anchor-height+6px+self.height<root.height - 8px?ToolHint.anchor-y+ToolHint.anchor-height+6px:max(8px,ToolHint.anchor-y - self.height - 6px);
-        border-radius:8px;border-width:1px;border-color:AppColors.edge;background:AppColors.surface;
-        drop-shadow-offset-y:4px;drop-shadow-blur:14px;drop-shadow-color:#17233126;
-        caption:=Text {x:10px;y:7px;width:parent.width - 20px;text:ToolHint.text;font-size:12px;color:AppColors.ink;wrap:word-wrap;}
+        border-radius:10px;
+        border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
+        border-color:AppColors.high-contrast?AppColors.edge:(root.surface-dark?#ffffff24:#0f172a1c);
+        background:AppColors.inline-glass&&!AppColors.high-contrast?(root.surface-dark?#070dc901:#070d4901):AppColors.surface;
+        drop-shadow-offset-y:8px;drop-shadow-blur:24px;
+        drop-shadow-color:AppColors.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
+        caption:=Text {x:10px;y:7px;width:parent.width - 20px;text:ToolHint.text;font-size:12px;color:AppColors.high-contrast?AppColors.ink:(root.surface-dark?#f8fafc:rgb(11,18,32));wrap:word-wrap;}
     }
 }

@@ -92,6 +92,8 @@ struct State {
     scissor: LogicalRect,
     global_alpha: f32,
     current_render_target: femtovg::RenderTarget,
+    backdrop_target: Option<femtovg::RenderTarget>,
+    backdrop_offset: [f32; 2],
 }
 
 pub struct GLItemRenderer<'a, R: femtovg::Renderer + TextureImporter> {
@@ -108,6 +110,9 @@ pub struct GLItemRenderer<'a, R: femtovg::Renderer + TextureImporter> {
     first_layer_blur: f32,
     /// track the state manually since femtovg don't have accessor for its state
     state: Vec<State>,
+    cached_parent_stack: Vec<ItemRc>,
+    visited_opacity_layers: Vec<(ItemRc, Option<ItemRc>)>,
+    hit_cached_layers: Vec<ItemRc>,
     metrics: RenderingMetrics,
 }
 
@@ -210,6 +215,105 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
     pub fn metrics(&self) -> RenderingMetrics {
         self.metrics.clone()
     }
+
+    pub(super) fn take_layer_gc_state(&mut self) -> (Vec<(ItemRc, Option<ItemRc>)>, Vec<ItemRc>) {
+        (
+            std::mem::take(&mut self.visited_opacity_layers),
+            std::mem::take(&mut self.hit_cached_layers),
+        )
+    }
+
+    fn try_draw_liquid_glass(
+        &mut self,
+        background: Brush,
+        size: LogicalSize,
+        element_radius: Option<f32>,
+    ) -> bool {
+        let Brush::SolidColor(color) = background else {
+            return false;
+        };
+        let Some((slot, ink_override)) = super::decode_liquid_glass_sentinel(
+            color.red(),
+            color.green(),
+            color.blue(),
+            color.alpha(),
+        ) else {
+            return false;
+        };
+        let Some(spec) = super::LIQUID_GLASS_SLOTS
+            .with(|table| table.borrow().get(slot).copied().flatten())
+        else {
+            return false;
+        };
+        let ink_is_light = ink_override.unwrap_or(spec.ink_is_light);
+        let sf = self.scale_factor.get();
+        let w_phys = size.width * sf;
+        let h_phys = size.height * sf;
+        let mut canvas = self.canvas.borrow_mut();
+        let t = canvas.transform();
+        let (x0, y0) = t.transform_point(0.0, 0.0);
+        let (x1, y1) = t.transform_point(w_phys, h_phys);
+        let min_x = x0.min(x1);
+        let min_y = y0.min(y1);
+        let rect_w = (x1 - x0).abs();
+        let rect_h = (y1 - y0).abs();
+        let scale_x = if w_phys > 0.0 { rect_w / w_phys } else { 1.0 };
+        let scale_y = if h_phys > 0.0 { rect_h / h_phys } else { 1.0 };
+        let eff_logical_w = rect_w / sf;
+        let eff_logical_h = rect_h / sf;
+        let eff_radius = if spec.corner_radius < 0.0 {
+            eff_logical_w.min(eff_logical_h) * 0.5
+        } else if spec.corner_radius == 0.0 {
+            element_radius.unwrap_or(0.0) * scale_x.min(scale_y)
+        } else {
+            spec.corner_radius * scale_x.min(scale_y)
+        };
+        let state = self.state.last().unwrap();
+        let clip_phys = if spec.clip_to_scissor {
+            Some([
+                state.scissor.origin.x * sf,
+                state.scissor.origin.y * sf,
+                state.scissor.size.width * sf,
+                state.scissor.size.height * sf,
+            ])
+        } else {
+            None
+        };
+        canvas.draw_liquid_glass(femtovg::LiquidGlassCommand {
+            rect_phys: [min_x, min_y, rect_w, rect_h],
+            logical_size: [eff_logical_w, eff_logical_h],
+            dpi_scale: sf,
+            corner_radius: eff_radius,
+            shadow_pad: spec.shadow_pad,
+            shadow_elevation: spec.shadow_elevation,
+            opacity: spec.opacity,
+            quality: spec.quality,
+            backdrop_kind: spec.backdrop_kind,
+            press_boost: spec.press_boost,
+            clarity_morph: spec.clarity_morph,
+            dispersion: spec.dispersion,
+            tint: spec.tint,
+            global_alpha: state.global_alpha,
+            legacy_v086: spec.legacy_v086,
+            clip_phys,
+            cutout_local: spec.cutout_local,
+            cache_slot: spec.cache_slot,
+            backdrop_cache_key: if spec.cache_slot == 2 && spec.backdrop_cache_key != 0 {
+                let paint_rev = super::blur_layer_paint_revision();
+                spec.backdrop_cache_key
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(paint_rev)
+                    .max(1)
+            } else {
+                spec.backdrop_cache_key
+            },
+            measure_gpu_time: spec.measure_gpu_time,
+            read_target: state.backdrop_target,
+            read_offset: state.backdrop_offset,
+            ink_is_light,
+        });
+        true
+    }
 }
 
 impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer<'a, R> {
@@ -225,6 +329,10 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
             return;
         }
         if self.global_alpha_transparent() {
+            return;
+        }
+        // Inline Z-order Liquid Glass hook: matches sentinel rgba(7, 13, slot_id, 1/255).
+        if self.try_draw_liquid_glass(rect.background(), size, None) {
             return;
         }
         // TODO: cache path in item to avoid re-tesselation
@@ -251,6 +359,11 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
             return;
         }
         if self.global_alpha_transparent() {
+            return;
+        }
+        let br = rect.border_radius();
+        let elem_radius = br.top_left.max(br.top_right).max(br.bottom_left).max(br.bottom_right);
+        if self.try_draw_liquid_glass(rect.background(), size, Some(elem_radius)) {
             return;
         }
 
@@ -643,7 +756,9 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
             return RenderingResult::ContinueRenderingWithoutChildren;
         }
         if Opacity::need_layer(item_rc, opacity) {
-            self.render_and_blend_layer(opacity, item_rc, 0.)
+            let parent_layer = self.cached_parent_stack.last().cloned();
+            self.visited_opacity_layers.push((item_rc.clone(), parent_layer));
+            self.render_and_blend_layer(opacity, item_rc, 0., true, false)
         } else {
             self.apply_opacity(opacity);
             self.graphics_cache.release(item_rc);
@@ -659,7 +774,7 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
     ) -> RenderingResult {
         if layer_item.cache_rendering_hint() {
             let blur = std::mem::take(&mut self.first_layer_blur);
-            self.render_and_blend_layer(1.0, self_rc, blur)
+            self.render_and_blend_layer(1.0, self_rc, blur, false, true)
         } else {
             self.graphics_cache.release(self_rc);
             RenderingResult::ContinueRenderingChildren
@@ -689,8 +804,8 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
         let border_width = clip_item.border_width();
 
         if !radius.is_zero() {
-            if let Some((layer_origin, layer_image)) =
-                self.render_layer(item_rc, &|| item_rc.geometry(), 0.)
+            if let Some((layer_origin, _draw_size, layer_image)) =
+                self.render_layer(item_rc, &|| item_rc.geometry(), 0., true, true)
             {
                 let layer_image_paint = layer_image.as_paint();
 
@@ -1060,7 +1175,12 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 ),
                 global_alpha: 1.,
                 current_render_target: femtovg::RenderTarget::Screen,
+                backdrop_target: None,
+                backdrop_offset: [0.0, 0.0],
             }],
+            cached_parent_stack: Vec::new(),
+            visited_opacity_layers: Vec::new(),
+            hit_cached_layers: Vec::new(),
             metrics: RenderingMetrics { layers_created: Some(0), ..Default::default() },
         }
     }
@@ -1091,7 +1211,9 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
         item_rc: &ItemRc,
         layer_bounding_rect_fn: &dyn Fn() -> LogicalRect,
         blur: f32,
-    ) -> Option<(PhysicalPoint, Rc<Texture<R>>)> {
+        inherit_backdrop: bool,
+        track_cached_parent: bool,
+    ) -> Option<(PhysicalPoint, i_slint_core::graphics::IntSize, Rc<Texture<R>>)> {
         let (existing_layer_texture, existing_filtered) =
             self.graphics_cache.with_entry(item_rc, |cache_entry| match cache_entry {
                 Some(ItemGraphicsCacheEntry::TextureWithOrigin { texture, filtered, .. }) => {
@@ -1100,10 +1222,15 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 _ => None,
             }).unwrap_or_default();
 
+        let mut closure_ran = false;
         let cache_entry = self.graphics_cache.get_or_update_cache_entry(item_rc, || {
+            closure_ran = true;
             if blur > 0. {
                 // Borrowed GL images can change pixels without changing Slint's bindings.
                 super::BACKDROP_REVISION.with(|revision| revision.as_ref().get());
+                // Track actual Layer repaints so Settings Slot 1 recaptures immediately on the
+                // exact same frame when background status or AI streaming updates asynchronously!
+                super::BLUR_LAYER_PAINT_REV.with(|r| r.set(r.get().wrapping_add(1)));
             }
             let bounding_rect = layer_bounding_rect_fn();
             let raw_origin = bounding_rect.origin * self.scale_factor;
@@ -1131,10 +1258,13 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                     Texture::new_empty_on_gpu(&self.canvas, size.width, size.height)
                 })?;
 
-            let previous_render_target = self.current_render_target();
+            let previous_state = self.state.last().unwrap().clone();
+            let previous_render_target = previous_state.current_render_target;
 
-            {
+            let (parent_x, parent_y) = {
                 let mut canvas = self.canvas.borrow_mut();
+                let parent_tx = canvas.transform();
+                let mapped = parent_tx.transform_point(origin.x, origin.y);
                 canvas.save();
 
                 canvas.set_render_target(layer_image.as_render_target());
@@ -1144,22 +1274,45 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 canvas.clear_rect(0, 0, size.width, size.height, femtovg::Color::rgba(0, 0, 0, 0));
 
                 canvas.translate(-origin.x, -origin.y);
-            }
+                mapped
+            };
+
+            let (next_backdrop_target, next_backdrop_offset) = if inherit_backdrop {
+                (
+                    Some(previous_state.backdrop_target.unwrap_or(previous_render_target)),
+                    [
+                        previous_state.backdrop_offset[0] + parent_x,
+                        previous_state.backdrop_offset[1] + parent_y,
+                    ],
+                )
+            } else {
+                (None, [0.0, 0.0])
+            };
 
             *self.state.last_mut().unwrap() = State {
                 scissor: bounding_rect,
                 global_alpha: 1.,
                 current_render_target: layer_image.as_render_target(),
+                backdrop_target: next_backdrop_target,
+                backdrop_offset: next_backdrop_offset,
             };
 
             let window_adapter = self.window().window_adapter();
 
+            if track_cached_parent {
+                self.cached_parent_stack.push(item_rc.clone());
+            }
             i_slint_core::item_rendering::render_item_children(
                 self,
                 item_rc.item_tree(),
                 item_rc.index() as isize,
                 &window_adapter,
             );
+            if track_cached_parent {
+                self.cached_parent_stack.pop();
+            }
+
+            *self.state.last_mut().unwrap() = previous_state;
 
             {
                 let mut canvas = self.canvas.borrow_mut();
@@ -1169,11 +1322,25 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
             }
 
             let filtered = if blur > 0. {
+                let sigma = (blur * self.window.scale_factor()).min(8.);
+                // Large blurred backdrop layers (`blur-workbench`) render into a half-resolution
+                // filtered texture ONLY when the active backend supports fast Dual-Kawase blur
+                // (~7.4x fewer GPU fetches & 75% less VRAM); fallback Gaussian / wgpu backends
+                // always use exact full resolution so the source quad never clips to one corner!
+                let use_half_res = crate::probe_liquid_glass_ready().is_ok()
+                    && sigma >= 1.5
+                    && size.width >= 256
+                    && size.height >= 256;
+                let (fw, fh) = if use_half_res {
+                    (((size.width + 1) / 2).max(1), ((size.height + 1) / 2).max(1))
+                } else {
+                    (size.width, size.height)
+                };
+                let target_size = euclid::size2(fw, fh);
                 existing_filtered
-                    .filter(|image| image.size() == Some(size.to_untyped()))
-                    .or_else(|| Texture::new_empty_on_gpu(&self.canvas, size.width, size.height))
+                    .filter(|image| image.size() == Some(target_size))
+                    .or_else(|| Texture::new_empty_on_gpu(&self.canvas, fw, fh))
                     .map(|image| {
-                        let sigma = (blur * self.window.scale_factor()).min(8.);
                         self.canvas.borrow_mut().filter_image(
                             image.id, femtovg::ImageFilter::GaussianBlur { sigma }, layer_image.id,
                         );
@@ -1189,17 +1356,30 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
             // Never keep a cached `None` layer entry with zero tracked child dependencies:
             // otherwise a hidden/zero-sized opacity layer stays invisible for its whole fade-in.
             self.graphics_cache.release(item_rc);
+        } else if !closure_ran && track_cached_parent {
+            // This cached parent Layer (`cache-rendering-hint: true` or rounded `visit_clip`) hit
+            // cache without descending into its children; record it so end-of-frame GC keeps its
+            // nested Opacity layers live!
+            self.hit_cached_layers.push(item_rc.clone());
         }
 
         cache_entry.and_then(|item_cache_entry| match item_cache_entry {
             ItemGraphicsCacheEntry::TextureWithOrigin { texture, filtered, origin } => {
-                Some((origin, filtered.unwrap_or(texture)))
+                let draw_size = texture.size()?;
+                Some((origin, draw_size, filtered.unwrap_or(texture)))
             }
             _ => None,
         })
     }
 
-    fn render_and_blend_layer(&mut self, alpha_tint: f32, item_rc: &ItemRc, blur: f32) -> RenderingResult {
+    fn render_and_blend_layer(
+        &mut self,
+        alpha_tint: f32,
+        item_rc: &ItemRc,
+        blur: f32,
+        inherit_backdrop: bool,
+        track_cached_parent: bool,
+    ) -> RenderingResult {
         let window_adapter = self.window().window_adapter();
         let current_clip = self.get_current_clip();
         let layer = self.render_layer(item_rc, &|| {
@@ -1211,22 +1391,29 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                     .intersection(&current_clip.union(&item_rc.geometry()))
                     .unwrap_or_default()
             })
-        }, blur);
+        }, blur, inherit_backdrop, track_cached_parent);
         if blur > 0. && layer.is_none() {
             return RenderingResult::ContinueRenderingChildren;
         }
-        if let Some((layer_origin, layer_image)) = layer && let Some(layer_size) = layer_image.size()
-        {
+        if let Some((layer_origin, draw_size, layer_image)) = layer {
             let mut layer_path = femtovg::Path::new();
             // On the paint for the layer, we don't need anti-aliasing on the fringes,
             // since we are just blitting a texture. This saves a triangle strip for the stroke.
-            let layer_image_paint =
-                layer_image.as_paint_with_alpha(alpha_tint).with_anti_alias(false);
+            let layer_image_paint = femtovg::Paint::image(
+                layer_image.id,
+                0.,
+                0.,
+                draw_size.width as f32,
+                draw_size.height as f32,
+                0.,
+                alpha_tint,
+            )
+            .with_anti_alias(false);
 
             self.canvas.borrow_mut().save_with(|canvas| {
                 canvas.translate(layer_origin.x, layer_origin.y);
                 Self::align_canvas_during(canvas, |canvas| {
-                    layer_path.rect(0., 0., layer_size.width as _, layer_size.height as _);
+                    layer_path.rect(0., 0., draw_size.width as _, draw_size.height as _);
                     canvas.fill_path(&layer_path, &layer_image_paint);
                 });
             });
@@ -1347,6 +1534,26 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 };
 
                 let image_rendering = item.rendering();
+                let colorize = item.colorize();
+
+                if target_size_for_scalable_source.is_none() && colorize.is_transparent() {
+                    if let Some(reused) = self.graphics_cache.with_entry(item_rc, |entry| {
+                        match entry {
+                            Some(ItemGraphicsCacheEntry::Texture(existing))
+                                if existing.try_update_embedded_in_place(
+                                    image_inner,
+                                    image_rendering,
+                                    tiling,
+                                ) =>
+                            {
+                                Some(existing.clone())
+                            }
+                            _ => None,
+                        }
+                    }) {
+                        return Some(ItemGraphicsCacheEntry::Texture(reused));
+                    }
+                }
 
                 TextureCacheKey::new(
                     image_inner,
@@ -1379,7 +1586,7 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 })
                 .map(ItemGraphicsCacheEntry::Texture)
                 .map(|cache_entry| {
-                    self.colorize_image(cache_entry, item.colorize(), image_rendering, tiling)
+                    self.colorize_image(cache_entry, colorize, image_rendering, tiling)
                 })
             });
 

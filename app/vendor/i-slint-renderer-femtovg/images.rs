@@ -216,6 +216,43 @@ impl<R: femtovg::Renderer + TextureImporter> Texture<R> {
 
         Some(Self::adopt(canvas, image_id))
     }
+
+    /// Re-uploads streaming `EmbeddedImage` pixel buffers (e.g. 30fps video wallpapers and
+    /// remote desktop frames) in-place via `glTexSubImage2D` when exclusively owned by a
+    /// single item and matching dimensions, pixel format, and sampling flags.
+    pub fn try_update_embedded_in_place(
+        self: &Rc<Self>,
+        image: &ImageInner,
+        scaling: ImageRendering,
+        tiling: (ImageTiling, ImageTiling),
+    ) -> bool {
+        if Rc::strong_count(self) != 1 {
+            return false;
+        }
+        let ImageInner::EmbeddedImage {
+            cache_key: ImageCacheKey::Invalid,
+            buffer,
+        } = image
+        else {
+            return false;
+        };
+        let (image_source, buffer_flags) = image_buffer_to_image_source(buffer);
+        let expected_flags = base_image_flags(scaling, tiling) | buffer_flags;
+        let dims = image_source.dimensions();
+        let format = image_source.format();
+        let mut canvas = self.canvas.borrow_mut();
+        let Ok(info) = canvas.image_info(self.id) else {
+            return false;
+        };
+        if info.width() != dims.width
+            || info.height() != dims.height
+            || info.format() != format
+            || info.flags() != expected_flags
+        {
+            return false;
+        }
+        canvas.update_image(self.id, image_source, 0, 0).is_ok()
+    }
 }
 
 impl<R: femtovg::Renderer + TextureImporter> Drop for Texture<R> {

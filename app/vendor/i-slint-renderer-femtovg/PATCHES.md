@@ -46,4 +46,12 @@ and `windows_fonts.rs` queries the active
 Windows system UI font (`NONCLIENTMETRICSW.lfMessageFont`) while registering the
 system CJK UI font into `fontique`'s `Latn`/`Zyyy`/`Hani` fallback maps so fullwidth
 CJK punctuation following ASCII text (`API Key（...）`) never renders as tofu.
+Rounded-rect `visit_clip` offscreen layers also inherit the parent render target as
+their Liquid Glass backdrop source (while still tracking cached-parent ownership for
+nested opacity layer GC) so nested inline glass surfaces never sample an empty
+transparent-black clip FBO.
+`images.rs` and `itemrenderer.rs` reuse exclusively-owned streaming `EmbeddedImage`
+GPU textures in-place via `glTexSubImage2D` (`try_update_embedded_in_place`) when
+dimensions, pixel format, and sampling flags match, eliminating per-frame VRAM
+texture allocation/deletion churn for video wallpapers and remote desktop streams.
 Source licenses remain under LICENSES/.

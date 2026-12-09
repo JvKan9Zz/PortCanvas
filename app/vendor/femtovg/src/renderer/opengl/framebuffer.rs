@@ -99,6 +99,10 @@ impl Framebuffer {
         }
     }
 
+    pub fn raw(&self) -> <glow::Context as glow::HasContext>::Framebuffer {
+        self.fbo
+    }
+
     // pub fn blit_to_texture(&self, texture: &GlTexture) {
     //     let dest_fbo = Self::new(texture);
 

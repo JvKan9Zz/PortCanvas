@@ -1,5 +1,6 @@
 pub mod fixture;
 pub mod glass_model;
+pub mod liquid_physics;
 pub mod effects_policy;
 #[cfg(windows)]
 pub mod windows_effects;

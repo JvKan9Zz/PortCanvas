@@ -903,7 +903,7 @@ component DeclBlockCard inherits Rectangle {
                         height: parent.height;
                         width: parent.width * clamp(task.progress, 0, 1);
                         border-radius: 2.5px;
-                        background: task.badge-tone == 2 ? (AppColors.dark ? #6bc49c : #2a8a5e)
+                        background: task.badge-tone == 2 ? (AppColors.effective-dark ? #6bc49c : #2a8a5e)
                             : task.badge-tone == 3 ? AppColors.danger
                             : AppColors.accent;
                         animate width { duration: AppColors.motion ? 140ms : 0ms; }
@@ -959,9 +959,9 @@ export component DeclarativeView inherits Rectangle {
     property <bool> fs-compact: root.width < 650px;
     property <WindowDragRegion> fs-drag-region: root.video-fullscreen ? {
         x: fs-drag-spacer.absolute-position.x / 1px,
-        y: fs-drag-spacer.absolute-position.y / 1px,
+        y: 0,
         width: fs-drag-spacer.width / 1px,
-        height: fs-drag-spacer.height / 1px
+        height: (fs-drag-spacer.absolute-position.y + fs-drag-spacer.height) / 1px
     } : { x: 0, y: 0, width: 0, height: 0 };
     changed fs-drag-region => { root.window-drag-changed(root.fs-drag-region); }
 
@@ -983,6 +983,7 @@ export component DeclarativeView inherits Rectangle {
             height: 46px;
             vertical-stretch: 0;
             border-radius: 14px;
+            glass-slot: 0;
             material: root.toolbar-material;
             active: root.video-fullscreen && root.material-active;
             solid: root.material-solid;

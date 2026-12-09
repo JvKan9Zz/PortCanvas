@@ -2,8 +2,13 @@
 use anyhow::{ensure, Result};
 use std::path::Path;
 use windows::{
-    core::PCWSTR,
-    Win32::{Media::MediaFoundation::*, System::Com::*},
+    core::{Interface, PCWSTR},
+    Win32::{
+        Foundation::HMODULE,
+        Graphics::{Direct3D::*, Direct3D11::*},
+        Media::MediaFoundation::*,
+        System::Com::*,
+    },
 };
 
 pub(crate) struct Environment;
@@ -38,9 +43,53 @@ pub struct VideoFrame {
     pub duration_100ns: Option<i64>,
     pub rgba: Vec<u8>,
 }
+struct HardwareVideoDevice {
+    _device: ID3D11Device,
+    manager: IMFDXGIDeviceManager,
+}
+impl HardwareVideoDevice {
+    fn new() -> Result<Self> {
+        unsafe {
+            let levels = [
+                D3D_FEATURE_LEVEL_11_1,
+                D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+                D3D_FEATURE_LEVEL_10_0,
+            ];
+            let mut device = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+            let device =
+                device.ok_or_else(|| anyhow::anyhow!("D3D11CreateDevice returned no device"))?;
+            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+            let mut reset_token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)?;
+            let manager = manager
+                .ok_or_else(|| anyhow::anyhow!("MFCreateDXGIDeviceManager returned no manager"))?;
+            manager.ResetDevice(&device, reset_token)?;
+            Ok(Self {
+                _device: device,
+                manager,
+            })
+        }
+    }
+}
 pub struct Reader {
     reader: IMFSourceReader,
     format: Format,
+    _d3d: Option<HardwareVideoDevice>,
     _environment: Environment,
 }
 struct Format {
@@ -112,6 +161,139 @@ unsafe fn dimensions(reader: &IMFSourceReader) -> Result<Format> {
     }
     Ok(format)
 }
+pub(crate) struct VideoSample {
+    sample: IMFSample,
+    pub timestamp_100ns: i64,
+    pub duration_100ns: Option<i64>,
+}
+
+fn downsample_step(width: u32, height: u32, max_edge: u32) -> u32 {
+    let mut step = 1;
+    while width.max(height).div_ceil(step) > max_edge.max(1) {
+        step *= 2;
+    }
+    step
+}
+
+fn rgba_word(bgra: u32) -> u32 {
+    ((bgra & 0x00ff_0000) >> 16) | (bgra & 0x0000_ff00)
+        | ((bgra & 0x0000_00ff) << 16) | 0xff00_0000
+}
+
+#[inline]
+fn bgra_to_rgba_scalar(src: &[u8], dst: &mut [u8]) {
+    for (from, to) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let pixel = rgba_word(u32::from_le_bytes(from.try_into().unwrap()));
+        to.copy_from_slice(&pixel.to_le_bytes());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn bgra_to_rgba_ssse3(src: &[u8], dst: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let len = src.len().min(dst.len()) & !3;
+    let shuffle = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    let alpha = _mm_set1_epi32(0xFF00_0000u32 as i32);
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0;
+    while i + 16 <= len {
+        let v = _mm_loadu_si128(sp.add(i) as *const __m128i);
+        let rgba = _mm_or_si128(_mm_shuffle_epi8(v, shuffle), alpha);
+        _mm_storeu_si128(dp.add(i) as *mut __m128i, rgba);
+        i += 16;
+    }
+    if i < len {
+        bgra_to_rgba_scalar(&src[i..len], &mut dst[i..len]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn bgra_to_rgba_avx2(src: &[u8], dst: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let len = src.len().min(dst.len()) & !3;
+    let shuffle = _mm256_setr_epi8(
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+    );
+    let alpha = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0;
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(sp.add(i) as *const __m256i);
+        let rgba = _mm256_or_si256(_mm256_shuffle_epi8(v, shuffle), alpha);
+        _mm256_storeu_si256(dp.add(i) as *mut __m256i, rgba);
+        i += 32;
+    }
+    if i + 16 <= len {
+        bgra_to_rgba_ssse3(&src[i..len], &mut dst[i..len]);
+    } else if i < len {
+        bgra_to_rgba_scalar(&src[i..len], &mut dst[i..len]);
+    }
+}
+
+fn select_bgra_to_rgba_row() -> fn(&[u8], &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return |src, dst| unsafe { bgra_to_rgba_avx2(src, dst) };
+        }
+        if std::arch::is_x86_feature_detected!("ssse3") {
+            return |src, dst| unsafe { bgra_to_rgba_ssse3(src, dst) };
+        }
+    }
+    bgra_to_rgba_scalar
+}
+
+// Independent channel accumulation for a 2×2 box, without cross-channel carries.
+fn average_bgra(samples: [u32; 4]) -> u32 {
+    let rb: u32 = samples.iter().map(|pixel| pixel & 0x00ff_00ff).sum();
+    let g: u32 = samples.iter().map(|pixel| pixel & 0x0000_ff00).sum();
+    ((rb >> 2) & 0x00ff_00ff) | ((g >> 2) & 0x0000_ff00)
+}
+
+fn decoded_row<'a>(bytes: &'a [u8], format: &Format, stride: usize, visible_row: usize) -> &'a [u8] {
+    let line = visible_row + format.y as usize;
+    let source_row = if format.stride < 0 { format.coded_height as usize - 1 - line } else { line };
+    let start = source_row * stride + format.x as usize * 4;
+    &bytes[start..start + format.width as usize * 4]
+}
+
+fn convert_rows<'a>(
+    dest: &mut [u8],
+    width: u32,
+    step: usize,
+    f: &Format,
+    row_at: impl Fn(usize) -> &'a [u8],
+) {
+    let convert_row = select_bgra_to_rgba_row();
+    for (row, to) in dest.chunks_exact_mut(width as usize * 4).enumerate() {
+        let top = row_at(row * step);
+        if step == 1 {
+            convert_row(top, to);
+        } else {
+            let bottom = row_at((row * step + step - 1).min(f.height as usize - 1));
+            let word = |line: &[u8], col: usize| {
+                u32::from_le_bytes(line[col * 4..col * 4 + 4].try_into().unwrap())
+            };
+            for (col, to) in to.chunks_exact_mut(4).enumerate() {
+                let x = col * step;
+                let x2 = (x + step - 1).min(f.width as usize - 1);
+                let pixel = average_bgra([
+                    word(top, x),
+                    word(top, x2),
+                    word(bottom, x),
+                    word(bottom, x2),
+                ]);
+                to.copy_from_slice(&rgba_word(pixel).to_le_bytes());
+            }
+        }
+    }
+}
+
 impl Reader {
     pub fn has_audio(&self) -> bool {
         unsafe {
@@ -129,44 +311,93 @@ impl Reader {
     }
     pub fn open(path: &Path) -> Result<Self> {
         let environment = Environment::new()?;
+        let path = wide(path);
+        let (reader, format, d3d) = Self::open_source(&path, true, None)
+            .or_else(|_| Self::open_source(&path, false, None))?;
+        Ok(Self {
+            reader,
+            format,
+            _d3d: d3d,
+            _environment: environment,
+        })
+    }
+
+    pub(crate) fn open_wallpaper(path: &Path, max_edge: u32) -> Result<Self> {
+        let environment = Environment::new()?;
+        let path = wide(path);
+        let (reader, format, d3d) = Self::open_source(&path, true, Some(max_edge))
+            .or_else(|_| Self::open_source(&path, false, Some(max_edge)))?;
+        Ok(Self {
+            reader,
+            format,
+            _d3d: d3d,
+            _environment: environment,
+        })
+    }
+
+    fn open_source(
+        path: &[u16],
+        hardware: bool,
+        max_edge: Option<u32>,
+    ) -> Result<(IMFSourceReader, Format, Option<HardwareVideoDevice>)> {
         unsafe {
+            let d3d = if hardware {
+                Some(HardwareVideoDevice::new()?)
+            } else {
+                None
+            };
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1)?;
+            MFCreateAttributes(&mut attributes, if hardware { 4 } else { 2 })?;
             let attributes = attributes.unwrap();
-            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
-            let path = wide(path);
+            let processing = if max_edge.is_some() {
+                &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING
+            } else {
+                &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING
+            };
+            attributes.SetUINT32(processing, 1)?;
+            if let Some(hw) = &d3d {
+                attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+                attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &hw.manager)?;
+            }
             let reader = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &attributes)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, true)?;
             let media_type = MFCreateMediaType()?;
             media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            if let Some(max_edge) = max_edge {
+                let input = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)?;
+                let frame_size = input.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let (width, height) = ((frame_size >> 32) as u32, frame_size as u32);
+                ensure!(width > 0 && height > 0, "Invalid native video dimensions");
+                let step = downsample_step(width, height, max_edge);
+                if step != 1 {
+                    let size = (u64::from(width.div_ceil(step)) << 32) | u64::from(height.div_ceil(step));
+                    media_type.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                }
+            }
             reader.SetCurrentMediaType(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                None,
-                &media_type,
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &media_type,
             )?;
             let format = dimensions(&reader)?;
-            Ok(Self {
-                reader,
-                format,
-                _environment: environment,
-            })
+            ensure!(
+                max_edge.is_none_or(|limit| format.width.max(format.height) <= limit),
+                "Media Foundation could not limit wallpaper output dimensions"
+            );
+            Ok((reader, format, d3d))
         }
     }
-    pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+
+    /// Read timing and the sample handle; dropping it skips buffer conversion and locking.
+    pub(crate) fn read_sample(&mut self) -> Result<Option<VideoSample>> {
         unsafe {
             loop {
                 let mut flags = 0;
                 let mut timestamp = 0;
                 let mut sample = None;
                 self.reader.ReadSample(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    Some(&mut timestamp),
-                    Some(&mut sample),
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0, None,
+                    Some(&mut flags), Some(&mut timestamp), Some(&mut sample),
                 )?;
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     return Ok(None);
@@ -174,51 +405,102 @@ impl Reader {
                 if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                     self.format = dimensions(&self.reader)?;
                 }
-                let Some(sample) = sample else { continue };
-                let buffer = sample.ConvertToContiguousBuffer()?;
-                let mut pointer = std::ptr::null_mut();
-                let mut length = 0;
-                buffer.Lock(&mut pointer, None, Some(&mut length))?;
-                let result = (|| {
-                    let format = &self.format;
-                    let stride = format.stride.unsigned_abs() as usize;
-                    ensure!(
-                        stride >= (format.x + format.width) as usize * 4
-                            && length as usize >= stride * format.coded_height as usize,
-                        "Decoded video buffer is incomplete"
-                    );
-                    let bytes = std::slice::from_raw_parts(pointer, length as usize);
-                    let mut rgba = vec![0; format.width as usize * format.height as usize * 4];
-                    for row in 0..format.height as usize {
-                        let line = row + format.y as usize;
-                        let source_row = if format.stride < 0 {
-                            format.coded_height as usize - 1 - line
-                        } else {
-                            line
-                        };
-                        for column in 0..format.width as usize {
-                            let input = source_row * stride + (column + format.x as usize) * 4;
-                            let output = (row * format.width as usize + column) * 4;
-                            rgba[output..output + 4].copy_from_slice(&[
-                                bytes[input + 2],
-                                bytes[input + 1],
-                                bytes[input],
-                                255,
-                            ]);
-                        }
-                    }
-                    Ok(VideoFrame {
-                        width: format.width,
-                        height: format.height,
+                if let Some(sample) = sample {
+                    return Ok(Some(VideoSample {
                         timestamp_100ns: timestamp,
                         duration_100ns: sample.GetSampleDuration().ok().filter(|&n| n > 0),
-                        rgba,
-                    })
-                })();
-                buffer.Unlock()?;
-                return result.map(Some);
+                        sample,
+                    }));
+                }
             }
         }
+    }
+
+    fn output_layout(&self, max_edge: u32) -> (u32, u32, usize) {
+        let f = &self.format;
+        let step = downsample_step(f.width, f.height, max_edge);
+        (f.width.div_ceil(step), f.height.div_ceil(step), step as usize)
+    }
+
+    pub(crate) fn decode_sample<T>(
+        &self,
+        sample: &VideoSample,
+        max_edge: u32,
+        allocate: impl FnOnce(u32, u32) -> T,
+        pixels: impl FnOnce(&mut T) -> &mut [u8],
+    ) -> Result<T> {
+        let (width, height, step) = self.output_layout(max_edge);
+        let f = &self.format;
+        let stride = f.stride.unsigned_abs() as usize;
+        let mut output = allocate(width, height);
+        unsafe {
+            let buffer = if sample.sample.GetBufferCount()? == 1 {
+                sample.sample.GetBufferByIndex(0)?
+            } else {
+                sample.sample.ConvertToContiguousBuffer()?
+            };
+            if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
+                let mut scanline0 = std::ptr::null_mut();
+                let mut pitch = 0i32;
+                if buf2d.Lock2D(&mut scanline0, &mut pitch).is_ok() {
+                    let result = (|| {
+                        let abs_pitch = pitch.unsigned_abs() as usize;
+                        ensure!(
+                            abs_pitch >= (f.x + f.width) as usize * 4 && !scanline0.is_null(),
+                            "Decoded 2D video buffer is incomplete"
+                        );
+                        let dest = pixels(&mut output);
+                        convert_rows(dest, width, step, f, |visible_row| {
+                            let line = (visible_row + f.y as usize) as isize;
+                            let ptr = scanline0
+                                .offset(line * pitch as isize)
+                                .add(f.x as usize * 4);
+                            std::slice::from_raw_parts(ptr, f.width as usize * 4)
+                        });
+                        Ok(())
+                    })();
+                    let _ = buf2d.Unlock2D();
+                    return result.map(|()| output);
+                }
+            }
+            let mut pointer = std::ptr::null_mut();
+            let mut length = 0;
+            buffer.Lock(&mut pointer, None, Some(&mut length))?;
+            let result = (|| {
+                ensure!(
+                    stride >= (f.x + f.width) as usize * 4
+                        && length as usize >= stride * f.coded_height as usize
+                        && !pointer.is_null(),
+                    "Decoded video buffer is incomplete"
+                );
+                let source = std::slice::from_raw_parts(pointer, length as usize);
+                let dest = pixels(&mut output);
+                convert_rows(dest, width, step, f, |visible_row| {
+                    decoded_row(source, f, stride, visible_row)
+                });
+                Ok(())
+            })();
+            buffer.Unlock()?;
+            result.map(|()| output)
+        }
+    }
+
+    pub(crate) fn convert(&self, sample: VideoSample, max_edge: u32) -> Result<VideoFrame> {
+        self.decode_sample(
+            &sample,
+            max_edge,
+            |width, height| VideoFrame {
+                width, height,
+                timestamp_100ns: sample.timestamp_100ns,
+                duration_100ns: sample.duration_100ns,
+                rgba: vec![0; width as usize * height as usize * 4],
+            },
+            |frame| frame.rgba.as_mut_slice(),
+        )
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        self.read_sample()?.map(|sample| self.convert(sample, u32::MAX)).transpose()
     }
 }
 
@@ -350,8 +632,54 @@ mod tests {
         assert!(frames.windows(2).all(|p| p[0].0 < p[1].0));
         assert!(frames[0].1 > 180 && frames[0].2 < 60);
         assert!(frames[59].2 > 180 && frames[59].1 < 60);
+        {
+            let mut reader = Reader::open(&path)?;
+            let first = reader.read_sample()?.expect("first frame");
+            let first_pts = first.timestamp_100ns;
+            let converted = reader.convert(first, 180)?;
+            assert_eq!((converted.width, converted.height), (160, 90));
+            assert_eq!(converted.rgba.len(), 160 * 90 * 4);
+            assert_eq!(converted.rgba[3], 255);
+            drop(reader.read_sample()?.expect("skipped frame"));
+            assert!(reader.read_sample()?.expect("third frame").timestamp_100ns > first_pts);
+        }
         std::fs::remove_file(path)?;
         std::fs::remove_dir(directory)?;
         Ok(())
+    }
+
+    #[test]
+    fn bgra_to_rgba_simd_matches_scalar_all_widths_and_alignments() {
+        let convert = select_bgra_to_rgba_row();
+        for &pixels in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1512] {
+            let bytes = pixels * 4;
+            for offset in [0usize, 1, 3] {
+                let mut src_buf = vec![0u8; bytes + offset];
+                for (i, b) in src_buf[offset..].iter_mut().enumerate() {
+                    *b = ((i.wrapping_mul(37).wrapping_add(13)) & 0xff) as u8;
+                }
+                let src = &src_buf[offset..];
+                let mut expected = vec![0xAAu8; bytes];
+                bgra_to_rgba_scalar(src, &mut expected);
+
+                let mut actual_buf = vec![0x55u8; bytes + offset];
+                convert(src, &mut actual_buf[offset..]);
+                assert_eq!(&actual_buf[offset..], expected.as_slice(), "pixels={pixels} offset={offset}");
+
+                #[cfg(target_arch = "x86_64")]
+                {
+                    if std::arch::is_x86_feature_detected!("ssse3") {
+                        let mut ssse3_buf = vec![0x33u8; bytes + offset];
+                        unsafe { bgra_to_rgba_ssse3(src, &mut ssse3_buf[offset..]) };
+                        assert_eq!(&ssse3_buf[offset..], expected.as_slice(), "ssse3 pixels={pixels} offset={offset}");
+                    }
+                    if std::arch::is_x86_feature_detected!("avx2") {
+                        let mut avx2_buf = vec![0x77u8; bytes + offset];
+                        unsafe { bgra_to_rgba_avx2(src, &mut avx2_buf[offset..]) };
+                        assert_eq!(&avx2_buf[offset..], expected.as_slice(), "avx2 pixels={pixels} offset={offset}");
+                    }
+                }
+            }
+        }
     }
 }

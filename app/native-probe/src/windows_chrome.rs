@@ -1,4 +1,6 @@
-use crate::workbench_ui::Workbench;
+use crate::workbench_ui::{WindowDragRegion, Workbench};
+use portcanvas_native_probe::debug_log;
+use std::cell::Cell;
 use slint::winit_030::{
     winit::{
         raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -27,6 +29,13 @@ use windows::Win32::{
 };
 
 const SUBCLASS_ID: usize = 1;
+
+struct FrameContext {
+    ui: Weak<Workbench>,
+    drag_state: Cell<Option<(bool, bool, bool)>>,
+    invalid_scale: Cell<bool>,
+    client_conversion_failed: Cell<bool>,
+}
 
 pub fn install(ui: &Workbench) -> Result<(), slint::EventLoopError> {
     let weak = ui.as_weak();
@@ -121,7 +130,12 @@ fn hwnd(window: &Window) -> Option<HWND> {
 }
 
 unsafe fn install_frame(hwnd: HWND, ui: Weak<Workbench>) -> bool {
-    let data = Box::into_raw(Box::new(ui));
+    let data = Box::into_raw(Box::new(FrameContext {
+        ui,
+        drag_state: Cell::new(None),
+        invalid_scale: Cell::new(false),
+        client_conversion_failed: Cell::new(false),
+    }));
     unsafe {
         if !SetWindowSubclass(hwnd, Some(frame_proc), SUBCLASS_ID, data as usize).as_bool() {
             drop(Box::from_raw(data));
@@ -198,13 +212,33 @@ unsafe extern "system" fn frame_proc(
                 }
                 return LRESULT(0);
             }
-            WM_NCHITTEST if framed(hwnd) => {
+            WM_NCHITTEST => {
+                let context = &*(data as *const FrameContext);
+                let Some(ui) = context.ui.upgrade() else {
+                    return DefSubclassProc(hwnd, message, wparam, lparam);
+                };
+                let fullscreen = ui.window().is_fullscreen();
+                let custom_frame = framed(hwnd) && ui.get_custom_caption() && !fullscreen;
+                let maximized = IsZoomed(hwnd).as_bool();
+                let regions = [ui.get_window_drag_region(), ui.get_brand_drag_region()];
+                let drag_enabled = custom_frame && regions.iter().any(|r| r.width > 0. && r.height > 0.);
+                let state = (drag_enabled, maximized, fullscreen);
+                if context.drag_state.replace(Some(state)).is_some_and(|before| before != state) {
+                    debug_log::info("window", &format!(
+                        "Title bar drag state: enabled={drag_enabled}, maximized={maximized}, fullscreen={fullscreen}"
+                    ));
+                }
+                if !custom_frame || IsIconic(hwnd).as_bool() {
+                    return DefSubclassProc(hwnd, message, wparam, lparam);
+                }
+
                 let mut point = POINT {
                     x: lparam.0 as i16 as i32,
                     y: (lparam.0 >> 16) as i16 as i32,
                 };
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                if !IsZoomed(hwnd).as_bool() {
+                let native_dpi = GetDpiForWindow(hwnd);
+                let dpi = if native_dpi == 0 { 96 } else { native_dpi };
+                if !maximized {
                     let mut bounds = RECT::default();
                     if GetWindowRect(hwnd, &mut bounds).is_ok() {
                         let border = (6 * dpi as i32 + 48) / 96;
@@ -213,20 +247,26 @@ unsafe extern "system" fn frame_proc(
                         }
                     }
                 }
-                if ScreenToClient(hwnd, &mut point).as_bool() {
-                    let ui = &*(data as *const Weak<Workbench>);
-                    if let Some(ui) = ui.upgrade() {
-                        let scale = ui.window().scale_factor();
-                        let x = point.x as f32 / scale;
-                        let y = point.y as f32 / scale;
-                        let drag_regions =
-                            [ui.get_window_drag_region(), ui.get_brand_drag_region()];
-                        if drag_regions.iter().any(|region| {
-                            x >= region.x
-                                && y >= region.y
-                                && x < region.x + region.width
-                                && y < region.y + region.height
-                        }) {
+                if drag_enabled {
+                    let ok = ScreenToClient(hwnd, &mut point).as_bool();
+                    if !ok && !context.client_conversion_failed.replace(true) {
+                        debug_log::warn("window", "ScreenToClient failed during caption hit testing");
+                    }
+                    if ok {
+                        context.client_conversion_failed.set(false);
+                        let layout_scale = ui.window().scale_factor();
+                        let invalid = !layout_scale.is_finite() || layout_scale <= 0.0 || native_dpi == 0;
+                        if invalid && !context.invalid_scale.replace(true) {
+                            debug_log::warn("window", &format!(
+                                "Caption hit testing received Slint scale {layout_scale} and Win32 DPI {native_dpi}"
+                            ));
+                        } else if !invalid {
+                            context.invalid_scale.set(false);
+                        }
+                        // The regions were laid out in Slint logical pixels. Use Win32 DPI for
+                        // resize edges and as a fallback while Slint's scale is unavailable.
+                        let scale = caption_scale(layout_scale, dpi);
+                        if regions.iter().any(|r| contains_drag_point(r, point, scale)) {
                             return LRESULT(HTCAPTION as isize);
                         }
                     }
@@ -235,7 +275,7 @@ unsafe extern "system" fn frame_proc(
             }
             WM_NCDESTROY => {
                 let _ = RemoveWindowSubclass(hwnd, Some(frame_proc), id);
-                drop(Box::from_raw(data as *mut Weak<Workbench>));
+                drop(Box::from_raw(data as *mut FrameContext));
             }
             _ => {}
         }
@@ -312,6 +352,21 @@ unsafe fn framed(hwnd: HWND) -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 }
 }
 
+fn caption_scale(layout_scale: f32, dpi: u32) -> f32 {
+    if layout_scale.is_finite() && layout_scale > 0.0 {
+        layout_scale
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+fn contains_drag_point(region: &WindowDragRegion, point: POINT, scale: f32) -> bool {
+    let x = point.x as f32 / scale;
+    let y = point.y as f32 / scale;
+    x >= region.x && x < region.x + region.width
+        && y >= region.y && y < region.y + region.height
+}
+
 fn resize_edge(bounds: RECT, point: POINT, border: i32) -> Option<u32> {
     if point.x < bounds.left
         || point.x >= bounds.right
@@ -340,6 +395,15 @@ fn resize_edge(bounds: RECT, point: POINT, border: i32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_hit_testing_uses_the_scale_of_the_layout() {
+        let region = WindowDragRegion { x: 24., y: 8., width: 70., height: 20. };
+        let scale = caption_scale(1.5, 192);
+        assert!(contains_drag_point(&region, POINT { x: 36, y: 12 }, scale));
+        assert!(!contains_drag_point(&region, POINT { x: 141, y: 12 }, scale));
+        assert_eq!(caption_scale(f32::NAN, 120), 1.25);
+    }
 
     #[test]
     fn resize_edges_keep_the_header_and_points_outside_the_frame_clear() {

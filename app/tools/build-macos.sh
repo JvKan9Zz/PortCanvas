@@ -30,19 +30,17 @@ export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.90.0}"
 export PYTHONDONTWRITEBYTECODE=1
 # Fetch development metadata too: offline attribution reads the complete locked graph.
 cargo fetch --manifest-path "$app_root/native-probe/Cargo.toml" --locked \
-  --target aarch64-apple-darwin --target x86_64-apple-darwin
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-  # Rust 1.90's strip=symbols can create host proc-macro dylibs rejected by
-  # newer macOS dyld (mis-aligned LINKEDIT string pool). Keep build tools intact;
-  # the target application still uses the existing stripped release profile.
-  cargo --config 'profile.release.build-override.strip="none"' build --manifest-path "$app_root/native-probe/Cargo.toml" --locked \
-    --features gui --release --bin PortCanvasNative --target "$target"
-done
+  --target aarch64-apple-darwin
+# Rust 1.90's strip=symbols can create host proc-macro dylibs rejected by
+# newer macOS dyld (mis-aligned LINKEDIT string pool). Keep build tools intact;
+# the target application still uses the existing stripped release profile.
+cargo --config 'profile.release.build-override.strip="none"' build --manifest-path "$app_root/native-probe/Cargo.toml" --locked \
+  --features gui --release --bin PortCanvasNative --target aarch64-apple-darwin
 mkdir -p -- "$CARGO_TARGET_DIR"
 scratch="$(mktemp -d "$CARGO_TARGET_DIR/.portcanvas-notices.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 python3 -B "$app_root/tools/native_notices.py" \
-  --target aarch64-apple-darwin --target x86_64-apple-darwin --require-license-texts \
+  --target aarch64-apple-darwin --require-license-texts \
   --output "$scratch/THIRD-PARTY-NOTICES.txt" --inventory "$scratch/DEPENDENCIES.json"
 version="$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$app_root/native-probe/Cargo.toml" | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "portcanvas-native-probe"))')"
 revision="$(git -C "$app_root" rev-parse HEAD)"
@@ -51,6 +49,5 @@ if [[ -n "$(git -C "$app_root" status --porcelain)" ]]; then source_state=modifi
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$app_root" show -s --format=%ct HEAD)}"
 python3 -B "$app_root/tools/macos_package.py" \
   --arm64 "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/PortCanvasNative" \
-  --x86-64 "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/PortCanvasNative" \
   --notices "$scratch/THIRD-PARTY-NOTICES.txt" --inventory "$scratch/DEPENDENCIES.json" \
   --version "$version" --source-revision "$revision" --source-state "$source_state" --source-date-epoch "$epoch" --output "$output"

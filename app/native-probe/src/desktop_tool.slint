@@ -15,6 +15,7 @@ export component DesktopTool inherits Rectangle {
     in property <bool> surfaced:false;
     in property <bool> elastic:true;
     in property <bool> caption-button:false;
+    in property <bool> surface-dark:AppColors.effective-dark;
     in property <angle> icon-angle:0deg;
     in property <length> icon-only-width:40px;
     callback clicked();
@@ -27,18 +28,26 @@ export component DesktopTool inherits Rectangle {
     min-width:min(30px,root.icon-only-width);preferred-height:30px;vertical-stretch:0;horizontal-stretch:0;
     preferred-width:root.show-text?(root.has-icon?20px:0px)+caption.preferred-width+(root.has-icon?6px:0px)+20px:root.icon-only-width;
     property <bool> caption-close-active:root.caption-button&&root.danger&&(touch.has-hover||touch.pressed);
+    property <float> press-morph:AppColors.motion&&root.elastic&&!root.caption-button&&root.enabled&&touch.pressed?1.0:0.0;
+    animate press-morph {duration:AppColors.motion?(touch.pressed?95ms:220ms):0ms;easing:cubic-bezier(0.22,1.35,0.36,1);}
+    property <bool> press-crystal:AppColors.inline-glass&&!AppColors.high-contrast&&!root.caption-button&&root.press-morph>0.01;
     in property <length> icon-size:root.caption-button?14px:20px;
-    border-radius:9px;border-width:root.surfaced?1px:0px;
+    border-radius:9px;border-width:root.surfaced&&!root.press-crystal?1px:0px;
     border-color:AppColors.edge;
-    background:root.caption-close-active?(AppColors.high-contrast?Palette.accent-background:touch.pressed?#a62f37:#bd3e48):root.checked||(root.enabled&&touch.pressed)?AppColors.soft:root.surfaced?(root.enabled&&touch.has-hover?AppColors.soft:AppColors.surface):root.enabled&&touch.has-hover?AppColors.field:transparent;
-    animate background,border-color {duration:AppColors.motion?150ms:0ms;}
-    transform-origin:{x:self.width/2,y:self.height/2};transform-scale:AppColors.motion&&root.elastic&&root.enabled&&touch.pressed?0.94:1;animate transform-scale {duration:AppColors.motion&&root.elastic?(touch.pressed?90ms:280ms):0ms;easing:touch.pressed?cubic-bezier(0.16,1,0.3,1):cubic-bezier(0.2,2.4,0.4,1);}
+    background:root.caption-close-active?(AppColors.high-contrast?Palette.accent-background:touch.pressed?#a62f37:#bd3e48):root.press-crystal?transparent:root.caption-button?(root.enabled&&touch.pressed?(root.surface-dark?rgba(255,255,255,0.20):rgba(15,23,42,0.12)):root.enabled&&touch.has-hover?(root.surface-dark?rgba(255,255,255,0.14):rgba(15,23,42,0.08)):transparent):root.checked||(root.enabled&&touch.pressed)?AppColors.soft:root.surfaced?(root.enabled&&touch.has-hover?AppColors.soft:(AppColors.inline-glass?(AppColors.dark?(AppColors.effective-dark?rgba(15,23,42,0.22 + 0.50 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(AppColors.effective-dark?rgba(255,255,255,0.13 + 0.15 * AppColors.eff-op):rgba(255,255,255,0.24 + 0.58 * AppColors.eff-op))):AppColors.surface)):root.enabled&&touch.has-hover?AppColors.field:transparent;
+    transform-origin:{x:self.width/2,y:self.height/2};transform-scale:AppColors.motion&&root.elastic&&root.enabled&&touch.pressed?1.055:1;animate transform-scale {duration:AppColors.motion&&root.elastic?(touch.pressed?110ms:260ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.45,0.36,1):cubic-bezier(0.20,1.38,0.35,1);}
     accessible-role:button;accessible-label:root.label;accessible-enabled:root.enabled;
     accessible-checkable:root.checkable;accessible-checked:root.checked;
     accessible-action-default=>{if root.enabled{root.clicked();}}
     forward-focus:keys;
-    Image {visible:root.has-icon;source:root.icon;image-fit:contain;x:!root.show-text?(parent.width - root.icon-size)/2:root.icon-end?parent.width - 30px:10px;y:(parent.height - root.icon-size)/2;width:root.icon-size;height:root.icon-size;colorize:!root.enabled?AppColors.muted.with-alpha(root.surfaced?0.82:0.45):root.caption-close-active?AppColors.on-accent:root.caption-button?AppColors.ink:root.danger?AppColors.danger:root.checked?AppColors.accent:root.surfaced?AppColors.ink:AppColors.muted;transform-rotation:root.icon-angle;animate transform-rotation {duration:AppColors.motion?260ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
-    caption:=Text {visible:root.show-text;x:root.has-icon&&!root.icon-end?36px:10px;width:parent.width - 20px - (root.has-icon?26px:0px);height:parent.height;text:root.text;color:!root.enabled?AppColors.muted.with-alpha(0.6):root.danger?AppColors.danger:root.checked&&!AppColors.dark?AppColors.accent:AppColors.ink;font-size:12px;vertical-alignment:center;}
+    if root.press-crystal:Rectangle {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        border-radius:root.border-radius;
+        opacity:root.press-morph;
+        background:root.surface-dark?#070dc801:#070d4801;
+    }
+    Image {visible:root.has-icon;source:root.icon;image-fit:contain;x:!root.show-text?(parent.width - root.icon-size)/2:root.icon-end?parent.width - 30px:10px;y:(parent.height - root.icon-size)/2;width:root.icon-size;height:root.icon-size;colorize:!root.enabled?AppColors.muted.with-alpha(root.surfaced?0.82:0.58):root.caption-close-active?AppColors.on-accent:root.caption-button?(AppColors.high-contrast?Palette.foreground:root.surface-dark?#f8fafc:rgb(15,23,42)):root.danger?AppColors.danger:root.checked?AppColors.accent-ink:root.surfaced?AppColors.ink:AppColors.muted;transform-rotation:root.icon-angle;animate transform-rotation {duration:AppColors.motion?260ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
+    caption:=Text {visible:root.show-text;x:root.has-icon&&!root.icon-end?36px:10px;width:parent.width - 20px - (root.has-icon?26px:0px);height:parent.height;text:root.text;color:!root.enabled?AppColors.muted.with-alpha(0.6):root.danger?AppColors.danger:root.checked?AppColors.accent-ink:AppColors.ink;font-size:12px;font-weight:AppColors.medium-weight;vertical-alignment:center;}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
     touch:=TouchArea {enabled:root.enabled||!root.show-text;
         changed has-hover=>{root.hover-changed(self.has-hover);if !self.has-hover{root.hide-hint();}}

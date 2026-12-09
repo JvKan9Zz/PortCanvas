@@ -1,5 +1,6 @@
 import {Palette} from "std-widgets.slint";
 import {AppColors} from "action_button.slint";
+import {ContextMenu} from "context_menu.slint";
 export component FormInput inherits Rectangle {
     callback accepted();
     callback edited(string);
@@ -11,48 +12,56 @@ export component FormInput inherits Rectangle {
     in property <bool> enabled:true;
     in property <bool> compact:false;
     in property <bool> centered:false;
+    in property <bool> surface-dark:AppColors.effective-dark;
+    property <color> fi-edge:AppColors.high-contrast?Palette.border:(root.surface-dark?#ffffff26:#0f172a20);
+    property <color> fi-field:AppColors.high-contrast?Palette.control-background:AppColors.dark?(AppColors.inline-glass?(root.surface-dark?rgba(15,23,42,0.22 + 0.56 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.18 * AppColors.eff-op)):#252931):(AppColors.inline-glass?(root.surface-dark?rgba(255,255,255,0.12 + 0.16 * AppColors.eff-op):rgba(255,255,255,0.24 + 0.64 * AppColors.eff-op)):#ffffffb8);
+    property <color> fi-inset:AppColors.high-contrast?Palette.background:AppColors.dark?(AppColors.inline-glass?(root.surface-dark?rgba(11,17,30,0.10 + 0.58 * AppColors.eff-op):rgba(11,17,30,0.06 + 0.14 * AppColors.eff-op)):#16191f):(AppColors.inline-glass?(root.surface-dark?rgba(241,246,255,0.06 + 0.12 * AppColors.eff-op):rgba(240,245,253,0.10 + 0.58 * AppColors.eff-op)):#f6f8fc);
+    property <color> fi-ink:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#f8fafc:rgb(11,18,32));
+    property <color> fi-muted:AppColors.high-contrast?Palette.foreground:(root.surface-dark?#dbe4f0:#273549);
     property <length> scroll-x:0px;
+    property <int> ctx-ticket:-1;
+    property <int> ctx-delivery:ContextMenu.committed;
+    changed ctx-delivery=>{
+        if root.ctx-ticket==ContextMenu.committed {
+            if ContextMenu.chosen-id=="cut" {editor.focus();editor.cut();}
+            else if ContextMenu.chosen-id=="copy" {editor.focus();editor.copy();}
+            else if ContextMenu.chosen-id=="paste" {editor.focus();editor.paste();}
+            else if ContextMenu.chosen-id=="select-all" {editor.focus();editor.select-all();}
+        }
+    }
     changed text=>{if editor.preferred-width<=clip-box.width{root.scroll-x=0px;}}
     min-width:0px;preferred-width:180px;preferred-height:root.compact?32px:42px;min-height:root.compact?32px:42px;vertical-stretch:0;
     border-radius:10px;border-width:1px;
-    border-color:AppColors.edge;
-    background:root.enabled?AppColors.field:AppColors.inset;
+    border-color:root.fi-edge;
+    background:root.enabled?root.fi-field:root.fi-inset;
     animate border-color,background {duration:AppColors.motion?160ms:0ms;}
     forward-focus:editor;
     clip-box:=Rectangle {
         x:root.compact?8px:12px;y:1px;width:max(0px,parent.width - (root.compact?16px:24px));height:max(0px,parent.height - 2px);
         background:transparent;clip:true;
-        Text {visible:root.text==""&&editor.preedit-text=="";x:0px;y:0px;width:parent.width;height:parent.height;text:root.placeholder-text;color:AppColors.muted;font-size:root.compact?12px:14px;vertical-alignment:center;horizontal-alignment:root.centered?center:left;overflow:elide;}
-        ContextMenuArea {
+        Text {visible:root.text==""&&editor.preedit-text=="";x:0px;y:0px;width:parent.width;height:parent.height;text:root.placeholder-text;color:root.fi-muted;font-size:root.compact?12px:14px;vertical-alignment:center;horizontal-alignment:root.centered?center:left;overflow:elide;}
+        TouchArea {
             x:0px;y:0px;width:parent.width;height:parent.height;
             enabled:root.enabled;
-            Menu {
-                MenuItem {
-                    title:AppColors.english?"Cut":"剪切";
-                    enabled:root.enabled&&root.input-type!=InputType.password&&!root.text.is-empty;
-                    activated=>{editor.focus();editor.cut();}
-                }
-                MenuItem {
-                    title:AppColors.english?"Copy":"复制";
-                    enabled:root.input-type!=InputType.password&&!root.text.is-empty;
-                    activated=>{editor.focus();editor.copy();}
-                }
-                MenuItem {
-                    title:AppColors.english?"Paste":"粘贴";
-                    enabled:root.enabled;
-                    activated=>{editor.focus();editor.paste();}
-                }
-                MenuSeparator {}
-                MenuItem {
-                    title:AppColors.english?"Select All":"全选";
-                    enabled:!root.text.is-empty;
-                    activated=>{editor.focus();editor.select-all();}
+            pointer-event(event)=>{
+                if event.kind==PointerEventKind.up&&event.button==PointerEventButton.right {
+                    if !editor.has-focus {editor.focus();}
+                    root.ctx-ticket=ContextMenu.open(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                        [
+                            {id:"cut",title:AppColors.english?"Cut":"剪切",enabled:root.enabled&&root.input-type!=InputType.password&&!root.text.is-empty,separator-before:false},
+                            {id:"copy",title:AppColors.english?"Copy":"复制",enabled:root.input-type!=InputType.password&&!root.text.is-empty,separator-before:false},
+                            {id:"paste",title:AppColors.english?"Paste":"粘贴",enabled:root.enabled,separator-before:false},
+                            {id:"select-all",title:AppColors.english?"Select All":"全选",enabled:!root.text.is-empty,separator-before:true},
+                        ]
+                    );
                 }
             }
             editor:=TextInput {
                 x:root.scroll-x;y:0px;width:max(parent.width,self.preferred-width);height:parent.height;
                 text<=>root.text;enabled:root.enabled;input-type:root.input-type;single-line:true;
-                selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:AppColors.ink;
+                selection-background-color:AppColors.accent.with-alpha(0.32);selection-foreground-color:root.fi-ink;
                 changed has-focus=>{
                     if !self.has-focus{root.scroll-x=0px;}
                     root.focused(self.has-focus);
@@ -70,8 +79,8 @@ export component FormInput inherits Rectangle {
                         root.scroll-x=min(0px,-pos.x);
                     }
                 }
-                key-pressed(event)=>{if event.text==Key.Return{root.accepted();return accept;}return reject;}
-                color:root.enabled?AppColors.ink:AppColors.muted;font-size:root.compact?12px:14px;
+                key-pressed(event)=>{if ContextMenu.handle-key(event.text){return accept;}if event.text==Key.Return{root.accepted();return accept;}return reject;}
+                color:root.enabled?root.fi-ink:root.fi-muted;font-size:root.compact?12px:14px;
                 vertical-alignment:center;horizontal-alignment:root.centered?center:left;
                 accessible-label:root.label;
             }

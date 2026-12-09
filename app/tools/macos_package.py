@@ -143,7 +143,12 @@ def make_icon(resources, scratch):
     run('/usr/bin/iconutil', '-c', 'icns', iconset, '-o', resources / 'PortCanvas.icns')
 
 
-def validate_bundle(app, version):
+def package_stem(version, universal=False):
+    arch = 'universal' if universal else 'arm64'
+    return f'PortCanvas_{version}_{arch}'
+
+
+def validate_bundle(app, version, expected_arches=('arm64',)):
     with (app / 'Contents/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     identity = release_identity(version)
@@ -158,7 +163,7 @@ def validate_bundle(app, version):
         path = app / 'Contents/Resources' / name
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f'Missing resource: {path}')
-    slices = inspect_binary(app / 'Contents/MacOS/PortCanvasNative', ['arm64', 'x86_64'])
+    slices = inspect_binary(app / 'Contents/MacOS/PortCanvasNative', list(expected_arches))
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', '--verbose=2', app)
     signature = run('/usr/bin/codesign', '-d', '--verbose=4', app)
     if 'Signature=adhoc' not in signature or f'Identifier={bundle_id}' not in signature:
@@ -170,7 +175,7 @@ def validate_bundle(app, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm64', required=True, type=Path)
-    parser.add_argument('--x86-64', required=True, type=Path)
+    parser.add_argument('--x86-64', required=False, default=None, type=Path)
     parser.add_argument('--notices', required=True, type=Path)
     parser.add_argument('--inventory', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path, help='New directory; existing output is never overwritten')
@@ -186,8 +191,11 @@ def main():
         parser.error(str(error))
     name = identity['CFBundleName']
     output = new_output_path(args.output)
+    universal = args.x86_64 is not None
+    expected_arches = ['arm64', 'x86_64'] if universal else ['arm64']
     inspect_binary(args.arm64, ['arm64'])
-    inspect_binary(args.x86_64, ['x86_64'])
+    if universal:
+        inspect_binary(args.x86_64, ['x86_64'])
     with tempfile.TemporaryDirectory(prefix='.PortCanvas-package-', dir=output.parent) as temporary:
         scratch = Path(temporary)
         delivery = scratch / 'delivery'
@@ -197,7 +205,10 @@ def main():
         executable = bundle / 'Contents/MacOS/PortCanvasNative'
         executable.parent.mkdir(parents=True)
         resources.mkdir()
-        run('/usr/bin/lipo', '-create', args.arm64, args.x86_64, '-output', executable)
+        if universal:
+            run('/usr/bin/lipo', '-create', args.arm64, args.x86_64, '-output', executable)
+        else:
+            shutil.copyfile(args.arm64, executable)
         executable.chmod(0o755)
         plist = {**identity, 'CFBundleDisplayName': name, 'CFBundleExecutable': executable.name,
                  'CFBundlePackageType': 'APPL', 'CFBundleIconFile': 'PortCanvas.icns',
@@ -219,8 +230,8 @@ def main():
                                     'rustc': run('rustc', '--version').strip()}}
         (resources / 'BUILD-INFO.json').write_text(json.dumps(build_info, indent=2) + '\n')
         run('/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', '--identifier', identity['CFBundleIdentifier'], bundle)
-        validation = validate_bundle(bundle, args.version)
-        stem = f'PortCanvas_{args.version}_universal'
+        validation = validate_bundle(bundle, args.version, expected_arches)
+        stem = package_stem(args.version, universal=universal)
         archive = delivery / f'{stem}.app.tar.gz'
         create_archive(bundle, archive, args.source_date_epoch)
         # Verify the updater-facing tar has only the agreed single root and regular entries.
