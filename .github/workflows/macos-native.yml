@@ -49,7 +49,9 @@ jobs:
           mkdir -p "$WCS_DATA_DIR" "$TMPDIR"
           rustup toolchain install 1.90.0 --profile minimal
           rustup target add --toolchain 1.90.0 aarch64-apple-darwin
-      - uses: actions/cache@v4
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -84,6 +86,15 @@ jobs:
           python3 -B app/tools/macos_cloud_smoke.py \
             --app "$RUNNER_TEMP/portcanvas-macos-artifacts/PortCanvas.app" \
             --out "$RUNNER_TEMP/portcanvas-macos-artifacts/live-smoke"
+      - name: Save Rust cache
+        if: always() && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/portcanvas-target
+          key: macos26-arm64-rust190-${{ hashFiles('app/core/Cargo.lock', 'app/native-probe/Cargo.lock') }}
       - name: Preserve test packages and verification details
         uses: actions/upload-artifact@v4
         with:

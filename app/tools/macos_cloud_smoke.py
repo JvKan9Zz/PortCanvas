@@ -284,17 +284,34 @@ def main() -> int:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         mat = report.get("material", {})
         native_mat = mat.get("nativeMaterial") or {}
+        policy = mat.get("policy") or {}
+        os_info = mat.get("os") or {}
         bg = report.get("background", {})
 
         mac_ver = platform.mac_ver()[0]
         major = int(mac_ver.split(".")[0]) if mac_ver and mac_ver[0].isdigit() else 0
-        expected_style = "NSGlassEffectView" if major >= 26 else "NSVisualEffectView"
+        policy_forces_solid = bool(
+            policy.get("highContrast")
+            or policy.get("transparencyOff")
+            or policy.get("animationsOff")
+            or policy.get("unavailable")
+            or policy.get("energySaver")
+            or policy.get("lowBattery")
+        )
+        if policy_forces_solid:
+            expected_style = "solid"
+        elif major >= 26:
+            expected_style = "NSGlassEffectView"
+        else:
+            expected_style = "NSVisualEffectView"
 
         errors = []
         if not native_mat.get("nativeSystemMaterial"):
             errors.append(f"nativeSystemMaterial not active: {native_mat}")
         if native_mat.get("style") != expected_style:
-            errors.append(f"expected native glass style {expected_style}, got {native_mat.get('style')}")
+            errors.append(
+                f"expected native glass style {expected_style} (policy={policy}), got {native_mat.get('style')}"
+            )
         if (mat.get("renderCount") or 0) <= 0:
             errors.append(f"renderCount must be > 0, got {mat.get('renderCount')}")
         if mat.get("error"):
@@ -313,6 +330,9 @@ def main() -> int:
             "screenshotMode": shot_mode,
             "screenshotBytes": shot_path.stat().st_size if shot_path.is_file() else 0,
             "nativeMaterial": native_mat,
+            "policy": policy,
+            "os": os_info,
+            "expectedStyle": expected_style,
             "renderCount": mat.get("renderCount"),
             "backgroundUploads": bg.get("textureUploads"),
             "subscriptionsReleased": mat.get("subscriptionsReleased"),
