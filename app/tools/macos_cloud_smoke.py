@@ -248,28 +248,32 @@ def main() -> int:
             )
 
         # Allow initial wallpaper load, adaptive crop, and native NSGlassEffectView draw to settle.
-        time.sleep(2.5)
+        time.sleep(4.0)
         shot_path = args.out / "macos26_live_devices.png"
         shot_mode = capture_screen(shot_path, win.get("id"))
 
         # Request clean AppKit quit (exercises pc_should_terminate -> Rust shutdown -> report write).
         terminate_app(helper, proc.pid)
         try:
-            out, err = proc.communicate(timeout=15)
+            out, err = proc.communicate(timeout=12)
         except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["/usr/bin/osascript", "-e", 'tell application "PortCanvas" to quit'],
-                capture_output=True,
-                timeout=5,
-            )
+            terminate_app(helper, proc.pid)
             try:
-                out, err = proc.communicate(timeout=10)
+                out, err = proc.communicate(timeout=8)
             except subprocess.TimeoutExpired:
-                proc.terminate()
-                out, err = proc.communicate(timeout=5)
-                raise SystemExit(
-                    f"PortCanvasNative did not exit cleanly after quit request\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", 'tell application "PortCanvas" to quit'],
+                    capture_output=True,
+                    timeout=5,
                 )
+                try:
+                    out, err = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    out, err = proc.communicate(timeout=5)
+                    raise SystemExit(
+                        f"PortCanvasNative did not exit cleanly after quit request\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+                    )
 
         if proc.returncode != 0:
             raise SystemExit(

@@ -672,7 +672,14 @@ pub fn run() -> Result<()> {
                 return;
             }
             if action==2 {
-                if ui.get_connected()||ui.get_busy()||ui.get_file_mutating()||ui.get_update_busy()||ui.get_bg_busy()||ui.get_migration_busy(){
+                if should_confirm_macos_quit(
+                    ui.get_connected(),
+                    ui.get_busy(),
+                    ui.get_file_mutating(),
+                    ui.get_update_phase().as_str(),
+                    ui.get_bg_busy(),
+                    ui.get_migration_busy(),
+                ) {
                     if ui.get_dialog_kind()!=0 {return;}
                     ui.set_dialog_title(text("退出 PortCanvas",ui.get_english()).into());
                     ui.set_dialog_message(text("退出将断开本机连接并取消正在进行的操作；远端持久终端会保留。",ui.get_english()).into());
@@ -1631,6 +1638,36 @@ mod round13_tests {
         assert!(preview_on_dark, "top preview over black half must use light ink");
         assert!(!scroll_btn_on_dark, "bottom scroll button over white half must use dark ink");
     }
+
+    #[test]
+    fn macos_quit_confirm_ignores_passive_update_check_but_guards_active_download() {
+        assert!(!super::should_confirm_macos_quit(false, false, false, "", false, false));
+        assert!(!super::should_confirm_macos_quit(false, false, false, "checking", false, false));
+        assert!(!super::should_confirm_macos_quit(false, false, false, "available", false, false));
+        assert!(super::should_confirm_macos_quit(false, false, false, "downloading", false, false));
+        assert!(super::should_confirm_macos_quit(true, false, false, "checking", false, false));
+        assert!(super::should_confirm_macos_quit(false, true, false, "", false, false));
+        assert!(super::should_confirm_macos_quit(false, false, true, "", false, false));
+        assert!(super::should_confirm_macos_quit(false, false, false, "", true, false));
+        assert!(super::should_confirm_macos_quit(false, false, false, "", false, true));
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_confirm_macos_quit(
+    connected: bool,
+    busy: bool,
+    file_mutating: bool,
+    update_phase: &str,
+    bg_busy: bool,
+    migration_busy: bool,
+) -> bool {
+    connected
+        || busy
+        || file_mutating
+        || update_phase == "downloading"
+        || bg_busy
+        || migration_busy
 }
 
 #[cfg(all(test, windows))]
