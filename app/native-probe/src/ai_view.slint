@@ -45,6 +45,8 @@ export struct AiFeedItem {
     title: string,
     subtitle: string,
     body: string,
+    preview-title: string,
+    preview-snippet: string,
     collapsed: bool,
     status: int,
     risk-level: int,
@@ -1929,50 +1931,13 @@ component AiFeedScrollView inherits Rectangle {
 
     pure function turn-title(idx: int) -> string {
         if idx < 0 || idx >= root.feed.length { return ""; }
-        if root.feed[idx].body != "" { return root.feed[idx].body; }
-        if root.feed[idx].subtitle != "" { return root.feed[idx].subtitle; }
-        return root.tr("用户消息", root.english);
+        return root.feed[idx].preview-title != ""
+            ? root.feed[idx].preview-title : root.tr("用户消息", root.english);
     }
 
     pure function turn-preview(idx: int) -> string {
         if idx < 0 || idx >= root.feed.length { return ""; }
-        if idx + 1 < root.feed.length {
-            if root.feed[idx + 1].kind == 0 { return ""; }
-            if (root.feed[idx + 1].kind == 1 || root.feed[idx + 1].kind == 7 || root.feed[idx + 1].kind == 8 || root.feed[idx + 1].kind == 3) && root.feed[idx + 1].body != "" {
-                return root.feed[idx + 1].body;
-            }
-        }
-        if idx + 2 < root.feed.length {
-            if root.feed[idx + 2].kind == 0 { return ""; }
-            if (root.feed[idx + 2].kind == 1 || root.feed[idx + 2].kind == 7 || root.feed[idx + 2].kind == 8 || root.feed[idx + 2].kind == 3) && root.feed[idx + 2].body != "" {
-                return root.feed[idx + 2].body;
-            }
-        }
-        if idx + 3 < root.feed.length {
-            if root.feed[idx + 3].kind == 0 { return ""; }
-            if (root.feed[idx + 3].kind == 1 || root.feed[idx + 3].kind == 7 || root.feed[idx + 3].kind == 8 || root.feed[idx + 3].kind == 3) && root.feed[idx + 3].body != "" {
-                return root.feed[idx + 3].body;
-            }
-        }
-        if idx + 4 < root.feed.length {
-            if root.feed[idx + 4].kind == 0 { return ""; }
-            if (root.feed[idx + 4].kind == 1 || root.feed[idx + 4].kind == 7 || root.feed[idx + 4].kind == 8 || root.feed[idx + 4].kind == 3) && root.feed[idx + 4].body != "" {
-                return root.feed[idx + 4].body;
-            }
-        }
-        if idx + 5 < root.feed.length {
-            if root.feed[idx + 5].kind == 0 { return ""; }
-            if (root.feed[idx + 5].kind == 1 || root.feed[idx + 5].kind == 7 || root.feed[idx + 5].kind == 8 || root.feed[idx + 5].kind == 3) && root.feed[idx + 5].body != "" {
-                return root.feed[idx + 5].body;
-            }
-        }
-        if idx + 6 < root.feed.length {
-            if root.feed[idx + 6].kind == 0 { return ""; }
-            if (root.feed[idx + 6].kind == 1 || root.feed[idx + 6].kind == 7 || root.feed[idx + 6].kind == 8 || root.feed[idx + 6].kind == 3) && root.feed[idx + 6].body != "" {
-                return root.feed[idx + 6].body;
-            }
-        }
-        return "";
+        return root.feed[idx].preview-snippet;
     }
 
     Timer {
@@ -2422,7 +2387,7 @@ component AiFeedScrollView inherits Rectangle {
             ? root.feed[root.active-turn-idx].duration-label
             : "";
         width: root.preview-w;
-        height: preview-col.preferred-height;
+        height: min(104px, preview-col.preferred-height);
         x: max(10px, parent.width - self.width - 48px);
         y: clamp(
             root.active-turn-rail-y + 6px - self.height / 2,
@@ -2457,20 +2422,33 @@ component AiFeedScrollView inherits Rectangle {
             padding-bottom: 11px;
             spacing: 5px;
             HorizontalBox {
+                height: 18px;
+                min-width: 0px;
                 padding: 0px;
                 spacing: 8px;
                 vertical-stretch: 0;
-                Text {
+                Rectangle {
                     horizontal-stretch: 1;
-                    text: preview-card.p-title;
-                    font-size: 12.5px;
-                    font-weight: AppColors.bold-weight;
-                    color: root.preview-ink;
-                    overflow: elide;
-                    vertical-alignment: center;
+                    min-width: 0px;
+                    height: 18px;
+                    background: transparent;
+                    clip: true;
+                    HorizontalLayout {
+                        Text {
+                            min-width: 0px;
+                            height: 18px;
+                            text: preview-card.p-title;
+                            font-size: 12.5px;
+                            font-weight: AppColors.bold-weight;
+                            color: root.preview-ink;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
                 if preview-card.p-duration != "": Text {
                     horizontal-stretch: 0;
+                    height: 18px;
                     text: preview-card.p-duration;
                     font-size: 10.5px;
                     color: root.preview-muted;
@@ -2478,7 +2456,8 @@ component AiFeedScrollView inherits Rectangle {
                 }
             }
             Rectangle {
-                height: min(52px, preview-snippet.preferred-height);
+                height: min(44px, preview-snippet.preferred-height);
+                min-width: 0px;
                 clip: true;
                 background: transparent;
                 vertical-stretch: 0;

@@ -3018,6 +3018,19 @@ fn build_feed(
     build_feed_cached(session, run, toggled, english, None)
 }
 
+fn compact_preview(text: &str, limit: usize) -> String {
+    let mut chars = text.split_whitespace().enumerate()
+        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()));
+    let preview: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        let mut shortened = preview.chars().take(limit.saturating_sub(1)).collect::<String>();
+        shortened.push('…');
+        shortened
+    } else {
+        preview
+    }
+}
+
 fn build_feed_cached(
     session: Option<&Session>,
     run: Option<&Run>,
@@ -3050,16 +3063,20 @@ fn build_feed_cached(
                 details = ReplyDetails::default();
                 reply_key.clone_from(&key);
                 current_user_idx = Some(feed.len());
+                let attachment_label = attachments.iter()
+                    .map(|attachment| attachment.name.as_str())
+                    .collect::<Vec<_>>().join(" · ");
+                let preview_title = if text.trim().is_empty() {
+                    compact_preview(&attachment_label, 80)
+                } else {
+                    compact_preview(text, 80)
+                };
                 feed.push(AiFeedItem {
                     id: key.into(),
                     kind: 0,
                     body: text.as_str().into(),
-                    subtitle: attachments
-                        .iter()
-                        .map(|attachment| attachment.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                        .into(),
+                    subtitle: attachment_label.into(),
+                    preview_title: preview_title.into(),
                     tick_thickness: turn_duration_thickness(None),
                     ..AiFeedItem::default()
                 });
@@ -3071,6 +3088,11 @@ fn build_feed_cached(
                 file_changes,
                 ..
             } => {
+                if let Some(row) = current_user_idx.and_then(|idx| feed.get_mut(idx)) {
+                    if row.preview_snippet.is_empty() && !text.trim().is_empty() {
+                        row.preview_snippet = compact_preview(&redact(text), 180).into();
+                    }
+                }
                 if let Some(duration) = duration_ms {
                     details.duration_ms =
                         Some(details.duration_ms.unwrap_or(0).saturating_add(*duration));
@@ -5133,6 +5155,21 @@ mod tests {
         assert!(long_h > medium_h + 0.5);
         assert!(capped_h >= long_h);
         assert!((capped_h - 4.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn history_preview_bounds_multiline_titles_and_reply_snippets() {
+        let mut session = Session::new(&Config::default());
+        let user = format!("第一行\r\n\t第二行\n{}", "超长路径".repeat(100));
+        session.messages.push(Message::User { text: user.clone(), attachments: Vec::new() });
+        session.messages.push(Message::assistant(&"输出内容\n\n".repeat(40), ""));
+        let rows = feed(Some(&session), None, &HashSet::new(), false);
+        let turn = rows.iter().find(|row| row.kind == 0).unwrap();
+        assert_eq!(turn.body.as_str(), user);
+        assert!(turn.preview_title.starts_with("第一行 第二行 "));
+        assert_eq!(turn.preview_title.chars().count(), 80);
+        assert_eq!(turn.preview_snippet.chars().count(), 180);
+        assert!(!turn.preview_title.contains('\n') && !turn.preview_snippet.contains('\n'));
     }
 
     #[test]
