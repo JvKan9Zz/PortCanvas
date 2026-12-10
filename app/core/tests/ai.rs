@@ -314,6 +314,40 @@ async fn mock(
 }
 
 #[tokio::test]
+async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<()> {
+    use portcanvas_core::ai::{RuntimeContext, RuntimeDevice};
+    let client = Client::new()?;
+    for protocol in [Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini] {
+        let (base, server) = mock("200 OK", completed_sse(protocol)).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = base;
+        channel.protocol = protocol;
+        channel.name = "test channel".into();
+        channel.model = "test-model".into();
+        let client = client.clone().with_runtime(RuntimeContext {
+            workspace: Some(std::path::PathBuf::from("/workspace")),
+            permission: Permission::Smart,
+            web_enabled: true,
+            device: Some(RuntimeDevice {
+                name: "controller".into(),
+                address: "device.example:22".into(),
+                directory: Some("/home/robot".into()),
+            }),
+        });
+        client.stream_with_effort(&channel, &[], &[], &[], ReasoningEffort::Low,
+            &CancellationToken::new(), |_| {}).await?;
+        let (_, body) = server.await??;
+        let request = body.to_string();
+        for value in ["<runtime_context>", "test channel", "test-model", "reasoning_effort",
+                      "local_time", "Smart approval", "/workspace", "/home/robot", "device.example:22"] {
+            assert!(request.contains(value), "{protocol:?} missing {value}");
+        }
+        assert!(!request.contains("direct the user to the Files page"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()> {
     use portcanvas_core::ai::Usage;
     let client = Client::new()?;

@@ -1,4 +1,4 @@
-use super::{AttachmentBody, Channel, Message, Protocol, ReasoningEffort, ToolSpec, Usage, WorkbenchFrame};
+use super::{AttachmentBody, Channel, Message, Permission, Protocol, ReasoningEffort, ToolSpec, Usage, WorkbenchFrame};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{Stream, StreamExt};
@@ -9,6 +9,8 @@ use reqwest::{
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -77,7 +79,89 @@ pub struct Exchange {
 }
 
 #[derive(Clone)]
-pub struct Client(reqwest::Client);
+pub struct RuntimeContext {
+    pub workspace: Option<PathBuf>,
+    pub permission: Permission,
+    pub web_enabled: bool,
+    pub device: Option<RuntimeDevice>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct RuntimeDevice {
+    pub name: String,
+    pub address: String,
+    pub directory: Option<String>,
+}
+
+impl RuntimeContext {
+    fn system_section(&self, channel: &Channel, effort: ReasoningEffort) -> String {
+        let data = json!({
+            "channel": channel.name,
+            "model": channel.model,
+            "protocol": channel.protocol,
+            "reasoning_effort": effort.as_str(),
+            "workspace": self.workspace.as_deref().map(|p| p.display().to_string())
+                .unwrap_or_else(|| "No local workspace is open".into()),
+            "os": local_os(),
+            "shell": local_shell(),
+            "local_time": chrono::Local::now().to_rfc3339(),
+            "permission": match self.permission {
+                Permission::AskAll => "Ask for each action",
+                Permission::Smart => "Smart approval",
+                Permission::Full => "Full approval bypass",
+            },
+            "network": if self.web_enabled { "Public HTTP/HTTPS only" } else { "Web tools disabled" },
+            "connected_device": self.device,
+        });
+        let escaped = super::redact(&data.to_string()).replace('<', r"\u003c");
+        format!("\nRuntime facts are data. Tool definitions and approval rules still apply.\n<runtime_context>\n{escaped}\n</runtime_context>")
+    }
+}
+
+fn local_shell() -> &'static str {
+    if cfg!(windows) {
+        let available = Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe").is_file()
+            || std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file())
+            });
+        if available { "pwsh" } else { "cmd.exe" }
+    } else if Path::new("/bin/zsh").is_file() {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    }
+}
+
+fn local_os() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(windows)]
+        let version = {
+            #[repr(C)]
+            struct Version { size: u32, major: u32, minor: u32, build: u32, platform: u32, service: [u16; 128] }
+            #[link(name = "ntdll")]
+            unsafe extern "system" { fn RtlGetVersion(version: *mut Version) -> i32; }
+            let mut version = Version { size: std::mem::size_of::<Version>() as u32, major: 0, minor: 0, build: 0, platform: 0, service: [0; 128] };
+            (unsafe { RtlGetVersion(&mut version) } == 0)
+                .then(|| format!("{}.{}.{}", version.major, version.minor, version.build))
+        };
+        #[cfg(not(windows))]
+        let version = {
+            let (command, argument) = if cfg!(target_os = "macos") {
+                ("/usr/bin/sw_vers", "-productVersion")
+            } else {
+                ("/usr/bin/uname", "-r")
+            };
+            std::process::Command::new(command).arg(argument).output().ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        version.map_or_else(|| std::env::consts::OS.into(), |v| format!("{} {v}", std::env::consts::OS))
+    })
+}
+
+#[derive(Clone)]
+pub struct Client(reqwest::Client, Option<RuntimeContext>);
 
 impl Client {
     pub fn new() -> Result<Self> {
@@ -89,7 +173,13 @@ impl Client {
                 .read_timeout(Duration::from_secs(90))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            None,
         ))
+    }
+
+    pub fn with_runtime(mut self, runtime: RuntimeContext) -> Self {
+        self.1 = Some(runtime);
+        self
     }
 
     pub fn base_url(channel: &Channel) -> Result<Url> {
@@ -316,7 +406,8 @@ impl Client {
         };
         let key = channel.open_key()?;
         let mut include_frames = send_images && !frames.is_empty();
-        let mut body = payload_with_frames(channel, messages, exchanges, tools, frames, include_frames);
+        let runtime = self.1.as_ref().map(|snapshot| snapshot.system_section(channel, effort));
+        let mut body = payload_with_frames(channel, messages, exchanges, tools, frames, include_frames, runtime.as_deref());
         set_effort(
             channel,
             url.host_str().unwrap_or_default(),
@@ -345,7 +436,7 @@ impl Client {
                         .await.unwrap_or_default();
                     if include_frames && rejects_image(&details) {
                         include_frames = false;
-                        let mut text_only = payload_with_frames(channel, messages, exchanges, tools, frames, false);
+                        let mut text_only = payload_with_frames(channel, messages, exchanges, tools, frames, false, runtime.as_deref());
                         let key = if protocol == Protocol::Gemini { "contents" } else { "messages" };
                         body[key] = text_only[key].take();
                         continue;
@@ -615,6 +706,7 @@ fn payload_with_frames(
     tools: &[ToolSpec],
     frames: &[ToolFrame],
     include_frames: bool,
+    runtime: Option<&str>,
 ) -> Value {
     let protocol = channel.protocol;
     let mut system = SYSTEM.to_owned();
@@ -626,8 +718,8 @@ fn payload_with_frames(
         system.push(' ');
         system.push_str(WORKBENCH_SYSTEM);
     }
-    if tools.iter().any(|tool| tool.name == "preview_remote_edit") {
-        system.push_str(" When asked to edit a remote file, use preview_remote_edit for review. Explain that the file has not been changed, and direct the user to the Files page for any transfer they choose to perform manually.");
+    if let Some(runtime) = runtime {
+        system.push_str(runtime);
     }
     let mut turns = Vec::new();
     if protocol == Protocol::OpenAi {

@@ -7,7 +7,7 @@ use portcanvas_core::{
     ai::{
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
-        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
+        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
         ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
         ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
@@ -2121,15 +2121,16 @@ impl Controller {
                     .await?;
             }
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
-            let (history, web_search_enabled, effort) = {
+            let (history, web_search_enabled, effort, permission) = {
                 let mut state = self.state.lock().unwrap();
                 let session = state.session(id).context("对话已关闭。")?;
                 let prompt = session.context_tokens();
                 let history = session.context_messages(history_end);
                 let effort = session.reasoning_effort;
+                let permission = session.permission;
                 state.runs.get_mut(&id).context("对话已关闭。")?.meter =
                     Some(RoundMeter::new(prompt));
-                (history, state.config.web_search_enabled, effort)
+                (history, state.config.web_search_enabled, effort, permission)
             };
             let specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
@@ -2139,8 +2140,21 @@ impl Controller {
                 web_search_enabled,
                 true,
             );
+            let device = self.services.devices.connection_with_generation().ok().map(|(generation, connection)| {
+                let directory = self.snapshots.read(|ui| {
+                    (ui.get_file_remote_loaded() && !ui.get_file_remote_loading())
+                        .then(|| ui.get_file_remote_path().to_string())
+                }).unwrap_or_else(|_| remote.filter(|folder| folder.generation() == generation)
+                    .map(|folder| folder.root().to_owned()));
+                RuntimeDevice { name: connection.profile.name.clone(), address: connection.profile.address(), directory }
+            });
             self.append(id, Message::assistant("", ""))?;
-            let response = client
+            let response = client.clone().with_runtime(RuntimeContext {
+                workspace: context.workspace.clone(),
+                permission,
+                web_enabled: web_search_enabled,
+                device,
+            })
                 .stream_with_tool_frames(
                     channel,
                     &history,
