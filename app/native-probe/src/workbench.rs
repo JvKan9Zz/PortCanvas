@@ -1068,6 +1068,11 @@ pub fn run() -> Result<()> {
         move |accepted| {
             if let Some(ui) = weak.upgrade() {
                 let kind = ui.get_dialog_kind();
+                if kind == 23 {
+                    ui.set_dialog_kind(0);
+                    ui.invoke_ai_respond_permission_mode(accepted);
+                    return;
+                }
                 if kind == 22 {
                     ui.set_dialog_kind(0);
                     let notice = disconnect_notices.lock().unwrap().take_active();

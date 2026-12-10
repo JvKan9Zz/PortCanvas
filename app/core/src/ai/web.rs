@@ -4,7 +4,7 @@ use dom_query::Document;
 use reqwest::{header, Client, ClientBuilder, Response, StatusCode, Url};
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr},
     time::Duration,
 };
 
@@ -80,12 +80,28 @@ async fn search_document(client: &Client, url: Url, accept: &'static str) -> Res
     limited_text(response).await
 }
 
-pub(super) async fn fetch(input: &str) -> Result<String> {
+#[derive(Clone, Copy)]
+pub(super) enum WebAccessMode { Public, Full }
+
+impl From<super::Permission> for WebAccessMode {
+    fn from(value: super::Permission) -> Self {
+        match value {
+            super::Permission::Full => Self::Full,
+            _ => Self::Public,
+        }
+    }
+}
+
+pub(super) async fn fetch(input: &str, mode: WebAccessMode) -> Result<String> {
+    fetch_with_client(input, mode, &client_builder().build()?).await
+}
+
+async fn fetch_with_client(input: &str, mode: WebAccessMode, client: &Client) -> Result<String> {
     let mut url = Url::parse(input.trim()).map_err(|_| anyhow!("请输入有效的公开网页地址。"))?;
     url.set_fragment(None);
     tokio::time::timeout(Duration::from_secs(15), async {
         for redirect in 0..=MAX_REDIRECTS {
-            let client = public_web_client(&url).await?;
+            validate_url(&url, mode)?;
             let response = client
                 .get(url.clone())
                 .header(
@@ -159,50 +175,33 @@ fn client_builder() -> ClientBuilder {
         .referer(false)
 }
 
-async fn public_web_client(url: &Url) -> Result<Client> {
-    validate_url(url)?;
-    let mut builder = client_builder().no_proxy();
-    if let Some(domain) = url.domain() {
-        let port = url.port_or_known_default().context("网页端口无效。")?;
-        let host = format!("{}.", domain.trim_end_matches('.'));
-        let addresses: Vec<_> = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| anyhow!("无法解析公开网页地址。"))?
-            .collect();
-        validate_addresses(&addresses)?;
-        // Pin the addresses so the connection cannot resolve the same host again.
-        builder = builder.resolve_to_addrs(domain, &addresses);
-    }
-    Ok(builder.build()?)
-}
-
-fn validate_url(url: &Url) -> Result<()> {
+fn validate_url(url: &Url, mode: WebAccessMode) -> Result<()> {
     ensure!(
-        matches!(
-            (url.scheme(), url.port_or_known_default()),
-            ("http", Some(80)) | ("https", Some(443))
-        ) && url.username().is_empty()
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
             && url.password().is_none(),
-        "仅支持无凭据的标准 HTTP 或 HTTPS 网页地址。"
+        "仅支持无凭据的 HTTP 或 HTTPS 网页地址。"
     );
     let host = url.host_str().context("网页地址缺少主机。")?;
+    if matches!(mode, WebAccessMode::Full) {
+        return Ok(());
+    }
+    ensure!(
+        matches!((url.scheme(), url.port_or_known_default()), ("http", Some(80)) | ("https", Some(443))),
+        "仅支持无凭据的标准 HTTP 或 HTTPS 网页地址。"
+    );
     if let Ok(address) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         ensure!(public_ip(address), "联网工具仅可访问公开网络地址。");
     } else {
         let host = host.trim_end_matches('.');
         ensure!(
-            host.contains('.') && !host.ends_with(".localhost") && !host.ends_with(".local"),
+            host.contains('.') && !host.ends_with(".localhost") && !host.ends_with(".local")
+                && host != "home.arpa" && !host.ends_with(".home.arpa"),
             "联网工具仅可访问公开网络地址。"
         );
     }
-    Ok(())
-}
-
-fn validate_addresses(addresses: &[SocketAddr]) -> Result<()> {
-    ensure!(
-        !addresses.is_empty() && addresses.iter().all(|address| public_ip(address.ip())),
-        "联网工具仅可访问公开网络地址。"
-    );
+    // Validate the URL host, not the resolver's address. System DNS and proxies may
+    // deliberately route a public name through a local accelerator or a TUN Fake-IP.
     Ok(())
 }
 
@@ -331,7 +330,7 @@ fn search_result(
     mut url: Url,
     snippet: &str,
 ) -> Option<SearchResult> {
-    validate_url(&url).ok()?;
+    validate_url(&url, WebAccessMode::Public).ok()?;
     url.set_fragment(None);
     let title = single_line(title, 200);
     (!title.is_empty() && seen.insert(url.clone())).then(|| SearchResult {
@@ -453,23 +452,62 @@ mod tests {
             "https://user:password@example.org/",
             "https://example.org:8080/",
         ] {
-            assert!(validate_url(&Url::parse(address)?).is_err(), "{address}");
+            assert!(validate_url(&Url::parse(address)?, WebAccessMode::Public).is_err(), "{address}");
         }
         for address in [
             "http://8.8.8.8/",
             "https://example.org/",
             "https://[2606:4700:4700::1111]/",
         ] {
-            assert!(validate_url(&Url::parse(address)?).is_ok(), "{address}");
+            assert!(validate_url(&Url::parse(address)?, WebAccessMode::Public).is_ok(), "{address}");
         }
-        let public = "8.8.8.8:443".parse()?;
-        let private = "192.168.1.1:443".parse()?;
-        assert!(validate_addresses(&[public]).is_ok());
-        assert!(validate_addresses(&[public, private]).is_err());
-        assert!(validate_addresses(&[]).is_err());
         let start = Url::parse("https://example.org/")?;
-        assert!(validate_url(&start.join("//127.0.0.1/private")?).is_err());
-        assert!(validate_url(&start.join("/docs")?).is_ok());
+        assert!(validate_url(&start.join("//127.0.0.1/private")?, WebAccessMode::Public).is_err());
+        assert!(validate_url(&start.join("/docs")?, WebAccessMode::Public).is_ok());
+        for address in ["http://127.0.0.1:1234/", "http://device.local:8080/", "http://[::1]/"] {
+            assert!(validate_url(&Url::parse(address)?, WebAccessMode::Full).is_ok(), "{address}");
+        }
+        assert!(validate_url(&Url::parse("file:///tmp/file")?, WebAccessMode::Full).is_err());
+        assert!(validate_url(&Url::parse("http://user:secret@localhost/")?, WebAccessMode::Full).is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn public_proxy_allows_a_public_hostname_but_blocks_redirect_to_literal_loopback() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let proxy = format!("http://{}", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = [0u8; 2048];
+            let n = stream.read(&mut request).await?;
+            assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET http://docs.example.org/ "));
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+            Ok::<_, std::io::Error>(())
+        });
+        let client = client_builder().proxy(reqwest::Proxy::all(proxy)?).build()?;
+        let error = fetch_with_client("http://docs.example.org/", WebAccessMode::Public, &client).await.unwrap_err();
+        assert!(error.to_string().contains("公开网络地址"));
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn full_fetches_loopback_on_nonstandard_port() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await?;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture").await?;
+            Ok::<_, std::io::Error>(())
+        });
+        let client = client_builder().no_proxy().build()?;
+        let response = fetch_with_client(&url, WebAccessMode::Full, &client).await?;
+        assert!(response.ends_with("fixture"));
+        task.await??;
+        Ok(())
+    }
+
 }

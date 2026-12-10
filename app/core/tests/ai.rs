@@ -327,7 +327,6 @@ async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<(
         let client = client.clone().with_runtime(RuntimeContext {
             workspace: Some(std::path::PathBuf::from("/workspace")),
             permission: Permission::Smart,
-            web_enabled: true,
             device: Some(RuntimeDevice {
                 name: "controller".into(),
                 address: "device.example:22".into(),
@@ -517,23 +516,16 @@ fn context_window_recognizes_model_families_then_provider_defaults() {
 }
 
 #[test]
-fn web_tools_are_configurable_and_require_approval_in_ask_all() -> Result<()> {
+fn web_tools_ignore_legacy_off_toggle_and_require_approval_in_ask_all() -> Result<()> {
     let dir = test_dir();
     let store = Store::new(dir.path());
-    assert!(store.config()?.web_search_enabled);
-    let config: Config = serde_json::from_value(json!({"channels": []}))?;
-    assert!(config.web_search_enabled);
-    store.save_config(&Config {
-        web_search_enabled: false,
-        ..config
-    })?;
-    let saved = store.config()?;
-    assert!(!saved.web_search_enabled);
-    let disabled = ToolSpec::available(false, false, false, false, saved.web_search_enabled);
-    assert!(!disabled
-        .iter()
-        .any(|spec| matches!(spec.name, "web_search" | "fetch_webpage")));
-    let enabled = ToolSpec::available(false, false, false, false, true);
+    let legacy: Config = serde_json::from_value(json!({"webSearchEnabled": false}))?;
+    store.save_config(&legacy)?;
+    assert_eq!(store.config()?.default_permission, Permission::Smart);
+    let enabled = ToolSpec::available(false, false, false, false);
+    for name in ["web_search", "fetch_webpage"] {
+        assert!(enabled.iter().any(|spec| spec.name == name));
+    }
     for (name, arguments) in [
         (
             "web_search",
@@ -569,14 +561,14 @@ async fn web_tools_cannot_read_private_targets_or_execute_unapproved_requests() 
 }
 
 #[tokio::test]
-async fn web_instructions_and_tools_only_reach_the_model_when_enabled() -> Result<()> {
+async fn web_instructions_follow_the_toolset_in_each_request() -> Result<()> {
     let client = Client::new()?;
     for enabled in [false, true] {
         let (base, task) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
         let mut channel = Channel::new(8);
         channel.base_url = base;
         channel.model = "sample".into();
-        let specs = ToolSpec::available(false, false, false, false, enabled);
+        let specs = if enabled { ToolSpec::available(false, false, false, false) } else { Vec::new() };
         client
             .stream(
                 &channel,
@@ -594,8 +586,8 @@ async fn web_instructions_and_tools_only_reach_the_model_when_enabled() -> Resul
             assert_eq!(
                 request["tools"]
                     .as_array()
-                    .unwrap()
-                    .iter()
+                    .into_iter()
+                    .flatten()
                     .any(|tool| tool["function"]["name"] == name),
                 enabled
             );
@@ -719,7 +711,7 @@ async fn streamed_text_reasoning_and_tool_calls_across_protocols() -> Result<()>
                 &channel,
                 &history,
                 &[],
-                &ToolSpec::available(false, false, false, false, false),
+                &ToolSpec::available(false, false, false, false),
                 &CancellationToken::new(),
                 |event| events.push(event),
             )
@@ -805,7 +797,7 @@ async fn compatible_text_turns_and_empty_tool_arguments_round_trip() -> Result<(
         },
     ];
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::available(false, true, false, false, false);
+    let specs = ToolSpec::available(false, true, false, false);
     let response = client
         .stream(&channel, &history, &[], &specs, &cancel, |_| {})
         .await?;
@@ -1313,7 +1305,7 @@ async fn mock_agent_repairs_two_real_workspace_files_and_undo_restores_them() ->
     }];
     let client = Client::new()?;
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::available(true, false, false, false, false);
+    let specs = ToolSpec::available(true, false, false, false);
     let mut tracker = TurnFileTracker::default();
     let mut exchanges = Vec::new();
     for _ in 0..steps {
@@ -1562,9 +1554,9 @@ impl WorkbenchBridge for MockWorkbench {
 
 #[tokio::test]
 async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_gate() -> Result<()> {
-    let all = ToolSpec::with_workbench(true, true, true, false, false, true);
-    let connected_only = ToolSpec::with_workbench(false, true, false, false, false, false);
-    let offline = ToolSpec::with_workbench(false, false, false, false, false, false);
+    let all = ToolSpec::with_workbench(true, true, true, false, true);
+    let connected_only = ToolSpec::with_workbench(false, true, false, false, false);
+    let offline = ToolSpec::with_workbench(false, false, false, false, false);
     assert_eq!(all.iter().filter(|spec| spec.name == "list_remote_files").count(), 1);
     for name in ["list_remote_files", "read_remote_file", "search_remote_file", "preview_remote_edit"] {
         assert!(connected_only.iter().any(|spec| spec.name == name), "{name} should be available once connected");
@@ -1706,7 +1698,7 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
     let bridge = MockWorkbench::default();
     let client = Client::new()?;
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::with_workbench(false, true, false, false, false, true);
+    let specs = ToolSpec::with_workbench(false, true, false, false, true);
     for protocol in [Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini] {
         let name = "capture_desktop_frame";
         let tool = match protocol {

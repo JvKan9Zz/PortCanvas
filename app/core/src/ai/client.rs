@@ -82,7 +82,6 @@ pub struct Exchange {
 pub struct RuntimeContext {
     pub workspace: Option<PathBuf>,
     pub permission: Permission,
-    pub web_enabled: bool,
     pub device: Option<RuntimeDevice>,
 }
 
@@ -110,7 +109,10 @@ impl RuntimeContext {
                 Permission::Smart => "Smart approval",
                 Permission::Full => "Full approval bypass",
             },
-            "network": if self.web_enabled { "Public HTTP/HTTPS only" } else { "Web tools disabled" },
+            "network": match self.permission {
+                Permission::Full => "HTTP/HTTPS including local and LAN addresses",
+                _ => "Public URL hosts only; system DNS/proxy allowed; literal private hosts and redirects to them rejected",
+            },
             "connected_device": self.device,
         });
         let escaped = super::redact(&data.to_string()).replace('<', r"\u003c");
@@ -1272,6 +1274,7 @@ mod tests {
                 .no_proxy()
                 .resolve(host, address)
                 .build()?,
+            None,
         );
         let mut channel = Channel::new(8);
         channel.model = "qwen3".into();

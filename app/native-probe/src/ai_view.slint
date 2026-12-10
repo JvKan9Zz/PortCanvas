@@ -3016,7 +3016,6 @@ export component AiView inherits Rectangle {
     property <int> composer-focus-ticket;
     in-out property <int> reasoning-effort: 1;
     in-out property <int> permission-mode: 1;
-    in-out property <bool> web-search-enabled: true;
     in property <float> glass-opacity: 1.0;
     in property <color> fade-color: AppColors.surface;
     in property <bool> has-wallpaper: false;
@@ -3061,7 +3060,6 @@ export component AiView inherits Rectangle {
     callback select-model-option(int);
     callback set-reasoning-effort(int);
     callback set-permission-mode(int);
-    callback set-web-search(bool);
     callback open-diff(string, string);
     callback revert-turn(string);
     callback attach-files();
@@ -3165,11 +3163,9 @@ export component AiView inherits Rectangle {
     property <int> force-scroll-ticket: 0;
     property <length> chat-avail: max(0px, root.width - (root.sidebar-open ? (root.compact ? 206px : 238px) : 0px));
     property <bool> show-telemetry: root.chat-avail >= 720px;
-    property <bool> show-full-auto-pill: root.permission-mode == 2 && root.chat-avail >= 900px;
     property <bool> tight-bar: root.chat-avail < 850px;
     property <bool> ultra-tight-bar: root.chat-avail < 650px;
     property <bool> roomy-compact-bar: root.chat-avail >= 520px;
-    property <bool> show-web-label: root.chat-avail >= 780px;
 
     background: transparent;
     vertical-stretch: 1;
@@ -4078,111 +4074,17 @@ export component AiView inherits Rectangle {
                         SelectBox {
                             compact: true;
                             controlled: true;
-                            width: root.roomy-compact-bar ? 108px : 78px;
+                            width: root.roomy-compact-bar ? 112px : 94px;
                             horizontal-stretch: 0;
                             model: [
                                 root.tr("逐项审批", root.english),
                                 root.tr("智能审批", root.english),
-                                root.tr("完全放行", root.english)
+                                root.tr("⚠️完全放行", root.english)
                             ];
                             current-index: root.permission-mode;
+                            danger: root.permission-mode == 2;
                             enabled: root.enabled;
                             selected(idx) => { root.set-permission-mode(idx); }
-                        }
-
-                        if root.show-full-auto-pill: VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            AiPill {
-                                text: root.tr("全权", root.english);
-                                tone: AppColors.danger;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            web-toggle:= Rectangle {
-                                preferred-width: root.show-web-label ? web-row.preferred-width + 14px : 30px;
-                                height: 30px;
-                                horizontal-stretch: 0;
-                                border-radius: 9px;
-                                border-width: 1px;
-                                border-color: root.web-search-enabled
-                                    ? AppColors.accent.with-alpha(0.38)
-                                    : AppColors.edge;
-                                background: root.web-search-enabled
-                                    ? (web-touch.has-hover ? AppColors.accent.with-alpha(0.20) : AppColors.accent.with-alpha(0.12))
-                                    : (web-touch.has-hover ? AppColors.soft : AppColors.field);
-                                animate background, border-color { duration: AppColors.motion ? 140ms : 0ms; }
-                                property <bool> hint-shown: false;
-                                property <int> hint-ticket: -1;
-                                web-row:= HorizontalBox {
-                                    x: root.show-web-label ? 7px : 8px;
-                                    width: parent.width - (root.show-web-label ? 14px : 16px);
-                                    height: parent.height;
-                                    padding: 0px;
-                                    spacing: 5px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        horizontal-stretch: 0;
-                                        Image {
-                                            width: 13px;
-                                            height: 13px;
-                                            source: @image-url("icons/globe.svg");
-                                            colorize: root.web-search-enabled ? AppColors.accent-ink : AppColors.muted;
-                                        }
-                                    }
-                                    if root.show-web-label: Text {
-                                        text: root.tr("联网", root.english);
-                                        font-size: 11.5px;
-                                        font-weight: root.web-search-enabled ? AppColors.bold-weight : 400;
-                                        color: root.web-search-enabled ? AppColors.accent-ink : AppColors.muted;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                accessible-role: switch;
-                                accessible-label: root.tr("联网搜索", root.english);
-                                accessible-checkable: true;
-                                accessible-checked: root.web-search-enabled;
-                                accessible-enabled: root.enabled;
-                                accessible-action-default => { if root.enabled { root.set-web-search(!root.web-search-enabled); } }
-                                web-touch:= TouchArea {
-                                    enabled: root.enabled;
-                                    changed has-hover => {
-                                        if !self.has-hover && web-toggle.hint-ticket == ToolHint.ticket {
-                                            ToolHint.clear();
-                                            web-toggle.hint-shown = false;
-                                        }
-                                    }
-                                    clicked => {
-                                        if web-toggle.hint-ticket == ToolHint.ticket {
-                                            ToolHint.clear();
-                                            web-toggle.hint-shown = false;
-                                        }
-                                        root.set-web-search(!root.web-search-enabled);
-                                    }
-                                }
-                                Timer {
-                                    interval: 450ms;
-                                    running: web-touch.has-hover && !web-touch.pressed && !web-toggle.hint-shown;
-                                    triggered => {
-                                        ToolHint.clear();
-                                        web-toggle.hint-ticket = ToolHint.ticket;
-                                        web-toggle.hint-shown = true;
-                                        ToolHint.anchor-x = web-touch.absolute-position.x;
-                                        ToolHint.anchor-y = web-touch.absolute-position.y;
-                                        ToolHint.anchor-width = web-toggle.width;
-                                        ToolHint.anchor-height = web-toggle.height;
-                                        ToolHint.text = root.tr(
-                                            root.web-search-enabled
-                                                ? "已开启联网搜索，允许模型检索公开网页"
-                                                : "已关闭联网搜索，点击开启",
-                                            root.english
-                                        );
-                                    }
-                                }
-                            }
                         }
 
                         Rectangle { background: transparent; horizontal-stretch: 1; }

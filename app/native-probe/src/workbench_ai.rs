@@ -7,7 +7,7 @@ use portcanvas_core::{
     ai::{
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
-        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
+        FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
         ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
         ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
@@ -457,7 +457,7 @@ struct State {
     toggled: HashSet<String>,
     drafts: HashSet<Id>,
     pending_titles: HashSet<Id>,
-    web_search_cancel: CancellationToken,
+    pending_full_permission: Option<Id>,
     tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
 
@@ -497,7 +497,7 @@ impl State {
             toggled: HashSet::new(),
             drafts,
             pending_titles: HashSet::new(),
-            web_search_cancel: CancellationToken::new(),
+            pending_full_permission: None,
             tool_previews: VecDeque::new(),
         })
     }
@@ -804,13 +804,14 @@ impl Controller {
         });
         on!(on_ai_confirm_model_switch, |c, ui, index| c
             .ui_action(&ui, c.apply_model_option(index)));
-        on!(on_ai_set_permission_mode, |c, ui, index| c.ui_action(
-            &ui,
-            c.update_session(|session, _| {
-                session.permission = permission(index);
-                Ok(())
-            })
-        ));
+        on!(on_ai_set_permission_mode, |c, ui, index| {
+            let result = c.request_permission(&ui, permission(index));
+            c.ui_action(&ui, result);
+        });
+        on!(on_ai_respond_permission_mode, |c, ui, accepted| {
+            let result = c.confirm_full_permission(accepted);
+            c.ui_action(&ui, result);
+        });
         on!(on_ai_set_reasoning_effort, |c, ui, level| c
             .ui_action(&ui, c.set_reasoning_effort(level)));
         on!(on_ai_open_diff, |c, ui, turn, path| {
@@ -825,8 +826,6 @@ impl Controller {
             c.start_revert_turn(&ui, &turn);
         });
         on!(on_ai_attach_files, |c, ui| c.attach_files(&ui));
-        on!(on_ai_set_web_search, |c, ui, enabled| c
-            .ui_action(&ui, c.set_web_search(enabled)));
         on!(on_ai_remove_attachment, |c, ui, id| {
             let mut state = c.state.lock().unwrap();
             if let Some(active) = state.active {
@@ -2121,7 +2120,7 @@ impl Controller {
                     .await?;
             }
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
-            let (history, web_search_enabled, effort, permission) = {
+            let (history, effort, permission) = {
                 let mut state = self.state.lock().unwrap();
                 let session = state.session(id).context("对话已关闭。")?;
                 let prompt = session.context_tokens();
@@ -2130,14 +2129,13 @@ impl Controller {
                 let permission = session.permission;
                 state.runs.get_mut(&id).context("对话已关闭。")?.meter =
                     Some(RoundMeter::new(prompt));
-                (history, state.config.web_search_enabled, effort, permission)
+                (history, effort, permission)
             };
             let specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
                 self.services.devices.connection_with_generation().is_ok(),
                 remote.is_some(),
                 !context.references.is_empty(),
-                web_search_enabled,
                 true,
             );
             let device = self.services.devices.connection_with_generation().ok().map(|(generation, connection)| {
@@ -2152,7 +2150,6 @@ impl Controller {
             let response = client.clone().with_runtime(RuntimeContext {
                 workspace: context.workspace.clone(),
                 permission,
-                web_enabled: web_search_enabled,
                 device,
             })
                 .stream_with_tool_frames(
@@ -2367,14 +2364,8 @@ impl Controller {
             }
             _ => None,
         };
-        let (permission, decision, web_cancel, file_tracker) = {
+        let (permission, decision, file_tracker) = {
             let mut state = self.state.lock().unwrap();
-            let web_cancel = if request.is_web() {
-                ensure!(state.config.web_search_enabled, "联网搜索已关闭。");
-                Some(state.web_search_cancel.clone())
-            } else {
-                None
-            };
             let permission = state.session(id).context("对话已关闭。")?.permission;
             let run = state.runs.get_mut(&id).context("对话已关闭。")?;
             ensure!(!cancel.is_cancelled(), "请求已停止。");
@@ -2396,7 +2387,6 @@ impl Controller {
             (
                 permission,
                 decision,
-                web_cancel,
                 Arc::clone(&run.file_tracker),
             )
         };
@@ -2405,7 +2395,6 @@ impl Controller {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-                _ = web_access_revoked(web_cancel.as_ref()) => anyhow::bail!("联网搜索已关闭。"),
                 decision = decision => decision.unwrap_or(false),
             }
         } else {
@@ -2416,11 +2405,10 @@ impl Controller {
             approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
             "工具请求已拒绝。"
         );
-        if let Some(web_cancel) = web_cancel {
+        if request.is_web() {
             return tokio::select! {
                 biased;
                 _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-                _ = web_cancel.cancelled() => anyhow::bail!("联网搜索已关闭。"),
                 result = request.execute_web(permission, approved) => result.map(WorkbenchOutput::text),
             };
         }
@@ -2636,19 +2624,46 @@ impl Controller {
         render_models(ui, &state.edit);
     }
 
-    fn set_web_search(&self, enabled: bool) -> Result<()> {
+    fn request_permission(&self, ui: &Workbench, next: Permission) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        if state.config.web_search_enabled != enabled {
-            let mut next = state.config.clone();
-            next.web_search_enabled = enabled;
-            self.services.ai_store.save_config(&next)?;
-            state.config = next;
-            if enabled {
-                state.web_search_cancel = CancellationToken::new();
-            } else {
-                state.web_search_cancel.cancel();
-            }
+        let id = state.active.context("尚未选择对话。")?;
+        let current = state.session(id).context("对话已关闭。")?.permission;
+        if current == next {
+            return Ok(());
         }
+        if next == Permission::Full {
+            ensure!(ui.get_dialog_kind() == 0, "请先关闭当前对话框。");
+            state.pending_full_permission = Some(id);
+            drop(state);
+            ui.set_dialog_title("开启完全放行？".into());
+            ui.set_dialog_message("本机 Shell 与跨目录写入或删除将自动执行。\n远端设备命令与 match_program 写入将免于确认。\n联网工具可访问本机与局域网服务，网页重定向也可能指向这些地址。".into());
+            ui.set_dialog_kind(23);
+            return Ok(());
+        }
+        self.save_permission(&mut state, id, next)
+    }
+
+    fn confirm_full_permission(&self, accepted: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let Some(id) = state.pending_full_permission.take() else { return Ok(()) };
+        if accepted && state.active == Some(id) {
+            self.save_permission(&mut state, id, Permission::Full)?;
+        }
+        Ok(())
+    }
+
+    fn save_permission(&self, state: &mut State, id: Id, permission: Permission) -> Result<()> {
+        let mut config = state.config.clone();
+        config.default_permission = permission;
+        self.services.ai_store.save_config(&config)?;
+        if let Err(error) = self.edit_session(state, id, |session, _| {
+            session.permission = permission;
+            Ok(())
+        }) {
+            self.services.ai_store.save_config(&state.config)?;
+            return Err(error);
+        }
+        state.config = config;
         Ok(())
     }
 
@@ -2674,7 +2689,6 @@ impl Controller {
             })
             .unwrap_or(0);
         ui.set_ai_configured(configured);
-        ui.set_ai_web_search_enabled(state.config.web_search_enabled);
         ui.set_ai_streaming(run.is_some());
         ui.set_ai_fetching_models(state.fetch.is_some());
         ui.set_ai_status(
@@ -2871,13 +2885,6 @@ impl Controller {
     }
 }
 
-async fn web_access_revoked(cancel: Option<&CancellationToken>) {
-    if let Some(cancel) = cancel {
-        cancel.cancelled().await;
-    } else {
-        std::future::pending::<()>().await;
-    }
-}
 
 fn preset_protocol(preset: usize, custom: Protocol) -> Protocol {
     if preset < CUSTOM_PRESET {
@@ -4398,21 +4405,21 @@ mod tests {
     }
 
     #[test]
-    fn web_access_toggle_persists_and_revokes_pending_work() -> Result<()> {
-        let controller = test_controller(&Config::default(), &[])?;
-        let original = controller.state.lock().unwrap().web_search_cancel.clone();
-        controller.set_web_search(false)?;
-        assert!(original.is_cancelled());
-        assert!(!controller.services.ai_store.config()?.web_search_enabled);
-        controller.set_web_search(true)?;
-        assert!(original.is_cancelled());
-        assert!(!controller
-            .state
-            .lock()
-            .unwrap()
-            .web_search_cancel
-            .is_cancelled());
-        assert!(controller.services.ai_store.config()?.web_search_enabled);
+    fn full_permission_requires_an_accepted_confirmation_for_the_same_session() -> Result<()> {
+        let config = test_channel();
+        let session = Session::new(&config);
+        let id = session.id;
+        let controller = test_controller(&config, &[session])?;
+        controller.confirm_full_permission(true)?;
+        assert_eq!(controller.state.lock().unwrap().session(id).unwrap().permission, Permission::Smart);
+        controller.state.lock().unwrap().pending_full_permission = Some(id);
+        controller.confirm_full_permission(false)?;
+        assert_eq!(controller.services.ai_store.config()?.default_permission, Permission::Smart);
+        controller.state.lock().unwrap().pending_full_permission = Some(id);
+        controller.confirm_full_permission(true)?;
+        let config = controller.services.ai_store.config()?;
+        assert_eq!(Session::new(&config).permission, Permission::Full);
+        assert_eq!(controller.services.ai_store.sessions()?[0].permission, Permission::Full);
         Ok(())
     }
 

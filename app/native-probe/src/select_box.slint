@@ -6,6 +6,7 @@ export component SelectBox inherits Rectangle {
     in property <bool> enabled:true;
     in property <bool> compact:false;
     in property <bool> controlled:false;
+    in property <bool> danger:false;
     out property <bool> has-focus:keys.has-focus;
     property <int> ticket:-1;
     property <int> delivery:SelectPopup.committed;
@@ -27,13 +28,13 @@ export component SelectBox inherits Rectangle {
         SelectPopup.serial+=1;root.ticket=SelectPopup.serial;SelectPopup.opened=true;
     }}
     min-width:0px;preferred-width:180px;preferred-height:root.compact?30px:36px;min-height:root.compact?30px:36px;vertical-stretch:0;
-    border-radius:10px;border-width:1px;border-color:AppColors.edge;
+    border-radius:10px;border-width:1px;border-color:root.danger?AppColors.danger.with-alpha(0.35):AppColors.edge;
     background:root.enabled?AppColors.field:AppColors.inset;forward-focus:keys;
     animate border-color,background {duration:AppColors.motion?160ms:0ms;}
     accessible-role:combobox;accessible-enabled:root.enabled;accessible-expandable:true;accessible-expanded:root.opened;
     accessible-value:root.current-index>=0&&root.current-index<root.model.length?root.model[root.current-index]:"";
     accessible-action-expand=>{root.show();}
-    Text {x:root.compact?10px:12px;width:parent.width - 42px;height:parent.height;text:root.current-index>=0&&root.current-index<root.model.length?root.model[root.current-index]:"";color:root.enabled?AppColors.ink:AppColors.muted;font-size:round((root.compact?11px:12px)/1phx)*1phx;vertical-alignment:center;overflow:elide;}
+    Text {x:root.compact?10px:12px;width:parent.width - 42px;height:parent.height;text:root.current-index>=0&&root.current-index<root.model.length?root.model[root.current-index]:"";color:root.enabled?(root.danger?AppColors.danger:AppColors.ink):AppColors.muted;font-size:round((root.compact?11px:12px)/1phx)*1phx;vertical-alignment:center;overflow:elide;}
     Image {x:parent.width - 28px;y:(parent.height - 16px)/2;width:16px;height:16px;source:@image-url("icons/chevron.svg");colorize:root.enabled?AppColors.muted:AppColors.muted.with-alpha(0.45);transform-rotation:root.opened?180deg:0deg;animate transform-rotation {duration:AppColors.motion?220ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{
         if event.text==Key.Return||event.text==" "{root.show();return accept;}

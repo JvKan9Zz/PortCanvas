@@ -167,14 +167,9 @@ pub struct Config {
     pub channels: Vec<Channel>,
     pub default_channel: Option<Uuid>,
     pub default_workspace: Option<PathBuf>,
-    #[serde(default = "default_true")]
-    pub web_search_enabled: bool,
+    pub default_permission: Permission,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for Config {
@@ -183,7 +178,7 @@ impl Default for Config {
             channels: Vec::new(),
             default_channel: None,
             default_workspace: None,
-            web_search_enabled: default_true(),
+            default_permission: Permission::default(),
             reasoning_effort: ReasoningEffort::default(),
         }
     }
@@ -304,7 +299,7 @@ impl Session {
             workspace: config.default_workspace.clone(),
             updated_at: chrono::Utc::now(),
             pinned: false,
-            permission: Permission::default(),
+            permission: config.default_permission,
             reasoning_effort: config.reasoning_effort,
             messages: Vec::new(),
             telemetry: super::Telemetry::default(),

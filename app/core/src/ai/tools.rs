@@ -285,7 +285,7 @@ impl ToolRequest {
         );
         match self {
             Self::WebSearch { query, max_results } => super::web::search(query, *max_results).await,
-            Self::FetchWebpage { url } => super::web::fetch(url).await,
+            Self::FetchWebpage { url } => super::web::fetch(url, permission.into()).await,
             _ => bail!("该工具不用于访问公开网页。"),
         }
     }
@@ -725,10 +725,9 @@ impl ToolSpec {
         connected: bool,
         remote_files: bool,
         references: bool,
-        web_search_enabled: bool,
         snapshots: bool,
     ) -> Vec<Self> {
-        let mut specs = Self::available(workspace, connected, remote_files, references, web_search_enabled);
+        let mut specs = Self::available(workspace, connected, remote_files, references);
         let string = |key| (key, "string", false);
         specs.extend([
             spec("list_saved_devices", "List saved device names and IDs and the active SSH connection status.", &[]),
@@ -826,7 +825,6 @@ impl ToolSpec {
         connected: bool,
         remote_files: bool,
         references: bool,
-        web_search_enabled: bool,
     ) -> Vec<Self> {
         let path = ("path", "string", true);
         let optional_path = ("path", "string", false);
@@ -839,13 +837,9 @@ impl ToolSpec {
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
             spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
+            spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
+            spec("fetch_webpage", "Read text from an HTTP or HTTPS webpage within the active permission mode. Returns the source URL and visible text.", &[("url", "string", true)]),
         ];
-        if web_search_enabled {
-            specs.extend([
-                spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
-                spec("fetch_webpage", "Read text from a public HTTP or HTTPS webpage. Returns the source URL and visible text.", &[("url", "string", true)]),
-            ]);
-        }
         if workspace {
             specs.extend([
                 spec(
