@@ -112,6 +112,15 @@ pub enum ToolRequest {
     DeleteWorkspaceFile {
         path: PathBuf,
     },
+    RunLocalCommand { command: String, cwd: Option<PathBuf>, timeout_seconds: Option<u64> },
+    ListLocalFiles { #[serde(default)] path: PathBuf },
+    ReadLocalFile { path: PathBuf, start_line: Option<usize>, lines: Option<usize> },
+    SearchLocalFiles { #[serde(default)] path: PathBuf, query: String },
+    CopyLocalPath { source: PathBuf, destination: PathBuf },
+    WriteLocalFile { path: PathBuf, content: String },
+    EditLocalFile { path: PathBuf, old: String, new: String },
+    DeleteLocalFile { path: PathBuf },
+    ReadSkill { name: String, reference: Option<PathBuf> },
     GetRemoteDeviceStatus,
     ListRemoteFiles {
         #[serde(default)]
@@ -257,6 +266,9 @@ impl ToolRequest {
             false
         };
         match self {
+            Self::RunLocalCommand { command, .. } => !super::local_exec::readonly(command),
+            Self::CopyLocalPath { .. } | Self::WriteLocalFile { .. } | Self::EditLocalFile { .. }
+            | Self::DeleteLocalFile { .. } => true,
             Self::RunTerminalCommand { .. }
             | Self::DeleteWorkspaceFile { .. }
             | Self::DeleteRemoteFile { .. } => true,
@@ -272,6 +284,56 @@ impl ToolRequest {
             } => remote_matches_match_program(path),
             _ => false,
         }
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::RunLocalCommand { .. } | Self::ListLocalFiles { .. } |
+            Self::ReadLocalFile { .. } | Self::SearchLocalFiles { .. } | Self::CopyLocalPath { .. } |
+            Self::WriteLocalFile { .. } | Self::EditLocalFile { .. } | Self::DeleteLocalFile { .. } |
+            Self::ReadSkill { .. })
+    }
+
+    pub fn local_edit_preview(&self, context: &ToolContext) -> Result<Option<String>> {
+        use super::local_exec::{self, FileAction};
+        let action = match self {
+            Self::CopyLocalPath { source, destination } => FileAction::Copy(source, destination),
+            Self::WriteLocalFile { path, content } => FileAction::Write(path, content),
+            Self::EditLocalFile { path, old, new } => FileAction::Edit(path, old, new),
+            Self::DeleteLocalFile { path } => FileAction::Delete(path),
+            _ => return Ok(None),
+        };
+        local_exec::edit_preview(&context.diagnostics, context.workspace.as_deref(), action).map(Some)
+    }
+
+    pub async fn execute_local(
+        &self,
+        context: &ToolContext,
+        skills: &super::Skills,
+        permission: Permission,
+        approved: bool,
+        tracker: &std::sync::Mutex<TurnFileTracker>,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        use super::local_exec::{self, FileAction};
+        ensure!(approved || self.approval(permission) == Approval::Automatic, "此工具须经批准后执行。");
+        ensure!(!cancel.is_cancelled(), "请求已停止。");
+        let base = context.workspace.as_deref();
+        let action = match self {
+            Self::RunLocalCommand { command, cwd, timeout_seconds } => {
+                return local_exec::run(&context.diagnostics, base, command, cwd.as_deref(),
+                    *timeout_seconds, cancel, tracker).await;
+            }
+            Self::ReadSkill { name, reference } => return skills.read(name, reference.as_deref()),
+            Self::ListLocalFiles { path } => FileAction::List(path),
+            Self::ReadLocalFile { path, start_line, lines } => FileAction::Read(path, *start_line, *lines),
+            Self::SearchLocalFiles { path, query } => FileAction::Search(path, query),
+            Self::CopyLocalPath { source, destination } => FileAction::Copy(source, destination),
+            Self::WriteLocalFile { path, content } => FileAction::Write(path, content),
+            Self::EditLocalFile { path, old, new } => FileAction::Edit(path, old, new),
+            Self::DeleteLocalFile { path } => FileAction::Delete(path),
+            _ => bail!("该工具不属于本机工具集。"),
+        };
+        local_exec::file_action(&context.diagnostics, base, action, Some(&mut tracker.lock().unwrap()))
     }
 
     pub fn is_web(&self) -> bool {
@@ -372,6 +434,13 @@ impl ToolRequest {
 
     pub fn target(&self) -> String {
         let value = match self {
+            Self::RunLocalCommand { command, cwd, .. } => format!("{}\n{}", redact(command), cwd.as_deref().map_or_else(
+                || "Current local workspace".to_string(), |path| redact(&path.display().to_string()))),
+            Self::ListLocalFiles { path } | Self::ReadLocalFile { path, .. } |
+            Self::SearchLocalFiles { path, .. } | Self::WriteLocalFile { path, .. } |
+            Self::EditLocalFile { path, .. } | Self::DeleteLocalFile { path } => redact(&path.display().to_string()),
+            Self::CopyLocalPath { source, destination } => redact(&format!("{} → {}",source.display(),destination.display())),
+            Self::ReadSkill { name, .. } => redact(name),
             Self::ListAppFiles { root, path }
             | Self::ReadAppFile { root, path, .. }
             | Self::SearchAppFiles { root, path, .. } => {
@@ -555,7 +624,15 @@ impl ToolContext {
 
     pub fn revert_file_changes(&self, changes: &[super::FileChange]) -> Result<()> {
         revert_with(changes, |path, allow_missing| {
-            self.writable(path, allow_missing)
+            if let Some(local) = path.to_str().and_then(|s| s.strip_prefix("local:")) {
+                let path = Path::new(local);
+                ensure!(path.is_absolute(), "撤销需要本机绝对路径。");
+                let absolute = super::local_exec::resolve(path, None, allow_missing)?;
+                ensure!(!self.diagnostics.is_protected(&absolute), "不能修改应用保护目录。");
+                Ok(absolute)
+            } else {
+                self.writable(path, allow_missing)
+            }
         })
     }
 
@@ -837,6 +914,15 @@ impl ToolSpec {
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
             spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
+            spec("run_local_command", "Run one supported local command with literal arguments. Supports pwd, ls, cat, literal rg query path, supported executable version checks, and approved copy or delete. Use file tools for other edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
+            spec("list_local_files", "List a local directory. Absolute paths can address another workspace.", &[optional_path]),
+            spec("read_local_file", "Read redacted UTF-8 lines in a local file.", &[path, start, lines]),
+            spec("search_local_files", "Search ordinary local text files for a literal query.", &[query, optional_path]),
+            spec("copy_local_path", "Copy one ordinary UTF-8 file and track it for undo.", &[("source", "string", true), ("destination", "string", true)]),
+            spec("write_local_file", "Write an ordinary UTF-8 file under an existing directory.", &[path, ("content", "string", true)]),
+            spec("edit_local_file", "Replace a unique exact string in one ordinary UTF-8 file.", &[path, ("old", "string", true), ("new", "string", true)]),
+            spec("delete_local_file", "Delete a single ordinary UTF-8 file, retaining an undo snapshot.", &[path]),
+            spec("read_skill", "Read the enabled skill named in the runtime manifest or a file under its references directory.", &[("name", "string", true), ("reference", "string", false)]),
             spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
             spec("fetch_webpage", "Read text from an HTTP or HTTPS webpage within the active permission mode. Returns the source URL and visible text.", &[("url", "string", true)]),
         ];

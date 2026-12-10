@@ -234,7 +234,7 @@ pub(crate) fn strip_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     return path.strip_prefix(root).ok();
 }
 
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -289,7 +289,7 @@ fn sensitive(path: &Path) -> bool {
     })
 }
 
-fn ensure_readable(path: &Path) -> Result<()> {
+pub(crate) fn ensure_readable(path: &Path) -> Result<()> {
     ensure!(!sensitive(path), "不能读取敏感凭据文件。");
     Ok(())
 }

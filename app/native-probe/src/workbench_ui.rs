@@ -18,7 +18,7 @@ slint::slint! {
     import {BackgroundSettings,BackgroundCropView} from "background_view.slint";
     import {DeclarativeView,DeclBlock,DeclControl,DeclButton,DeclKpi,DeclTask,DeclTaskAction} from "declarative_view.slint";
     import {MonitorView,MonitorKpi,CoreRow,StorageRow,NetRow,FactRow} from "monitor_view.slint";
-    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
+    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem,AiSkillRow} from "ai_view.slint";
     import {PluginsView,PluginCard} from "plugins_view.slint";
     import {FilesView,FileRow,FileArea} from "files_view.slint";
     import {ActionButton,ActionButton as Button,AppColors} from "action_button.slint";
@@ -230,6 +230,12 @@ slint::slint! {
         in property <bool> ai-configured:false;
         in-out property <bool> ai-sidebar-open:true;
         in-out property <bool> ai-config-open:false;
+        changed ai-config-open => { if root.ai-config-open { root.ai-refresh-skills(); } }
+        in property <[AiSkillRow]> ai-skill-rows;
+        in property <int> ai-skill-count;
+        callback ai-refresh-skills();
+        callback ai-add-skill-directory();
+        callback ai-skill-action(string,int,bool);
         in property <bool> ai-streaming:false;
         in property <bool> ai-fetching-models:false;
         in property <string> ai-status;
@@ -947,6 +953,10 @@ slint::slint! {
                         default-workspace:root.ai-default-workspace;session-workspace:root.ai-session-workspace;
                         config-message:root.ai-config-message;config-error:root.ai-config-error;
                         edit-is-default:root.ai-edit-is-default;can-delete-channel:root.ai-can-delete-channel;
+                        skill-rows:root.ai-skill-rows;skill-count:root.ai-skill-count;
+                        refresh-skills=>{root.ai-refresh-skills();}
+                        add-skill-directory=>{root.ai-add-skill-directory();}
+                        skill-action(path,kind,enabled)=>{root.ai-skill-action(path,kind,enabled);}
                         tr(s,e)=>{return root.tr(s,e);}
                         close=>{root.ai-config-open=false;}
                         preset-changed(i)=>{root.ai-preset-changed(i);}protocol-changed(i)=>{root.ai-protocol-changed(i);}

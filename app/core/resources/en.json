@@ -1,6 +1,9 @@
 {
   " · 已自动清理 {n} 份": " · {n} logs automatically removed",
   " · 有缺失": " · Incomplete",
+  "Skills 与规则目录": "Skills and project rules",
+  "添加技能目录": "Add skill directory",
+  "移除目录": "Remove directory",
   "0 份记录": "0 records",
   "128线程下载器": "128-Thread Downloader",
   "AI 工作中，回车可排队发送（Shift+Enter 换行）…": "AI is working — press Enter to queue (Shift+Enter for newline)...",

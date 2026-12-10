@@ -327,6 +327,8 @@ async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<(
         let client = client.clone().with_runtime(RuntimeContext {
             workspace: Some(std::path::PathBuf::from("/workspace")),
             permission: Permission::Smart,
+            skills: Vec::new(),
+            project_rules: None,
             device: Some(RuntimeDevice {
                 name: "controller".into(),
                 address: "device.example:22".into(),

@@ -1,6 +1,6 @@
 use crate::workbench_ui::{
     AiAttachmentItem, AiChannelTab, AiDiffLineItem, AiFeedItem, AiFetchedModelItem,
-    AiFileChangeItem, AiQueuedItem, AiSessionItem, Workbench,
+    AiFileChangeItem, AiQueuedItem, AiSessionItem, AiSkillRow, Workbench,
 };
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
@@ -8,7 +8,7 @@ use portcanvas_core::{
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
-        ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
+        ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
         ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
@@ -744,6 +744,33 @@ impl Controller {
         });
         on!(on_ai_delete_session, |c, ui, id| c
             .ui_action(&ui, c.delete_session(&ui, &id)));
+        on!(on_ai_refresh_skills, |c, ui| c.refresh_skills(&ui));
+        on!(on_ai_add_skill_directory, |c, ui| {
+            let workspace = c.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
+            if let Some(folder) = pick_folder(workspace.as_deref()) {
+                c.config_action(&ui, c.update_skills(|settings| {
+                    if !settings.extra_directories.contains(&folder) {
+                        settings.extra_directories.push(folder);
+                    }
+                }));
+                c.refresh_skills(&ui);
+            }
+        });
+        on!(on_ai_skill_action, |c, ui, path, kind, enabled| {
+            let path = PathBuf::from(path.as_str());
+            c.config_action(&ui, c.update_skills(|settings| match kind {
+                0 if enabled => { settings.disabled_directories.remove(&path); }
+                0 => { settings.disabled_directories.insert(path); }
+                1 if enabled => { settings.disabled_skills.remove(&path); }
+                1 => { settings.disabled_skills.insert(path); }
+                _ => { settings.extra_directories.retain(|entry| {
+                    entry != &path && !std::fs::canonicalize(entry).is_ok_and(|entry| {
+                        std::fs::canonicalize(&path).is_ok_and(|path| path == entry)
+                    })
+                }); }
+            }));
+            c.refresh_skills(&ui);
+        });
         on!(on_ai_pick_session_workspace, |c, ui| {
             let result = c.pick_session_workspace();
             c.config_action(&ui, result);
@@ -920,6 +947,41 @@ impl Controller {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|job| !job.is_finished());
         jobs.push(self.runtime.spawn(job));
+    }
+
+    fn skills(&self, workspace: Option<&Path>) -> Skills {
+        let settings = self.state.lock().unwrap().config.skills.clone();
+        let data = self.services.profiles.lock().unwrap().directory.clone();
+        Skills::discover(&data, workspace, &settings)
+    }
+
+    fn update_skills(&self, edit: impl FnOnce(&mut portcanvas_core::ai::SkillSettings)) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut config = state.config.clone();
+        edit(&mut config.skills);
+        self.services.ai_store.save_config(&config)?;
+        state.config = config;
+        Ok(())
+    }
+
+    fn refresh_skills(&self, ui: &Workbench) {
+        let workspace = self.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
+        let catalog = self.skills(workspace.as_deref());
+        ui.set_ai_skill_count(catalog.entries.len() as i32);
+        let rows = catalog.directories.into_iter().map(|directory| AiSkillRow {
+            label: directory.path.to_string_lossy().as_ref().into(),
+            path: directory.path.to_string_lossy().as_ref().into(),
+            directory: true,
+            removable: directory.removable,
+            active: directory.enabled,
+        }).chain(catalog.entries.into_iter().map(|skill| AiSkillRow {
+            label: skill.name.into(),
+            path: skill.file.to_string_lossy().as_ref().into(),
+            directory: false,
+            removable: false,
+            active: skill.enabled,
+        })).collect::<Vec<_>>();
+        ui.set_ai_skill_rows(ModelRc::new(VecModel::from(rows)));
     }
 
     fn config_action(&self, ui: &Workbench, result: Result<()>) {
@@ -1390,7 +1452,9 @@ impl Controller {
         let has_local = changes_vec
             .iter()
             .any(|change| !change.reverted && !change.remote);
-        let workspace_check = if has_local {
+        let has_workspace_changes = changes_vec.iter()
+            .any(|change| !change.reverted && !change.remote && !change.path.starts_with("local:"));
+        let workspace_check = if has_workspace_changes {
             let state = self.state.lock().unwrap();
             state
                 .session(id)
@@ -1502,7 +1566,8 @@ impl Controller {
             unreachable!("turn_changes validates the assistant message");
         };
         ensure!(
-            current.is_some() && &current == file_change_workspace,
+            changes.iter().all(|change| change.reverted || change.path.starts_with("local:"))
+                || (current.is_some() && &current == file_change_workspace),
             "请切回本轮修改时使用的工作区再撤销。"
         );
         let context = ToolContext {
@@ -2146,11 +2211,14 @@ impl Controller {
                     .map(|folder| folder.root().to_owned()));
                 RuntimeDevice { name: connection.profile.name.clone(), address: connection.profile.address(), directory }
             });
+            let skills = self.skills(context.workspace.as_deref());
             self.append(id, Message::assistant("", ""))?;
             let response = client.clone().with_runtime(RuntimeContext {
                 workspace: context.workspace.clone(),
                 permission,
                 device,
+                skills: skills.manifest(),
+                project_rules: skills.rules,
             })
                 .stream_with_tool_frames(
                     channel,
@@ -2376,10 +2444,17 @@ impl Controller {
                 } else {
                     (None, None)
                 };
+            let details = if decision.is_some() {
+                request.local_edit_preview(context)?
+                    .map(|diff| format!("{target}\n{diff}"))
+                    .unwrap_or_else(|| target.to_owned())
+            } else {
+                target.to_owned()
+            };
             run.tool = Some(Pending {
                 id: Id::new_v4(),
                 name: name.to_owned(),
-                target: target.to_owned(),
+                target: details,
                 terminal_approval,
                 high_risk: effective_high_risk,
                 response,
@@ -2405,6 +2480,17 @@ impl Controller {
             approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
             "工具请求已拒绝。"
         );
+        if request.is_local() {
+            let mut local = context.clone();
+            local.diagnostics = self.services.ai_diagnostics()?;
+            let skills = if matches!(request, ToolRequest::ReadSkill { .. }) {
+                self.skills(local.workspace.as_deref())
+            } else {
+                Skills::default()
+            };
+            return request.execute_local(&local, &skills, permission, approved, &file_tracker, cancel)
+                .await.map(WorkbenchOutput::text);
+        }
         if request.is_web() {
             return tokio::select! {
                 biased;

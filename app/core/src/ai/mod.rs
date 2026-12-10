@@ -3,6 +3,8 @@ mod context;
 mod diagnostics;
 mod diff;
 mod remote;
+mod local_exec;
+mod skills;
 mod store;
 mod tools;
 mod web;
@@ -23,6 +25,7 @@ pub use remote::{
     is_forbidden_linux_system_path, is_remote_match_program, resolve_remote_path,
     revert_remote_changes, RemoteFolder,
 };
+pub use skills::{SkillSettings, Skills};
 pub use store::{
     Channel, Config, Message, Permission, Protocol, ReasoningEffort, Session, Store, PRESETS,
 };

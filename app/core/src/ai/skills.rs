@@ -1,0 +1,249 @@
+//! Discover metadata only. The model requests the body or a reference explicitly.
+use super::{local_exec, redact};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SkillSettings {
+    pub extra_directories: Vec<PathBuf>,
+    pub disabled_directories: BTreeSet<PathBuf>,
+    pub disabled_skills: BTreeSet<PathBuf>,
+}
+
+#[derive(Clone)]
+pub struct SkillDirectory {
+    pub path: PathBuf,
+    pub removable: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone)]
+pub struct SkillEntry {
+    pub name: String,
+    pub description: String,
+    pub file: PathBuf,
+    pub enabled: bool,
+}
+
+#[derive(Default)]
+pub struct Skills {
+    pub directories: Vec<SkillDirectory>,
+    pub entries: Vec<SkillEntry>,
+    pub rules: Option<(PathBuf, String)>,
+}
+
+fn read_bounded(path: &Path, limit: usize) -> Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && !super::diagnostics::is_link(&meta),
+        "请选择普通技能文件。"
+    );
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "技能文件超过可读取上限。");
+    Ok(redact(&String::from_utf8(bytes)?))
+}
+
+fn metadata(text: &str) -> Option<(String, String)> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    (lines.next()?.trim() == "---").then_some(())?;
+    let (mut name, mut description) = (None, None);
+    for line in lines.take(64) {
+        if line.trim() == "---" {
+            let name: String = name?;
+            let description: String = description.unwrap_or_default();
+            return Some((name, description));
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim().trim_matches(['\'', '"']);
+            if key == "name" && !value.is_empty() {
+                name = Some(value.chars().take(80).collect());
+            }
+            if key == "description" {
+                description = Some(value.chars().take(240).collect());
+            }
+        }
+    }
+    None
+}
+
+impl Skills {
+    pub fn discover(data: &Path, workspace: Option<&Path>, settings: &SkillSettings) -> Self {
+        let mut roots = Vec::new();
+        let mut rules = None;
+        if let Some(workspace) = workspace {
+            roots.extend([
+                workspace.join(".agents/skills"),
+                workspace.join(".claude/skills"),
+            ]);
+            if let Ok(file) = local_exec::resolve(&workspace.join("AGENTS.md"), None, false) {
+                if let Ok(contents) = read_bounded(&file, 128 * 1024) {
+                    rules = Some((file, contents.chars().take(4_000).collect()));
+                }
+            }
+        }
+        roots.push(data.join("skills"));
+        if let Some(home) = local_exec::home() {
+            roots.extend([
+                home.join(".gemini/config/skills"),
+                home.join(".agents/skills"),
+                home.join(".claude/skills"),
+            ]);
+        }
+        let defaults: HashSet<_> = roots.iter().cloned().collect();
+        roots.extend(settings.extra_directories.iter().cloned());
+        let mut seen = HashSet::new();
+        let mut result = Self {
+            rules,
+            ..Self::default()
+        };
+        for directory in roots {
+            let removable = !defaults.contains(&directory);
+            let Ok(path) = local_exec::resolve(&directory, None, false) else {
+                if removable && seen.insert(directory.clone()) {
+                    result.directories.push(SkillDirectory {
+                        path: directory,
+                        removable,
+                        enabled: false,
+                    });
+                }
+                continue;
+            };
+            if !path.is_dir() || !seen.insert(path.clone()) {
+                continue;
+            }
+            let enabled = !settings.disabled_directories.contains(&path);
+            result.directories.push(SkillDirectory {
+                path: path.clone(),
+                removable,
+                enabled,
+            });
+            let mut files = vec![path.join("SKILL.md")];
+            if let Ok(children) = fs::read_dir(&path) {
+                files.extend(
+                    children
+                        .flatten()
+                        .take(200)
+                        .map(|child| child.path().join("SKILL.md")),
+                );
+            }
+            files.sort();
+            for file in files {
+                let Ok(file) = local_exec::resolve(&file, None, false) else {
+                    continue;
+                };
+                let Ok(handle) = fs::File::open(&file) else {
+                    continue;
+                };
+                let mut header = Vec::new();
+                if handle.take(8192).read_to_end(&mut header).is_err() {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&header);
+                if let Some((name, description)) = metadata(&text) {
+                    result.entries.push(SkillEntry {
+                        name,
+                        description,
+                        enabled: enabled && !settings.disabled_skills.contains(&file),
+                        file,
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    pub fn manifest(&self) -> Vec<String> {
+        let mut names = HashSet::new();
+        self.entries
+            .iter()
+            .filter(|entry| entry.enabled && names.insert(entry.name.clone()))
+            .take(40)
+            .map(|entry| {
+                format!(
+                    "{} — {} ({})",
+                    entry.name,
+                    entry.description,
+                    entry.file.display()
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn read(&self, name: &str, reference: Option<&Path>) -> Result<String> {
+        let skill = self
+            .entries
+            .iter()
+            .find(|entry| entry.enabled && entry.name == name)
+            .context("未找到已启用的技能。")?;
+        let Some(reference) = reference else {
+            return read_bounded(&skill.file, 128 * 1024);
+        };
+        ensure!(
+            reference == Path::new("SKILL.md")
+                || (reference.starts_with("references")
+                    && reference
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_)))),
+            "只可读取技能正文或 references 子目录。"
+        );
+        let target = skill
+            .file
+            .parent()
+            .context("技能目录缺失。")?
+            .join(reference);
+        read_bounded(&local_exec::resolve(&target, None, false)?, 128 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discovers_metadata_and_reads_only_enabled_scoped_skills() -> Result<()> {
+        let root =
+            tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated root")?)?;
+        let skill = root.path().join("skills").join("example");
+        fs::create_dir_all(skill.join("references"))?;
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: local-test-example\ndescription: compact metadata\n---\nFull content",
+        )?;
+        fs::write(skill.join("references").join("sample.md"), "Reference text")?;
+        fs::write(root.path().join("AGENTS.md"), "Project rules")?;
+        let found = Skills::discover(root.path(), Some(root.path()), &SkillSettings::default());
+        assert!(found
+            .manifest()
+            .iter()
+            .any(|line| line.contains("compact metadata") && !line.contains("Full content")));
+        assert_eq!(found.rules.unwrap().1, "Project rules");
+        let found = Skills::discover(root.path(), None, &SkillSettings::default());
+        assert_eq!(
+            found.read(
+                "local-test-example",
+                Some(Path::new("references/sample.md"))
+            )?,
+            "Reference text"
+        );
+        assert!(found
+            .read("local-test-example", Some(Path::new("../AGENTS.md")))
+            .is_err());
+        let mut settings = SkillSettings::default();
+        settings
+            .disabled_skills
+            .insert(dunce::canonicalize(skill.join("SKILL.md"))?);
+        assert!(Skills::discover(root.path(), None, &settings)
+            .read("local-test-example", None)
+            .is_err());
+        Ok(())
+    }
+}
