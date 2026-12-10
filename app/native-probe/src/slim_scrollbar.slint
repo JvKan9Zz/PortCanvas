@@ -1,0 +1,106 @@
+import {ScrollView, ListView} from "std-widgets.slint";
+import {AppColors} from "action_button.slint";
+
+export component SlimScrollbar inherits Rectangle {
+    in property <length> extent;
+    in property <length> page;
+    in property <length> offset;
+    in property <bool> enabled: true;
+    callback moved(length);
+    property <length> limit: max(0px, root.extent - root.page);
+    property <length> thumb-height: min(root.height, max(28px, root.height * root.page / max(1px, root.extent)));
+    property <length> travel: max(0px, root.height - root.thumb-height);
+    property <length> thumb-y: root.travel * clamp(root.offset / max(1px, root.limit), 0, 1);
+    property <length> grip: 0px;
+    property <bool> dragging: false;
+    width: 12px;
+    visible: root.limit > 0px && root.page > 0px && root.height > 0px;
+    background: transparent;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: AppColors.english ? "Vertical scroll position" : "竖向滚动位置";
+    accessible-enabled: root.enabled;
+    accessible-value: root.offset / 1px;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.limit / 1px;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-offset(root.offset + 24px); }
+    accessible-action-decrement => { root.set-offset(root.offset - 24px); }
+    accessible-action-set-value(value) => {
+        if value.is-float() { root.set-offset(value.to-float() * 1px); }
+    }
+
+    function set-offset(value: length) {
+        if root.enabled { root.moved(clamp(value, 0px, root.limit)); }
+    }
+    Rectangle {
+        x: parent.width - self.width - 1px;
+        y: root.thumb-y;
+        width: hit.has-hover || root.dragging || keys.has-focus ? 8px : 6px;
+        height: root.thumb-height;
+        border-radius: min(self.height, self.width) / 2;
+        background: AppColors.high-contrast ? AppColors.ink
+            : AppColors.effective-dark
+                ? rgba(214, 232, 253, hit.has-hover || root.dragging || keys.has-focus ? 0.68 : 0.30)
+                : rgba(44, 63, 92, hit.has-hover || root.dragging || keys.has-focus ? 0.66 : 0.27);
+        animate width, background { duration: AppColors.motion ? 120ms : 0ms; }
+    }
+    keys := FocusScope {
+        enabled: root.enabled && root.visible;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow { root.set-offset(root.offset - 24px); return accept; }
+            if event.text == Key.DownArrow { root.set-offset(root.offset + 24px); return accept; }
+            if event.text == Key.PageUp { root.set-offset(root.offset - root.page); return accept; }
+            if event.text == Key.PageDown { root.set-offset(root.offset + root.page); return accept; }
+            if event.text == Key.Home { root.set-offset(0px); return accept; }
+            if event.text == Key.End { root.set-offset(root.limit); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                keys.focus();
+                root.dragging = self.mouse-y >= root.thumb-y && self.mouse-y < root.thumb-y + root.thumb-height;
+                if root.dragging { root.grip = self.mouse-y - root.thumb-y; }
+                else { root.set-offset(root.offset + (self.mouse-y < root.thumb-y ? -root.page : root.page)); }
+            }
+        }
+        changed pressed => { if !self.pressed { root.dragging = false; } }
+        moved => {
+            if root.dragging && root.travel > 0px {
+                root.set-offset(root.limit * ((self.mouse-y - root.grip) / root.travel));
+            }
+        }
+    }
+}
+
+// The scrollbar is a sibling of the scrolling surface and remains fixed while content moves.
+export component SlimScrollView inherits Rectangle {
+    in-out property <length> viewport-x <=> scroll.viewport-x;
+    in-out property <length> viewport-y <=> scroll.viewport-y;
+    in-out property <length> viewport-width <=> scroll.viewport-width;
+    in-out property <length> viewport-height <=> scroll.viewport-height;
+    out property <length> visible-width: scroll.visible-width;
+    out property <length> visible-height: scroll.visible-height;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+    out property <bool> vertical-overflow: root.viewport-height > root.visible-height;
+    scroll := ScrollView {
+        width: parent.width;
+        height: parent.height;
+        horizontal-scrollbar-policy: root.horizontal-scrollbar-policy;
+        vertical-scrollbar-policy: always-off;
+        @children
+    }
+    SlimScrollbar {
+        x: parent.width - self.width;
+        height: scroll.visible-height;
+        extent: scroll.viewport-height;
+        page: scroll.visible-height;
+        offset: -scroll.viewport-y;
+        moved(position) => { scroll.viewport-y = -position; }
+    }
+}

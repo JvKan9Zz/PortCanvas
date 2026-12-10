@@ -1,3 +1,4 @@
+import {SlimScrollView} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
 import {ContextMenu} from "context_menu.slint";
@@ -480,7 +481,7 @@ component AiChannelForm inherits VerticalBox {
                 color: AppColors.muted;
                 horizontal-alignment: center;
             }
-            if root.fetched-models.length > 0: ScrollView {
+            if root.fetched-models.length > 0: SlimScrollView {
                 height: min(160px, models-list.preferred-height);
                 viewport-width: self.visible-width;
                 viewport-height: models-list.preferred-height;
@@ -3362,7 +3363,7 @@ export component AiView inherits Rectangle {
                     }
                 }
 
-                ScrollView {
+                SlimScrollView {
                     vertical-stretch: 1;
                     viewport-width: self.visible-width;
                     viewport-height: session-list.preferred-height;
@@ -3946,10 +3947,20 @@ export component AiView inherits Rectangle {
                     }
 
                     // Multi-line input
-                    Rectangle {
-                        height: min(124px, max(48px, composer-input.preferred-height + 14px));
+                    composer-panel := Rectangle {
+                        property <bool> overflow: composer-measure.preferred-height + 14px > 124px;
+                        height: min(124px, max(48px, composer-measure.preferred-height + 14px));
                         vertical-stretch: 0;
                         background: transparent;
+                        composer-measure := TextInput {
+                            visible: false;
+                            enabled: false;
+                            width: max(0px, parent.width - 8px);
+                            text: root.draft;
+                            wrap: word-wrap;
+                            single-line: false;
+                            font-size: 13px;
+                        }
                         if root.draft == "" && composer-input.preedit-text == "": Text {
                             x: 4px;
                             y: 7px;
@@ -3961,7 +3972,7 @@ export component AiView inherits Rectangle {
                             color: AppColors.muted;
                             wrap: word-wrap;
                         }
-                        composer-scroll:= ScrollView {
+                        composer-scroll:= SlimScrollView {
                             x: 4px;
                             y: 3px;
                             width: parent.width - 8px;
@@ -4004,7 +4015,7 @@ export component AiView inherits Rectangle {
                                     changed focus-ticket => { self.focus(); }
                                     x: 0px;
                                     y: 4px;
-                                    width: parent.width;
+                                    width: max(0px, parent.width - (composer-panel.overflow ? 10px : 0px));
                                     height: parent.height - 8px;
                                     text <=> root.draft;
                                     enabled: root.enabled;

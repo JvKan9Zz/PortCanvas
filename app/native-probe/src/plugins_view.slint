@@ -1,3 +1,4 @@
+import {SlimScrollView} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
 import {SegmentedChoice} from "settings_controls.slint";
@@ -411,7 +412,7 @@ export component PluginsView inherits VerticalBox {
         }
     }
 
-    if root.items.length > 0: ScrollView {
+    if root.items.length > 0: SlimScrollView {
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, grid-host.preferred-height);
         vertical-scrollbar-policy: always-off;

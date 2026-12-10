@@ -1,3 +1,4 @@
+import {SlimScrollbar} from "slim_scrollbar.slint";
 import {ScrollView,ListView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActionButton as Button,ActivityIndicator,AppColors} from "action_button.slint";
 import {DesktopTool} from "desktop_tool.slint";
@@ -67,6 +68,7 @@ export component TerminalView inherits Rectangle {
     in property <int> cursor-row;
     in property <bool> cursor-visible:true;
     in property <int> history-lines;
+    in property <int> history-offset;
         in property <string> phase;
     in property <string> status;in property <string> info;
     property <bool> horizontal-lines:true;
@@ -347,6 +349,18 @@ export component TerminalView inherits Rectangle {
             }
         }
     }
+    }
+    SlimScrollbar {
+        x: parent.width - self.width - 2px;
+        y: 2px;
+        height: max(0px, parent.height - (root.horizontal-lines ? 20px : 4px));
+        enabled: root.enabled;
+        extent: (root.history-lines + grid.rows) * 1px;
+        page: grid.rows * 1px;
+        offset: (root.history-lines - root.history-offset) * 1px;
+        moved(position) => {
+            root.scroll(root.history-lines - root.history-offset - round(position / 1px));
+        }
     }
     horizontal-track:=Rectangle {
         visible:root.horizontal-lines;x:8px;y:parent.height - 11px;width:parent.width - 16px;height:6px;

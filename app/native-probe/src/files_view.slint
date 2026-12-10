@@ -1,3 +1,4 @@
+import {SlimScrollbar} from "slim_scrollbar.slint";
 import {SplitHandle} from "split_handle.slint";
 import {CheckBox} from "check_box.slint";
 import {DesktopTool} from "desktop_tool.slint";
@@ -93,6 +94,10 @@ export component FilePane inherits Rectangle {
                 }
             }
         }
+        SlimScrollbar {x:parent.width - self.width - 1px;y:1px;height:list.visible-height;
+            enabled:root.enabled;extent:list.viewport-height;page:list.visible-height;
+            offset:-list.viewport-y;moved(value)=>{list.viewport-y=-value;}}
+
     }
     Rectangle {height:max(32px,footer.preferred-height + 12px);vertical-stretch:0;background:transparent;
         footer:=Text {x:12px;y:6px;width:parent.width - 24px;height:parent.height - 12px;text:root.message;color:AppColors.muted;font-size:11px;wrap:word-wrap;vertical-alignment:center;}

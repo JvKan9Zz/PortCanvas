@@ -5,6 +5,7 @@ slint::slint! {
     import {SelectPopup,SelectPopupHost} from "select_popup.slint";
     import {ContextMenu,ContextMenuHost} from "context_menu.slint";
     import {ToolHint,ToolHintHost} from "tool_hint.slint";
+    import {SlimScrollView} from "slim_scrollbar.slint";
     import {ScrollView,ListView,TextEdit,VerticalBox,HorizontalBox,Palette,AboutSlint} from "std-widgets.slint";
     import {FormInput as LineEdit} from "form_input.slint";
     import {TerminalView,TerminalRenameBody,TerminalCell,TerminalTab,CompletionRow} from "terminal_view.slint";
@@ -38,6 +39,7 @@ slint::slint! {
         changed quick-open=>{if root.quick-open{quick-view.focus-first();}else{main-focus.focus();}}
         changed quick-phase=>{if root.quick-phase==0&&!root.quick-open{main-focus.focus();}}
         in property <int> terminal-history-lines;
+        in property <int> terminal-history-offset;
         in property <string> app-version;
         title:"PortCanvas · v"+root.app-version;
         icon:@image-url("../assets/portcanvas.png");
@@ -909,7 +911,7 @@ slint::slint! {
                 cursor-column:root.terminal-cursor-column;cursor-row:root.terminal-cursor-row;cursor-visible:root.terminal-cursor-visible;
                 phase:root.terminal-phase;status:root.terminal-status;info:root.terminal-information;error:root.terminal-error;log-status:root.terminal-log-status;log-error:root.terminal-log-error;
                 connected:root.connected;busy:root.terminal-busy;loading:root.terminal-loading;drawer-visible:root.terminal-visible;sending:root.terminal-sending;enabled:root.main-can-interact;english:root.english;surface-dark:root.inline-glass?root.terminal-float-on-dark:AppColors.dark;
-                history-lines:root.terminal-history-lines;
+                history-lines:root.terminal-history-lines;history-offset:root.terminal-history-offset;
                 draft<=>root.terminal-draft;project<=>root.terminal-project;
                 completions:root.terminal-completions;completion-index:root.terminal-completion-index;
                 completion-loading:root.terminal-completion-loading;completion-truncated:root.terminal-completion-truncated;
@@ -1146,7 +1148,7 @@ slint::slint! {
                             }
                             if root.settings-error!="":Text {text:root.tr(root.settings-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             if root.logs-error!=""&&root.settings-section==1:Text {text:root.tr(root.logs-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
-                            ScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                            SlimScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                                 settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;spacing:18px;
                                     if root.settings-section==0:VerticalBox {padding:0px;spacing:18px;
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}

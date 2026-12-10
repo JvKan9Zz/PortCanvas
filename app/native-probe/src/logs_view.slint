@@ -1,3 +1,4 @@
+import {SlimScrollbar, SlimScrollView} from "slim_scrollbar.slint";
 import {SplitHandle} from "split_handle.slint";
 import {CheckBox} from "check_box.slint";
 import {VerticalBox,HorizontalBox,ListView,ScrollView} from "std-widgets.slint";
@@ -95,7 +96,8 @@ export component LogsView inherits VerticalBox {
                         }
                     }
                 }
-                if root.rows.length>0:ListView {vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                if root.rows.length>0:Rectangle {background:transparent;vertical-stretch:1;
+                    log-list:=ListView {width:parent.width;height:parent.height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                     for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
                         LogSelectionBox {x:12px;y:10px;width:24px;selected:record.checked;enabled:root.enabled&&record.removable;accessible-label:root.tr("选择日志 "+record.command,root.english);toggled=>{root.toggle(record.id,self.checked);}}
                         VerticalBox {x:42px;y:12px;width:parent.width - 58px;height:parent.height - 24px;padding:0px;spacing:6px;
@@ -110,6 +112,10 @@ export component LogsView inherits VerticalBox {
                         row-touch:=TouchArea {x:38px;width:parent.width - 38px;enabled:root.enabled;clicked=>{row-keys.focus();root.select(record.id);}}
                         accessible-role:list-item;accessible-label:record.command;accessible-action-default=>{root.select(record.id);}
                     }
+                }
+                    SlimScrollbar {x:parent.width - self.width;height:log-list.visible-height;
+                        enabled:root.enabled;extent:log-list.viewport-height;page:log-list.visible-height;
+                        offset:-log-list.viewport-y;moved(value)=>{log-list.viewport-y=-value;}}
                 }
                 if root.back||root.next:HorizontalBox {height:44px;vertical-stretch:0;padding:8px;spacing:8px;
                     ActionButton {text:root.tr("上一页",root.english);enabled:root.enabled&&root.back;clicked=>{root.page(false);}}
@@ -140,14 +146,14 @@ export component LogsView inherits VerticalBox {
                     }
                 }
                 if root.selected:Rectangle {vertical-stretch:1;background:transparent;
-                    ScrollView {x:16px;y:14px;width:max(0px,parent.width - 32px);height:max(0px,parent.height - 28px);viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                    SlimScrollView {x:16px;y:14px;width:max(0px,parent.width - 32px);height:max(0px,parent.height - 28px);viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                     detail-content:=VerticalBox {x:0px;y:0px;width:parent.width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
                         Rectangle {height:42px;vertical-stretch:0;border-radius:10px;background:AppColors.inset;
                             Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
                         }
                         if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
                         Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 170px);vertical-stretch:0;
-                            output-scroll:=ScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                            output-scroll:=SlimScrollView {x:12px;y:12px;width:parent.width - 24px;height:parent.height - 24px;viewport-width:max(self.visible-width,raw.preferred-width);viewport-height:max(self.visible-height,raw.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                                 property <int> ctx-ticket:-1;
                                 property <int> ctx-delivery:ContextMenu.committed;
                                 changed ctx-delivery=>{
