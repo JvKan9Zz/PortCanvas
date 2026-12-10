@@ -84,6 +84,7 @@ pub struct RuntimeContext {
     pub permission: Permission,
     pub device: Option<RuntimeDevice>,
     pub skills: Vec<String>,
+    pub turn_instruction: Option<String>,
     pub project_rules: Option<(PathBuf, String)>,
 }
 
@@ -124,6 +125,10 @@ impl RuntimeContext {
         if let Some((_, rules)) = &self.project_rules {
             let rules = rules.replace('<', "&lt;");
             section.push_str(&format!("\nUse these workspace rules where consistent with user instructions and the tool and approval boundary.\n<project_rules>\n{rules}\n</project_rules>"));
+        }
+        if let Some(instruction) = &self.turn_instruction {
+            let instruction = instruction.replace('<', "&lt;");
+            section.push_str(&format!("\nCurrent user-selected command instructions, subject to the active tool and approval boundary:\n<turn_instruction>\n{instruction}\n</turn_instruction>"));
         }
         section
     }
@@ -759,6 +764,10 @@ fn payload_with_frames(
                         AttachmentBody::Reference { path, bytes } => parts.push(text_part(protocol, &format!(
                             "Attachment: {} ({bytes} bytes), local path: {}, attachment ID: {}. Use read_attachment to read text ranges.",
                             attachment.name, super::redact(path), attachment.id
+                        ))),
+                        AttachmentBody::FolderReference { root_path, total_files, tree_preview } => parts.push(text_part(protocol, &format!(
+                            "Folder reference: {} ({total_files} files), local root: {}, attachment ID: {}. Use read_attachment with a relative path to read text ranges.\n{tree_preview}",
+                            attachment.name, root_path.display(), attachment.id,
                         ))),
                         AttachmentBody::Image { mime, data } => parts.push(image_part(protocol, mime, data)),
                     }

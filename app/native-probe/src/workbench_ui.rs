@@ -306,7 +306,10 @@ slint::slint! {
         callback ai-pick-session-workspace();callback ai-open-session-workspace();callback ai-reset-session-workspace();
         callback ai-select-model-option(int);callback ai-confirm-model-switch(int);callback ai-set-reasoning-effort(int);callback ai-set-permission-mode(int);callback ai-respond-permission-mode(bool);
         callback ai-open-diff(string,string);callback ai-select-diff-file(string);callback ai-revert-turn(string);
-        callback ai-attach-files();callback ai-remove-attachment(string);
+        callback ai-attach-files();callback ai-attach-folder();
+        callback ai-slash-suggestions(string,bool)->[string];
+        pure callback ai-slash-name(string)->string;
+        in-out property <int> ai-composer-focus-ticket;callback ai-remove-attachment(string);
         callback ai-send();callback ai-send-quick-prompt(string);callback ai-stop();
         callback ai-steer-queued(string);callback ai-edit-queued(string);callback ai-delete-queued(string);
         callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-stop-terminal-command();callback ai-compact();
@@ -830,7 +833,10 @@ slint::slint! {
                 pick-session-workspace=>{root.ai-pick-session-workspace();}reset-session-workspace=>{root.ai-reset-session-workspace();}
                 select-model-option(i)=>{root.ai-select-model-option(i);}set-reasoning-effort(lv)=>{root.ai-set-reasoning-effort(lv);}set-permission-mode(i)=>{root.ai-set-permission-mode(i);}
                 open-diff(tid,path)=>{root.ai-open-diff(tid,path);}revert-turn(tid)=>{root.ai-revert-turn(tid);}
-                attach-files=>{root.ai-attach-files();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
+                attach-files=>{root.ai-attach-files();}attach-folder=>{root.ai-attach-folder();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
+                composer-focus-ticket<=>root.ai-composer-focus-ticket;
+                slash-suggestions(q,e)=>{return root.ai-slash-suggestions(q,e);}
+                slash-name(label)=>{return root.ai-slash-name(label);}
                 send=>{root.ai-send();}send-quick-prompt(p)=>{root.ai-send-quick-prompt(p);}stop=>{root.ai-stop();}
                 steer-queued(id)=>{root.ai-steer-queued(id);}edit-queued(id)=>{root.ai-edit-queued(id);}delete-queued(id)=>{root.ai-delete-queued(id);}
                 toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}resend-message(id,t)=>{return root.ai-resend-message(id,t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}stop-terminal=>{root.ai-stop-terminal-command();}compact-context=>{root.ai-compact();}

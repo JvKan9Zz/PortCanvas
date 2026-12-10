@@ -1,4 +1,5 @@
 mod client;
+pub mod commands;
 mod context;
 mod diagnostics;
 mod diff;

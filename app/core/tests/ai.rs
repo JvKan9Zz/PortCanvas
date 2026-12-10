@@ -328,6 +328,7 @@ async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<(
             workspace: Some(std::path::PathBuf::from("/workspace")),
             permission: Permission::Smart,
             skills: Vec::new(),
+            turn_instruction: None,
             project_rules: None,
             device: Some(RuntimeDevice {
                 name: "controller".into(),

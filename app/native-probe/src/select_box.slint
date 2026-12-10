@@ -22,6 +22,7 @@ export component SelectBox inherits Rectangle {
     callback selected(int);
     function choose(index:int){if index>=0&&index<root.model.length{if !root.controlled{root.current-index=index;}root.selected(index);}keys.focus();}
     function show(){if root.enabled&&root.model.length>0{
+        SelectPopup.keep-anchor-focus=false;SelectPopup.force-upward=false;
         SelectPopup.model=root.model;SelectPopup.current=root.current-index;SelectPopup.highlighted=max(0,root.current-index);
         SelectPopup.anchor-x=self.absolute-position.x;SelectPopup.anchor-y=self.absolute-position.y;
         SelectPopup.anchor-width=root.width;SelectPopup.anchor-height=root.height;

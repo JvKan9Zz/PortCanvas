@@ -4,6 +4,7 @@ import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
 import {ContextMenu} from "context_menu.slint";
 import {FormInput} from "form_input.slint";
 import {SelectBox} from "select_box.slint";
+import {SelectPopup} from "select_popup.slint";
 import {SegmentedChoice} from "settings_controls.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {ToolHint} from "tool_hint.slint";
@@ -3014,7 +3015,7 @@ export component AiView inherits Rectangle {
     in property <[string]> model-options;
     in-out property <int> model-option-index: 0;
     in property <bool> model-confirmation-open;
-    property <int> composer-focus-ticket;
+    in-out property <int> composer-focus-ticket;
     in-out property <int> reasoning-effort: 1;
     in-out property <int> permission-mode: 1;
     in property <float> glass-opacity: 1.0;
@@ -3064,6 +3065,9 @@ export component AiView inherits Rectangle {
     callback open-diff(string, string);
     callback revert-turn(string);
     callback attach-files();
+    callback attach-folder();
+    callback slash-suggestions(string, bool) -> [string];
+    pure callback slash-name(string) -> string;
     callback remove-attachment(string);
     callback send();
     callback send-quick-prompt(string);
@@ -3853,7 +3857,68 @@ export component AiView inherits Rectangle {
             }
 
             // Floating Scroll-Through Bottom Composer Dock (Slot 3 Liquid Glass with LiveUI guardrail!)
-            Rectangle {
+            composer-dock := Rectangle {
+                property <int> popup-ticket: -1;
+                property <int> delivery: SelectPopup.committed;
+                property <bool> attachments-menu: false;
+                property <bool> insert-only: false;
+                property <bool> popup-open: SelectPopup.opened && self.popup-ticket == SelectPopup.serial;
+
+                function close-popup() {
+                    if self.popup-open { SelectPopup.opened = false; }
+                }
+                function open-popup(entries: [string], anchor-x: length, anchor-y: length, panel-width: length, attachments: bool) {
+                    if entries.length == 0 {
+                        if !self.attachments-menu { self.close-popup(); }
+                        return;
+                    }
+                    if !self.popup-open || self.attachments-menu != attachments {
+                        ContextMenu.close();
+                        SelectPopup.opened = false;
+                        SelectPopup.serial += 1;
+                        self.popup-ticket = SelectPopup.serial;
+                        self.attachments-menu = attachments;
+                        self.insert-only = false;
+                    }
+                    SelectPopup.keep-anchor-focus = true;
+                    SelectPopup.force-upward = true;
+                    SelectPopup.anchor-x = anchor-x;
+                    SelectPopup.anchor-y = anchor-y;
+                    SelectPopup.anchor-width = panel-width;
+                    SelectPopup.anchor-height = 0px;
+                    SelectPopup.model = entries;
+                    SelectPopup.current = -1;
+                    SelectPopup.highlighted = 0;
+                    SelectPopup.opened = true;
+                }
+                function update-slash(text: string) {
+                    let choices = root.slash-suggestions(text, root.english);
+                    self.open-popup(choices, self.absolute-position.x, self.absolute-position.y, min(365px, self.width), false);
+                }
+                changed delivery => {
+                    if self.delivery == self.popup-ticket && root.enabled {
+                        let result = SelectPopup.result;
+                        composer-input.focus();
+                        if self.attachments-menu {
+                            if result == 0 { root.attach-files(); }
+                            if result == 1 { root.attach-folder(); }
+                            if result == 2 { self.update-slash("/"); }
+                        } else if result >= 0 && result < SelectPopup.model.length {
+                            let selected = root.slash-name(SelectPopup.model[result]);
+                            if selected != "" {
+                                if self.insert-only {
+                                    root.draft = selected + " ";
+                                    composer-input.set-selection-offsets(4096, 4096);
+                                } else {
+                                    root.draft = selected;
+                                    root.force-scroll-ticket += 1;
+                                    root.send();
+                                }
+                            }
+                        }
+                    }
+                }
+
                 min-width: 0px;
                 vertical-stretch: 0;
                 border-radius: 16px;
@@ -4034,9 +4099,30 @@ export component AiView inherits Rectangle {
                                             composer-scroll.viewport-y = min(0px, composer-scroll.visible-height - pos.y - 26px);
                                         }
                                     }
+                                    edited => { composer-dock.update-slash(self.text); }
+                                    changed has-focus => { if !self.has-focus { composer-dock.close-popup(); } }
                                     key-pressed(event) => {
                                         if ContextMenu.handle-key(event.text) { return accept; }
                                         if self.preedit-text != "" { return reject; }
+                                        if composer-dock.popup-open {
+                                            if event.text == Key.Escape || event.text == Key.Backtab {
+                                                composer-dock.close-popup();
+                                                return accept;
+                                            }
+                                            if event.text == Key.DownArrow {
+                                                SelectPopup.highlighted = min(SelectPopup.model.length - 1, SelectPopup.highlighted + 1);
+                                                return accept;
+                                            }
+                                            if event.text == Key.UpArrow {
+                                                SelectPopup.highlighted = max(0, SelectPopup.highlighted - 1);
+                                                return accept;
+                                            }
+                                            if event.text == Key.Tab || (event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt) {
+                                                composer-dock.insert-only = event.text == Key.Tab;
+                                                SelectPopup.choose(SelectPopup.highlighted);
+                                                return accept;
+                                            }
+                                        }
                                         if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
                                             if root.draft != "" || root.attachments.length > 0 {
                                                 root.force-scroll-ticket += 1;
@@ -4058,15 +4144,26 @@ export component AiView inherits Rectangle {
                         height: 32px;
                         vertical-stretch: 0;
 
-                        DesktopTool {
+                        add-to-chat := DesktopTool {
                             width: 30px;
                             height: 30px;
                             show-text: false;
                             surfaced: true;
-                            label: root.tr("上传文件或图片", root.english);
-                            icon: @image-url("icons/paperclip.svg");
+                            label: root.tr("添加附件或命令", root.english);
+                            icon: @image-url("icons/plus.svg");
                             enabled: root.enabled;
-                            clicked => { root.attach-files(); }
+                            clicked => {
+                                if composer-dock.popup-open && composer-dock.attachments-menu {
+                                    composer-dock.close-popup();
+                                } else {
+                                    composer-input.focus();
+                                    composer-dock.open-popup([
+                                        root.tr("上传文件或图片", root.english),
+                                        root.tr("上传文件夹", root.english),
+                                        root.tr("/ 命令", root.english),
+                                    ], self.absolute-position.x, self.absolute-position.y, 192px, true);
+                                }
+                            }
                         }
 
                         AiModelEffortPicker {

@@ -5,6 +5,7 @@ use crate::workbench_ui::{
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
+        commands::{invocation, Builtin, SlashCommand},
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
@@ -345,6 +346,8 @@ struct Run {
     producing_reply: bool,
     started_at: Instant,
     file_workspace: Option<PathBuf>,
+    read_only: bool,
+    turn_instruction: Option<String>,
     file_tracker: Arc<Mutex<TurnFileTracker>>,
 }
 
@@ -360,6 +363,8 @@ impl Run {
             producing_reply,
             started_at: Instant::now(),
             file_workspace: None,
+            read_only: false,
+            turn_instruction: None,
             file_tracker: Arc::default(),
         }
     }
@@ -853,6 +858,21 @@ impl Controller {
             c.start_revert_turn(&ui, &turn);
         });
         on!(on_ai_attach_files, |c, ui| c.attach_files(&ui));
+        on!(on_ai_attach_folder, |c, ui| c.attach_folder(&ui));
+        ui.on_ai_slash_name(|label| label.split_whitespace().next().unwrap_or_default().into());
+        ui.on_ai_slash_suggestions({
+            let c = controller.clone();
+            move |input, english| {
+                if !input.starts_with('/') || input.chars().any(char::is_whitespace) {
+                    return ModelRc::default();
+                }
+                let workspace = c.active_workspace();
+                let suggestions = SlashCommand::suggestions(
+                    &SlashCommand::catalog(workspace.as_deref(), english), &input,
+                );
+                ModelRc::new(VecModel::from(suggestions.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+            }
+        });
         on!(on_ai_remove_attachment, |c, ui, id| {
             let mut state = c.state.lock().unwrap();
             if let Some(active) = state.active {
@@ -951,8 +971,12 @@ impl Controller {
 
     fn skills(&self, workspace: Option<&Path>) -> Skills {
         let settings = self.state.lock().unwrap().config.skills.clone();
+        self.discover_skills(workspace, &settings)
+    }
+
+    fn discover_skills(&self, workspace: Option<&Path>, settings: &portcanvas_core::ai::SkillSettings) -> Skills {
         let data = self.services.profiles.lock().unwrap().directory.clone();
-        Skills::discover(&data, workspace, &settings)
+        Skills::discover(&data, workspace, settings)
     }
 
     fn update_skills(&self, edit: impl FnOnce(&mut portcanvas_core::ai::SkillSettings)) -> Result<()> {
@@ -1753,7 +1777,101 @@ impl Controller {
         self.ui_action(ui, result);
     }
 
+    fn active_workspace(&self) -> Option<PathBuf> {
+        self.state.lock().unwrap().active().and_then(|s| s.workspace.clone())
+    }
+
+    fn attach_folder(&self, ui: &Workbench) {
+        let workspace = self.active_workspace();
+        let Some(path) = pick_folder(workspace.as_deref()) else { return };
+        let result = (|| {
+            let attachment = Attachment::from_folder(&path)?;
+            let mut state = self.state.lock().unwrap();
+            let id = state.active.context("尚未选择对话。")?;
+            let composer = state.composers.entry(id).or_default();
+            ensure!(composer.attachments.len() < MAX_ATTACHMENTS, "每条消息最多可附加 8 个文件。");
+            composer.attachments.push(attachment);
+            Ok(())
+        })();
+        self.ui_action(ui, result);
+    }
+
+    fn local_slash_command(&self, ui: &Workbench, text: &str) -> Result<bool> {
+        let Some((command, arguments)) = invocation(text) else { return Ok(false) };
+        let english = ui.get_english();
+        let workspace = self.active_workspace();
+        let t = |message: &str| crate::workbench::text(message, english);
+        let note = match command.to_ascii_lowercase().as_str() {
+            "new" if arguments.is_empty() => {
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if let Some(id) = state.active {
+                        state.composers.entry(id).or_default().draft = SharedString::default();
+                    }
+                }
+                self.new_session(ui)?;
+                ui.set_ai_composer_focus_ticket(ui.get_ai_composer_focus_ticket().wrapping_add(1));
+                return Ok(true);
+            }
+            "status" if arguments.is_empty() => {
+                let skills = self.skills(workspace.as_deref());
+                let state = self.state.lock().unwrap();
+                let session = state.active().context("尚未选择对话。")?;
+                let model = format_model_label(&state.config, session.channel_id, &session.model);
+                let permission = match session.permission {
+                    Permission::AskAll => "逐项审批",
+                    Permission::Smart => "智能审批",
+                    Permission::Full => "完全放行",
+                };
+                let device = self.services.devices.connection()
+                    .map(|conn| conn.profile.name.clone()).unwrap_or_else(|_| t("未连接设备"));
+                let context = session.context_tokens() as f64 * 100.0
+                    / session_context_window(&state.config, session).max(1) as f64;
+                format!(
+                    "/status\n{}  {model}\n{}  {}\n{}  {}\n{}  {device}\n{}  {}\n{}  {}\n{}  {context:.1}%",
+                    t("模型"), t("推理档位"), session.reasoning_effort.as_str(),
+                    t("工作区"), workspace.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| t("未设置")),
+                    t("设备"), t("已启用技能"), skills.manifest().len(),
+                    t("权限"), t(permission), t("上下文"),
+                )
+            }
+            "skills" => {
+                let catalog = self.skills(workspace.as_deref());
+                if !arguments.is_empty() && catalog.entries.iter().any(|entry| entry.enabled && entry.name.eq_ignore_ascii_case(arguments)) {
+                    return Ok(false);
+                }
+                let terms = arguments.to_lowercase();
+                let enabled = catalog.entries.iter().filter(|entry| entry.enabled
+                    && (entry.name.to_lowercase().contains(&terms) || entry.description.to_lowercase().contains(&terms)))
+                    .take(40).map(|entry| format!("{} · {}", entry.name, entry.description))
+                    .collect::<Vec<_>>();
+                let skills = if enabled.is_empty() { t("没有匹配的已启用技能。") } else { enabled.join("\n") };
+                format!("/skills\n{skills}")
+            }
+            _ => return Ok(false),
+        };
+        let mut state = self.state.lock().unwrap();
+        let id = state.active.context("尚未选择对话。")?;
+        let running = state.runs.contains_key(&id);
+        self.edit_session(&mut state, id, |session, _| {
+            let index = if running && matches!(session.messages.last(), Some(Message::Assistant { .. })) {
+                session.messages.len() - 1
+            } else {
+                session.messages.len()
+            };
+            session.messages.insert(index, Message::Notice { text: redact(&note) });
+            Ok(())
+        })?;
+        state.composers.entry(id).or_default().draft = SharedString::default();
+        drop(state);
+        ui.set_ai_draft("".into());
+        Ok(true)
+    }
+
     fn send(&self, ui: &Workbench, text: String) -> Result<()> {
+        if self.local_slash_command(ui, text.trim())? {
+            return Ok(());
+        }
         let remote = if ui.get_file_remote_loaded() && !ui.get_file_remote_loading() {
             self.services
                 .devices
@@ -1971,6 +2089,19 @@ impl Controller {
             }
         }
         let mut run = Run::new(self.cancel.child_token(), !compact);
+        if let Some((name, arguments)) = invocation(&message.text) {
+            let catalog = SlashCommand::catalog(session.workspace.as_deref(), true);
+            if let Some(command) = catalog.iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+                run.read_only = command.builtin.is_some_and(Builtin::read_only);
+                run.turn_instruction = match command.builtin {
+                    Some(Builtin::Skills) => self.discover_skills(session.workspace.as_deref(), &state.config.skills)
+                        .entries.into_iter().find(|entry| entry.enabled && entry.name.eq_ignore_ascii_case(arguments))
+                        .map(|entry| format!("Use read_skill with the enabled skill named {}. Follow its applicable instructions for the user's goal.", entry.name)),
+                    Some(kind) => kind.instruction().map(str::to_owned),
+                    None => command.template(arguments),
+                };
+            }
+        }
         run.file_workspace = resolved_workspace(session.workspace.as_deref())
             .ok()
             .flatten();
@@ -2021,7 +2152,7 @@ impl Controller {
                             _ => None,
                         })
                         .flatten()
-                        .filter(|item| matches!(item.body, AttachmentBody::Reference { .. }))
+                        .filter(|item| matches!(item.body, AttachmentBody::Reference { .. } | AttachmentBody::FolderReference { .. }))
                         .cloned()
                         .collect(),
                 };
@@ -2173,6 +2304,11 @@ impl Controller {
         cancel: &CancellationToken,
         step_cancel: &CancellationToken,
     ) -> Result<()> {
+        let (read_only, turn_instruction) = {
+            let state = self.state.lock().unwrap();
+            let run = state.runs.get(&id).context("对话已关闭。")?;
+            (run.read_only, run.turn_instruction.clone())
+        };
         let mut exchanges = Vec::new();
         let mut frames = Vec::new();
         let mut compacted = false;
@@ -2196,13 +2332,16 @@ impl Controller {
                     Some(RoundMeter::new(prompt));
                 (history, effort, permission)
             };
-            let specs = ToolSpec::with_workbench(
+            let mut specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
                 self.services.devices.connection_with_generation().is_ok(),
                 remote.is_some(),
                 !context.references.is_empty(),
                 true,
             );
+            if read_only {
+                specs.retain(|tool| read_only_turn_tool(tool.name));
+            }
             let device = self.services.devices.connection_with_generation().ok().map(|(generation, connection)| {
                 let directory = self.snapshots.read(|ui| {
                     (ui.get_file_remote_loaded() && !ui.get_file_remote_loading())
@@ -2218,6 +2357,7 @@ impl Controller {
                 permission,
                 device,
                 skills: skills.manifest(),
+                turn_instruction: turn_instruction.clone(),
                 project_rules: skills.rules,
             })
                 .stream_with_tool_frames(
@@ -2374,6 +2514,12 @@ impl Controller {
         request: &ToolRequest,
         target: &str,
     ) -> Result<WorkbenchOutput> {
+        {
+            let state = self.state.lock().unwrap();
+            if state.runs.get(&id).is_some_and(|run| run.read_only) {
+                ensure!(read_only_turn_tool(name), "此命令仅允许只读工具。");
+            }
+        }
         let generation = self.services.devices.generation();
         if let ToolRequest::RunTerminalCommand { command, .. } = request {
             let trimmed = command.trim();
@@ -2906,10 +3052,15 @@ impl Controller {
                     AttachmentBody::Image { mime, .. } => (mime.as_str().into(), true),
                     AttachmentBody::Text { text } => (file_size(text.len() as u64), false),
                     AttachmentBody::Reference { bytes, .. } => (file_size(*bytes), false),
+                    AttachmentBody::FolderReference { total_files, .. } => (format!("{total_files} {}", crate::workbench::text("项", ui.get_english())), false),
                 };
                 AiAttachmentItem {
                     id: item.id.to_string().into(),
-                    name: item.name.as_str().into(),
+                    name: if matches!(item.body, AttachmentBody::FolderReference { .. }) {
+                        format!("📁 {}", item.name).into()
+                    } else {
+                        item.name.as_str().into()
+                    },
                     detail: detail.into(),
                     is_image,
                 }
@@ -3307,7 +3458,7 @@ fn build_feed_cached(
                 status: if matches!(
                     text.as_str(),
                     "已停止" | "已手动压缩上下文。" | "已自动压缩早期上下文，释放容量。"
-                ) {
+                ) || text.starts_with("/status\n") || text.starts_with("/skills\n") {
                     0
                 } else {
                     3
@@ -3847,6 +3998,16 @@ fn workspace_to_open(path: Option<&Path>) -> Result<Option<&Path>> {
         );
     }
     Ok(path)
+}
+
+fn read_only_turn_tool(name: &str) -> bool {
+    matches!(name,
+        "list_app_files" | "read_app_file" | "search_app_files" | "search_app_logs"
+        | "list_workspace_files" | "read_workspace_file" | "search_workspace"
+        | "list_local_files" | "read_local_file" | "search_local_files" | "read_skill" | "read_attachment"
+        | "get_remote_device_status" | "list_remote_files" | "read_remote_file" | "search_remote_files"
+        | "preview_remote_file" | "list_terminal_tabs" | "read_terminal_output"
+        | "web_search" | "fetch_webpage" | "list_saved_devices" | "get_performance_snapshot")
 }
 
 fn resolved_workspace(path: Option<&Path>) -> Result<Option<PathBuf>> {
@@ -5010,6 +5171,45 @@ mod tests {
         let preview = expanded.iter().find(|row| row.kind == 4).unwrap();
         assert_eq!(preview.body.as_str(), "-interval=30\n+interval=60\n");
         assert!(matches!(&session.messages[0], Message::Tool { output, .. } if output.contains("\r\n")));
+    }
+
+    #[test]
+    fn plan_and_review_block_mutation_even_in_full_permission() -> Result<()> {
+        for command in ["/plan integration", "/review core files"] {
+            let config = test_channel();
+            let mut session = Session::new(&config);
+            session.permission = Permission::Full;
+            let id = session.id;
+            let controller = test_controller(&config, &[session])?;
+            let turn = {
+                let mut state = controller.state.lock().unwrap();
+                controller.prepare_turn(&mut state, id, &QueuedMessage {
+                    id: Id::new_v4(),
+                    text: command.into(),
+                    attachments: Vec::new(),
+                    remote: None,
+                })?
+            };
+            {
+                let state = controller.state.lock().unwrap();
+                let run = &state.runs[&id];
+                assert!(run.read_only);
+                assert!(run.turn_instruction.as_deref().unwrap().contains("read-only"));
+            }
+            let context = ToolContext {
+                diagnostics: controller.services.ai_diagnostics()?,
+                workspace: None,
+                devices: None,
+                references: Vec::new(),
+            };
+            let request = ToolRequest::WriteLocalFile { path: "example.txt".into(), content: "blocked".into() };
+            let result = controller.runtime.block_on(controller.execute_tool(
+                id, &context, None, &turn.cancel, "write_local_file", &request, &request.target(),
+            ));
+            assert!(result.err().context("mutation unexpectedly allowed")?.to_string().contains("只读工具"));
+            assert!(controller.state.lock().unwrap().runs[&id].tool.is_none());
+        }
+        Ok(())
     }
 
     #[test]

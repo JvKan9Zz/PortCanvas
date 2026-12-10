@@ -14,11 +14,17 @@ export global SelectPopup {
     in-out property <length> anchor-height;
     in-out property <length> anchor-width;
     in-out property <bool> opened:false;
+    in-out property <bool> keep-anchor-focus:false;
+    in-out property <bool> force-upward:false;
     public function choose(index:int) {
         if index>=0&&index<SelectPopup.model.length {
-            SelectPopup.result=index;SelectPopup.committed=SelectPopup.serial;
+            let ticket = SelectPopup.serial;
+            SelectPopup.result=index;
+            SelectPopup.opened=false;
+            SelectPopup.committed=ticket;
+        } else {
+            SelectPopup.opened=false;
         }
-        SelectPopup.opened=false;
     }
 }
 
@@ -34,17 +40,21 @@ export component SelectPopupHost inherits Rectangle {
     out property <length> menu-top:menu.y;
     out property <length> menu-width:menu.width;
     out property <length> revealed-height:menu.height;
-    property <length> menu-height:min(6,SelectPopup.model.length)*36px+8px;
-    property <bool> upward:SelectPopup.anchor-y+SelectPopup.anchor-height+root.menu-height+12px>root.height&&SelectPopup.anchor-y>root.menu-height+12px;
+    property <int> visible-rows: SelectPopup.force-upward
+        ? min(6, max(1, floor((SelectPopup.anchor-y - 20px) / 36px)))
+        : 6;
+    property <length> menu-height:min(root.visible-rows,SelectPopup.model.length)*36px+8px;
+    property <bool> upward: SelectPopup.force-upward
+        || (SelectPopup.anchor-y+SelectPopup.anchor-height+root.menu-height+12px>root.height&&SelectPopup.anchor-y>root.menu-height+12px);
     visible:root.opened||root.phase>0;
     animate phase {duration:AppColors.motion?(root.opened?220ms:150ms):0ms;easing:cubic-bezier(0.16,1,0.3,1);}
-    changed opened=>{root.state-changed(root.opened);if root.opened{menu-keys.focus();}}
+    changed opened=>{root.state-changed(root.opened);if root.opened&&!SelectPopup.keep-anchor-focus{menu-keys.focus();}}
     changed width=>{SelectPopup.opened=false;}
     changed height=>{SelectPopup.opened=false;}
     TouchArea {enabled:root.opened;clicked=>{SelectPopup.opened=false;}}
     menu:=Rectangle {
         x:max(8px,min(SelectPopup.anchor-x,root.width - self.width - 8px));
-        y:root.upward?SelectPopup.anchor-y - 4px - self.height:SelectPopup.anchor-y+SelectPopup.anchor-height+4px;
+        y:root.upward?max(8px, SelectPopup.anchor-y - 4px - self.height):SelectPopup.anchor-y+SelectPopup.anchor-height+4px;
         width:min(SelectPopup.anchor-width,root.width - 16px);height:root.menu-height*root.phase;
         clip:true;background:transparent;
         Rectangle {
@@ -68,7 +78,7 @@ export component SelectPopupHost inherits Rectangle {
                 if event.text==Key.Tab{SelectPopup.opened=false;return accept;}
                 return reject;
             }
-            ListView {x:4px;y:4px;width:parent.width - 8px;height:parent.height - 8px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;viewport-y:-max(0,SelectPopup.highlighted - 5)*36px;
+            ListView {x:4px;y:4px;width:parent.width - 8px;height:parent.height - 8px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;viewport-y:-max(0,SelectPopup.highlighted - root.visible-rows + 1)*36px;
                 for value[index] in SelectPopup.model:Rectangle {height:36px;border-radius:7px;background:index==SelectPopup.highlighted?root.item-hover:transparent;
                     accessible-role:button;accessible-label:value;accessible-action-default=>{SelectPopup.choose(index);}
                     Text {x:8px;width:parent.width - 38px;height:parent.height;text:value;color:root.item-ink;font-size:round(12px/1phx)*1phx;vertical-alignment:center;overflow:elide;}

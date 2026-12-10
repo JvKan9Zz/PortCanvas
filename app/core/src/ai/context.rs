@@ -121,6 +121,9 @@ pub fn estimate_message(message: &Message) -> u64 {
                             + match &attachment.body {
                                 AttachmentBody::Image { .. } => 1024.0,
                                 AttachmentBody::Text { text } => estimate_text(text),
+                                AttachmentBody::FolderReference { root_path, tree_preview, .. } => {
+                                    estimate_text(&root_path.to_string_lossy()) + estimate_text(tree_preview)
+                                }
                                 AttachmentBody::Reference { path, .. } => {
                                     estimate_text(path) + 24.0
                                 }

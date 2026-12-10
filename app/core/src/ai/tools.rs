@@ -220,6 +220,7 @@ pub enum ToolRequest {
     },
     ReadAttachment {
         attachment_id: uuid::Uuid,
+        path: Option<PathBuf>,
         #[serde(default)]
         start_line: Option<usize>,
         #[serde(default)]
@@ -761,6 +762,7 @@ impl ToolContext {
             }
             ToolRequest::ReadAttachment {
                 attachment_id,
+                path,
                 start_line,
                 lines,
             } => self
@@ -768,7 +770,7 @@ impl ToolContext {
                 .iter()
                 .find(|attachment| attachment.id == *attachment_id)
                 .context("此会话中找不到该附件。")?
-                .read_reference(start_line.unwrap_or(1), lines.unwrap_or(200))?,
+                .read_reference(path.as_deref(), start_line.unwrap_or(1), lines.unwrap_or(200))?,
             ToolRequest::GetRemoteDeviceStatus => {
                 let state = self
                     .devices
@@ -983,8 +985,8 @@ impl ToolSpec {
         if references {
             specs.push(spec(
                 "read_attachment",
-                "Read redacted UTF-8 text from an attached file by its attachment ID.",
-                &[("attachment_id", "string", true), start, lines],
+                "Read redacted UTF-8 text from an attached file by ID. For a folder reference, supply a path relative to its root.",
+                &[("attachment_id", "string", true), optional_path, start, lines],
             ));
         }
         specs

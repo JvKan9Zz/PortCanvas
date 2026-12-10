@@ -66,6 +66,7 @@ pub enum AttachmentBody {
     Image { mime: String, data: String },
     Text { text: String },
     Reference { path: String, bytes: u64 },
+    FolderReference { root_path: PathBuf, total_files: usize, tree_preview: String },
 }
 
 impl Attachment {
@@ -133,9 +134,70 @@ impl Attachment {
         })
     }
 
-    pub(crate) fn read_reference(&self, start_line: usize, lines: usize) -> Result<String> {
-        let AttachmentBody::Reference { path, .. } = &self.body else {
-            bail!("此附件已经随消息提供。");
+    pub fn from_folder(path: &Path) -> Result<Self> {
+        let root = super::local_exec::resolve(path, None, false)?;
+        ensure!(root.is_dir(), "请选择附件文件夹。");
+        let name = redact(&root.file_name().context("附件缺少文件夹名。")?.to_string_lossy());
+        let mut folders = vec![root.clone()];
+        let mut files = Vec::new();
+        let mut preview_bytes = 0usize;
+        let mut count = 0usize;
+        let mut scanned = 0usize;
+        const SCAN_LIMIT: usize = 30_000;
+        while let Some(folder) = folders.pop() {
+            let Ok(children) = fs::read_dir(folder) else { continue };
+            for child in children.flatten() {
+                if scanned >= SCAN_LIMIT { break; }
+                scanned += 1;
+                let path = child.path();
+                let Ok(relative) = path.strip_prefix(&root) else { continue };
+                if !folder_entry_allowed(relative) || super::local_exec::check_path(&path).is_err() { continue; }
+                let Ok(meta) = path.symlink_metadata() else { continue };
+                if is_link(&meta) { continue; }
+                if meta.is_dir() {
+                    folders.push(path);
+                } else if meta.is_file() && meta.len() <= 4 * 1024 * 1024 {
+                    count += 1;
+                    if files.len() < 200 {
+                        let display: String = redact(&relative.to_string_lossy()
+                            .replace('\\', "/").replace(['\r', '\n'], " "))
+                            .chars().take(256).collect();
+                        if preview_bytes + display.len() + 1 <= 8 * 1024 {
+                            preview_bytes += display.len() + 1;
+                            files.push(display);
+                        }
+                    }
+                }
+            }
+            if scanned >= SCAN_LIMIT { break; }
+        }
+        files.sort();
+        let mut tree_preview = files.join("\n");
+        if count > files.len() {
+            tree_preview.push_str(&format!("\n... (+{} more)", count - files.len()));
+        }
+        if scanned >= SCAN_LIMIT {
+            tree_preview.push_str("\n... (scan limit reached)");
+        }
+        Ok(Self {
+            id: Uuid::new_v4(),
+            name,
+            body: AttachmentBody::FolderReference { root_path: root, total_files: count, tree_preview },
+        })
+    }
+
+    pub(crate) fn read_reference(&self, relative: Option<&Path>, start_line: usize, lines: usize) -> Result<String> {
+        let path = match &self.body {
+            AttachmentBody::Reference { path, .. } if relative.is_none() => path,
+            AttachmentBody::FolderReference { root_path, .. } => {
+                let relative = relative.context("请选择附件文件夹内的相对文件路径。")?;
+                ensure!(folder_entry_allowed(relative), "该路径不属于附件文件夹范围。");
+                let target = super::local_exec::resolve(&root_path.join(relative), None, false)?;
+                ensure!(within(&target, root_path) && target.is_file(), "该路径不属于附件文件夹范围。");
+                ensure!(target.metadata()?.len() <= 4 * 1024 * 1024, "附件文件超过 4 MiB。");
+                return read_lines(&target, start_line, lines);
+            }
+            _ => bail!("此附件不支持按指定路径读取。"),
         };
         let target = Path::new(path);
         ensure!(target.is_absolute(), "附件路径无效。");
@@ -146,6 +208,17 @@ impl Attachment {
         );
         read_lines(&canonical, start_line, lines)
     }
+}
+
+fn folder_entry_allowed(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.components().all(|part| {
+        let Component::Normal(name) = part else { return false };
+        !matches!(name.to_string_lossy().to_ascii_lowercase().as_str(),
+            ".git" | "node_modules" | "target" | "dist" | "build" | "__pycache__" | ".venv")
+    }) && !matches!(
+        path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref(),
+        Some("exe" | "dll" | "mp4" | "bag" | "pt" | "onnx" | "zip" | "7z" | "tar" | "gz" | "so" | "dylib" | "bin"),
+    )
 }
 
 #[derive(Clone)]
@@ -444,4 +517,33 @@ pub(crate) fn search(root: &Path, needle: &str) -> Result<String> {
         }
     }
     Ok(redact(&results.join("\n")))
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn folder_attachment_filters_and_reads_only_relative_text() -> Result<()> {
+        let test = tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated test root")?)?;
+        let folder = test.path().join("demo");
+        fs::create_dir_all(folder.join("target"))?;
+        fs::create_dir_all(folder.join("src"))?;
+        fs::write(folder.join("target/skip.txt"), "skip")?;
+        fs::write(folder.join("src/main.rs"), "public example\n")?;
+        fs::write(folder.join("model.onnx"), "skip")?;
+        fs::write(folder.join(".env"), "test fixture")?;
+        fs::write(test.path().join("outside.txt"), "outside")?;
+        let attachment = Attachment::from_folder(&folder)?;
+        let AttachmentBody::FolderReference { total_files, tree_preview, .. } = &attachment.body else {
+            bail!("expected folder reference");
+        };
+        assert_eq!(*total_files, 1);
+        assert_eq!(tree_preview, "src/main.rs");
+        assert!(attachment.read_reference(Some(Path::new("src/main.rs")), 1, 20)?.contains("public example"));
+        for path in ["../outside.txt", "target/skip.txt", ".env", "model.onnx"] {
+            assert!(attachment.read_reference(Some(Path::new(path)), 1, 20).is_err(), "{path}");
+        }
+        Ok(())
+    }
 }
