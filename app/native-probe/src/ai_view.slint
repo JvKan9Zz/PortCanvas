@@ -55,6 +55,8 @@ export struct AiFeedItem {
     approval-id: string,
     approval-reason: string,
     approval-scope: string,
+    approval-review: string,
+    approval-review-failed: bool,
     has-thumbnail: bool,
     thumbnail: image,
     duration-ms: int,
@@ -1198,6 +1200,15 @@ export component AiFeedCard inherits VerticalBox {
                     }
                 }
 
+                if root.item.approval-review-failed || root.item.approval-review != "": Text {
+                    text: root.item.approval-review-failed
+                        ? root.tr("AI 守卫复核失败（技术异常），请人工审批。", root.english)
+                        : root.tr("AI 守卫建议拦截", root.english) + " · " + root.item.approval-review;
+                    font-size: 12px;
+                    font-weight: AppColors.bold-weight;
+                    color: root.warn-tone;
+                    wrap: word-wrap;
+                }
                 if root.item.approval-reason != "": Text {
                     text: root.tr("AI 操作理由", root.english) + " · " + root.item.approval-reason;
                     font-size: 12px;

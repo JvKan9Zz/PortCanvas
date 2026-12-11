@@ -11,7 +11,7 @@ mod tools;
 mod web;
 mod workbench;
 
-pub use client::{ChatEvent, Client, ContextOverflow, Exchange, RuntimeContext, RuntimeDevice, StreamResult, ToolCall, ToolFrame, ToolResult};
+pub use client::{ApprovalReview, ChatEvent, Client, ContextOverflow, Exchange, RuntimeContext, RuntimeDevice, StreamResult, ToolCall, ToolFrame, ToolResult};
 pub use context::{
     context_window, estimate_message, estimate_text, ContextSummary, Telemetry, Usage,
     AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW,

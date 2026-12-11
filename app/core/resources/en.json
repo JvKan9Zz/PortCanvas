@@ -1,4 +1,7 @@
 {
+  "AI 守卫（智能审批）": "AI Guard (Smart approval)",
+  "AI 守卫复核失败（技术异常），请人工审批。": "AI Guard review failed. Manual approval required.",
+  "AI 守卫建议拦截": "AI Guard recommends blocking",
   "模型与手动均可调用": "Model and manual invocation",
   "仅模型可调用": "Model invocation only",
   "仅手动调用": "Manual invocation only",

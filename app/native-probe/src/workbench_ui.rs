@@ -231,6 +231,8 @@ slint::slint! {
         in-out property <bool> ai-sidebar-open:true;
         in-out property <bool> ai-config-open:false;
         in property <[AiSkillRow]> ai-skill-dirs;
+        in-out property <bool> ai-auto-review;
+        callback ai-set-auto-review(bool);
         in property <[AiSkillRow]> ai-skill-rows;
         in property <int> ai-skill-count;
         callback ai-refresh-skills();
@@ -1203,6 +1205,12 @@ slint::slint! {
                         Text {text:root.tr("留空表示不限；自动清理最早的已结束日志，保留正在记录的日志。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
                     }
                                     if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
+                        CheckBox {
+                            text:root.tr("AI 守卫（智能审批）",root.english);
+                            checked<=>root.ai-auto-review;
+                            enabled:root.can-interact;
+                            toggled=>{root.ai-set-auto-review(self.checked);}
+                        }
                         Text {text:root.tr("自动扫描 PortCanvas 自有目录、~/.gemini/config/skills、~/.agents/skills、~/.claude/skills 与当前工作区技能目录及 AGENTS.md。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
                         HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
                             Text {text:root.tr("技能目录",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}

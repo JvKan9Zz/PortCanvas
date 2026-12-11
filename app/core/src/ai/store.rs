@@ -168,6 +168,7 @@ pub struct Config {
     pub default_channel: Option<Uuid>,
     pub default_workspace: Option<PathBuf>,
     pub default_permission: Permission,
+    pub ai_auto_review: bool,
     pub skills: super::SkillSettings,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
@@ -180,6 +181,7 @@ impl Default for Config {
             default_channel: None,
             default_workspace: None,
             default_permission: Permission::default(),
+            ai_auto_review: false,
             skills: super::SkillSettings::default(),
             reasoning_effort: ReasoningEffort::default(),
         }

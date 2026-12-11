@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
         commands::{invocation, Builtin, SlashCommand},
-        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
+        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval, ApprovalReview,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice, ApprovalAudit, SessionGrant,
         ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
@@ -336,6 +336,8 @@ struct Pending {
     response: Option<oneshot::Sender<i32>>,
     justification: String,
     scope_label: String,
+    review_notice: String,
+    review_failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -785,6 +787,18 @@ impl Controller {
         on!(on_ai_delete_session, |c, ui, id| c
             .ui_action(&ui, c.delete_session(&ui, &id)));
         on!(on_ai_refresh_skills, |c, ui| c.refresh_skills(&ui));
+        on!(on_ai_set_auto_review, |c, ui, enabled| {
+            let result = (|| {
+                let mut state = c.state.lock().unwrap();
+                let mut next = state.config.clone();
+                next.ai_auto_review = enabled;
+                c.services.ai_store.save_config(&next)?;
+                state.config = next;
+                Ok(())
+            })();
+            ui.set_ai_auto_review(c.state.lock().unwrap().config.ai_auto_review);
+            c.settings_action(&ui, result);
+        });
         on!(on_ai_add_skill_directory, |c, ui| {
             let workspace = c.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
             if let Some(folder) = pick_folder(workspace.as_deref()) {
@@ -1029,6 +1043,7 @@ impl Controller {
         let workspace = self.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
         let catalog = self.skills(workspace.as_deref());
         ui.set_ai_skill_count(catalog.entries.len() as i32);
+        ui.set_ai_auto_review(self.state.lock().unwrap().config.ai_auto_review);
         let dir_rows = catalog
             .directories
             .into_iter()
@@ -2698,19 +2713,52 @@ impl Controller {
         let single_only = request.requires_single_approval_with_context(context, remote);
         let scope = if single_only { None } else { request.approval_scope(context)? };
         let ticket = Id::new_v4();
-        let (permission, decision, file_tracker, trusted) = {
+        let trusted_scope = |state: &State| {
+            scope.as_ref().is_some_and(|scope| {
+                scope_in_default_roots(scope, context.workspace.as_deref())
+                    || state.session_grants.get(&id).is_some_and(|grants| {
+                        grants.iter().any(|grant| grant.covers(scope))
+                    })
+            })
+        };
+        let review_channel = {
+            let state = self.state.lock().unwrap();
+            let session = state.session(id).context("对话已关闭。")?;
+            eligible_for_auto_review(session.permission, state.config.ai_auto_review, single_only,
+                scope.is_some(), trusted_scope(&state))
+                .then(|| session_channel(&state.config, session).context("没有可用于复核的 AI 渠道。"))
+        };
+        let review = match review_channel {
+            Some(Ok(channel)) => {
+                let summary = review_parameter_summary(request, target);
+                Some(match Client::new() {
+                    Ok(client) => client.review_approval(&channel, name, target, &summary, justification, cancel).await,
+                    Err(error) => Err(error),
+                })
+            }
+            Some(Err(error)) => Some(Err(error)),
+            None => None,
+        };
+        if review.is_some() && cancel.is_cancelled() {
+            self.audit_approval(id, ticket, name, Permission::Smart, "cancelled")?;
+            anyhow::bail!("请求已停止。");
+        }
+        let (permission, decision, file_tracker, approved_without_prompt) = {
             let mut state = self.state.lock().unwrap();
             let permission = state.session(id).context("对话已关闭。")?.permission;
             let approval = request.approval_with_remote(permission, remote);
             ensure!(approval != Approval::Denied, "只读分析模式禁止此操作。");
             ensure!(!cancel.is_cancelled(), "请求已停止。");
-            let trusted = permission == Permission::Smart && scope.as_ref().is_some_and(|scope| {
-                scope_in_default_roots(scope, context.workspace.as_deref())
-                    || state.session_grants.get(&id).is_some_and(|grants| {
-                        grants.iter().any(|grant| grant.covers(scope))
-                    })
-            });
-            let asking = !trusted && (single_only || approval == Approval::Required);
+            let trusted = permission == Permission::Smart && trusted_scope(&state);
+            let review = review.as_ref().filter(|_| eligible_for_auto_review(
+                permission, state.config.ai_auto_review, single_only, scope.is_some(), trusted));
+            let guard_allowed = matches!(review, Some(Ok(ApprovalReview::Allow(_))));
+            let asking = !trusted && !guard_allowed && (single_only || approval == Approval::Required);
+            let (review_notice, review_failed) = match review {
+                Some(Ok(ApprovalReview::Deny(reason))) => (reason.clone(), false),
+                Some(Err(_)) => (String::new(), true),
+                _ => (String::new(), false),
+            };
             let (response, decision) = if asking {
                 self.audit_approval(id, ticket, name, permission, "asked")?;
                 let (response, decision) = oneshot::channel();
@@ -2742,11 +2790,13 @@ impl Controller {
                 } else {
                     String::new()
                 },
+                review_notice,
+                review_failed,
             });
-            (permission, decision, Arc::clone(&run.file_tracker), trusted)
+            (permission, decision, Arc::clone(&run.file_tracker), trusted || guard_allowed)
         };
         self.queue_render();
-        let approved = if let Some(decision) = decision {
+        let (approved, approved_once) = if let Some(decision) = decision {
             let (live, answer) = oneshot::channel();
             let queued = self.ui.clone().upgrade_in_event_loop(move |_| { let _ = live.send(()); });
             let available = queued.is_ok() && tokio::select! {
@@ -2781,11 +2831,13 @@ impl Controller {
                     anyhow::bail!("请求已停止。");
                 }
             }
-            true
+            (true, choice == Some(1))
         } else {
-            trusted
+            (approved_without_prompt, false)
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
+        ensure!(approved_once || !request.requires_single_approval_with_context(context, remote),
+            "此工具仅可单次批准。");
         ensure!(self.state.lock().unwrap().session(id).is_some_and(|session| session.permission == permission),
             "对话权限已变化，请重新请求。");
         if request.is_local() {
@@ -3701,6 +3753,8 @@ fn build_feed_cached(
             approval_id: if awaiting_approval { approval_id.into() } else { "".into() },
             approval_reason: if awaiting_approval { tool.justification.as_str().into() } else { "".into() },
             approval_scope: if awaiting_approval { localized_scope(&tool.scope_label, english).into() } else { "".into() },
+            approval_review: if awaiting_approval { tool.review_notice.as_str().into() } else { "".into() },
+            approval_review_failed: awaiting_approval && tool.review_failed,
             ..AiFeedItem::default()
         });
     }
@@ -4217,6 +4271,21 @@ fn workspace_to_open(path: Option<&Path>) -> Result<Option<&Path>> {
         );
     }
     Ok(path)
+}
+
+fn eligible_for_auto_review(permission: Permission, enabled: bool, single_only: bool, scoped: bool, trusted: bool) -> bool {
+    permission == Permission::Smart && enabled && !single_only && scoped && !trusted
+}
+
+fn review_parameter_summary(request: &ToolRequest, target: &str) -> String {
+    let snippet = |text: &str| redact(&text.chars().take(450).collect::<String>());
+    match request {
+        ToolRequest::WriteLocalFile { content, .. } => format!("Write UTF-8 file ({}) at {target}. Beginning of proposed text: {}", file_size(content.len() as u64), snippet(content)),
+        ToolRequest::EditLocalFile { old, new, .. } => format!("Replace one exact range at {target}. Before: {}. After: {}", snippet(old), snippet(new)),
+        ToolRequest::CopyLocalPath { .. } => format!("Copy one resolved ordinary file: {target}"),
+        ToolRequest::RunLocalCommand { .. } => format!("Brokered copy with explicit source and destination: {target}"),
+        _ => String::new(),
+    }
 }
 
 fn scope_in_default_roots(scope: &SessionGrant, workspace: Option<&Path>) -> bool {
@@ -5351,6 +5420,8 @@ mod tests {
             response: Some(response),
             justification: String::new(),
             scope_label: String::new(),
+            review_notice: String::new(),
+            review_failed: false,
         });
         let mut toggled = HashSet::new();
         let rows = feed(Some(&session), Some(&run), &toggled, true);
@@ -5421,6 +5492,18 @@ mod tests {
         let preview = expanded.iter().find(|row| row.kind == 4).unwrap();
         assert_eq!(preview.body.as_str(), "-interval=30\n+interval=60\n");
         assert!(matches!(&session.messages[0], Message::Tool { output, .. } if output.contains("\r\n")));
+    }
+
+    #[test]
+    fn auto_review_only_routes_smart_scoped_actions_that_need_approval() {
+        assert!(eligible_for_auto_review(Permission::Smart, true, false, true, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, true, true, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, false, false, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, false, true, true));
+        assert!(!eligible_for_auto_review(Permission::Smart, false, false, true, false));
+        for permission in [Permission::ReadOnly, Permission::AskAll, Permission::Full] {
+            assert!(!eligible_for_auto_review(permission, true, false, true, false));
+        }
     }
 
     #[test]
@@ -5618,6 +5701,8 @@ mod tests {
             response: Some(response),
             justification: String::new(),
             scope_label: String::new(),
+            review_notice: String::new(),
+            review_failed: false,
         });
         let zh_rows = feed(Some(&session), Some(&run), &HashSet::new(), false);
         let approval = zh_rows
