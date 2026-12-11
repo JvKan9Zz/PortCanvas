@@ -916,7 +916,7 @@ impl ToolSpec {
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
             spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
-            spec("run_local_command", "Run one supported local command with literal arguments. Supports pwd, ls, cat, literal rg query path, supported executable version checks, and approved copy or delete. Use file tools for other edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
+            spec("run_local_command", "Run a command in the local PC shell (PowerShell 7/CMD on Windows, zsh/sh on macOS/Linux). Default timeout 30s, max 300s, with process-tree cleanup on timeout or cancel. Strict read-only commands auto-run in Smart mode; mutating or general shell commands require explicit confirmation in Smart/AskAll modes and auto-run in Full mode. Prefer local/workspace file tools for tracked Diff & one-click undo edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
             spec("list_local_files", "List a local directory. Absolute paths can address another workspace.", &[optional_path]),
             spec("read_local_file", "Read redacted UTF-8 lines in a local file.", &[path, start, lines]),
             spec("search_local_files", "Search ordinary local text files for a literal query.", &[query, optional_path]),

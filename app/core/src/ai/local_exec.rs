@@ -1,4 +1,4 @@
-//! Bounded local operations. User-supplied command text does not go to a shell parser.
+//! Local file operations and general shell execution with cross-platform process-tree cancellation.
 use super::{
     diagnostics::{ensure_readable, is_link, redact, scoped_path},
     diff::{replace_unique, TurnFileTracker},
@@ -8,12 +8,16 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 const MAX_FILE: u64 = 128 * 1024;
 const MAX_ENTRIES: usize = 2_000;
+const MAX_SHELL_COMMAND_LEN: usize = 16 * 1024;
+const MAX_PIPE_CAPTURE_BYTES: usize = 256 * 1024;
 
 pub(super) fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
@@ -333,6 +337,87 @@ fn words(command: &str) -> Result<Vec<String>> {
     Ok(output)
 }
 
+fn is_safe_readonly_git(args: &[String]) -> bool {
+    let Some((sub, rest)) = args.split_first() else {
+        return false;
+    };
+    if rest.iter().any(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower == "-c"
+            || lower.starts_with("-c=")
+            || lower.starts_with("--config")
+            || lower.starts_with("--exec-path")
+            || lower.starts_with("--ext-diff")
+            || lower.starts_with("--output")
+            || lower == "-o"
+            || lower.starts_with("--textconv")
+            || lower.starts_with("--upload-pack")
+            || lower.starts_with("--git-dir")
+            || lower.starts_with("--work-tree")
+    }) {
+        return false;
+    }
+    match sub.as_str() {
+        "status" => rest
+            .iter()
+            .all(|a| matches!(a.as_str(), "--short" | "-s" | "--branch" | "-b" | "--porcelain")),
+        "branch" => rest
+            .iter()
+            .all(|a| matches!(a.as_str(), "--show-current" | "--list" | "-a" | "--all" | "-v")),
+        "rev-parse" => {
+            !rest.is_empty()
+                && rest.iter().all(|a| {
+                    matches!(
+                        a.as_str(),
+                        "--show-toplevel"
+                            | "--abbrev-ref"
+                            | "--short"
+                            | "--is-inside-work-tree"
+                            | "HEAD"
+                    )
+                })
+        }
+        "diff" => rest.iter().all(|a| {
+            matches!(
+                a.as_str(),
+                "--stat" | "--name-only" | "--name-status" | "--cached" | "--staged" | "--check"
+            ) || (!a.starts_with('-') && !a.contains(".."))
+        }),
+        "log" => {
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--oneline" | "--stat" | "--decorate" | "--graph" => idx += 1,
+                    "-n" => {
+                        let Some(next) = rest.get(idx + 1) else {
+                            return false;
+                        };
+                        if !next.chars().all(|c| c.is_ascii_digit()) || next.is_empty() {
+                            return false;
+                        }
+                        idx += 2;
+                    }
+                    other if other.starts_with("-n") && other.len() > 2 => {
+                        if !other[2..].chars().all(|c| c.is_ascii_digit()) {
+                            return false;
+                        }
+                        idx += 1;
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        }
+        "show" => rest.iter().all(|a| {
+            matches!(a.as_str(), "--stat" | "--name-only" | "--oneline" | "HEAD")
+                || (!a.starts_with('-')
+                    && a.len() <= 40
+                    && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '^' | '~' | '.' | '_' | '-')))
+        }),
+        _ => false,
+    }
+}
+
 pub(super) fn readonly(command: &str) -> bool {
     words(command).is_ok_and(|v| match v.as_slice() {
         [name] => matches!(
@@ -345,12 +430,21 @@ pub(super) fn readonly(command: &str) -> bool {
                 "ls" | "dir" | "get-childitem" | "cat" | "type" | "get-content" => {
                     !value.starts_with('-')
                 }
+                "where" | "which" => {
+                    !value.starts_with('-')
+                        && !value.is_empty()
+                        && value
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                }
                 "python" | "rustc" | "cargo" => value == "--version",
                 "node" => value == "--version" || value == "-v",
+                "git" => is_safe_readonly_git(&v[1..]),
                 _ => false,
             }
         }
         [name, query, path] if name == "rg" => !query.starts_with('-') && !path.starts_with('-'),
+        [name, rest @ ..] if name.eq_ignore_ascii_case("git") => is_safe_readonly_git(rest),
         _ => false,
     })
 }
@@ -370,35 +464,248 @@ fn executable(name: &str) -> Option<PathBuf> {
     })
 }
 
-fn cwd_command() -> tokio::process::Command {
-    if cfg!(windows) {
-        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
-        if let Some(path) = pwsh
-            .is_file()
-            .then_some(pwsh)
-            .or_else(|| executable("pwsh"))
-        {
-            let mut command = tokio::process::Command::new(path);
-            command.args(["-NoProfile", "-NonInteractive", "-Command", "$PSStyle.OutputRendering='PlainText'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); (Get-Location).Path"]);
-            command
+#[cfg(windows)]
+fn apply_no_window(command: &mut tokio::process::Command) {
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn apply_no_window(_command: &mut tokio::process::Command) {}
+
+#[cfg(windows)]
+fn encode_pwsh_utf16le(script: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    STANDARD.encode(bytes)
+}
+
+#[cfg(windows)]
+fn find_pwsh() -> Option<PathBuf> {
+    let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+    pwsh.is_file()
+        .then_some(pwsh)
+        .or_else(|| executable("pwsh"))
+}
+
+fn shell_command(script: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut command = if let Some(path) = find_pwsh() {
+            let wrapped = format!(
+                "$PSStyle.OutputRendering='PlainText'; $OutputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); {script}"
+            );
+            let mut cmd = tokio::process::Command::new(path);
+            cmd.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encode_pwsh_utf16le(&wrapped),
+            ]);
+            cmd
         } else {
             let root = std::env::var_os("SystemRoot")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let mut command = tokio::process::Command::new(root.join("System32/cmd.exe"));
-            command.args(["/d", "/u", "/c", "cd"]);
-            command
-        }
-    } else {
-        let mut command = if Path::new("/bin/zsh").is_file() {
-            let mut cmd = tokio::process::Command::new("/bin/zsh");
-            cmd.arg("-f");
+            let mut cmd = tokio::process::Command::new(root.join("System32/cmd.exe"));
+            cmd.args(["/d", "/c", &format!("chcp 65001>nul & {script}")]);
             cmd
+        };
+        apply_no_window(&mut command);
+        command
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut command = if Path::new("/bin/zsh").is_file() {
+            tokio::process::Command::new("/bin/zsh")
         } else {
             tokio::process::Command::new("/bin/sh")
         };
-        command.args(["-lc", "pwd"]);
+        command.args(["-lc", script]);
+        command.as_std_mut().process_group(0);
         command
+    }
+}
+
+fn cwd_command() -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        if find_pwsh().is_some() {
+            shell_command("(Get-Location).Path")
+        } else {
+            shell_command("cd")
+        }
+    }
+    #[cfg(unix)]
+    {
+        shell_command("pwd")
+    }
+}
+
+#[cfg(windows)]
+struct ProcessTreeGuard {
+    job: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for ProcessTreeGuard {}
+#[cfg(windows)]
+unsafe impl Sync for ProcessTreeGuard {}
+
+#[cfg(windows)]
+impl ProcessTreeGuard {
+    fn attach(child: &tokio::process::Child) -> Self {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
+        let Some(pid) = child.id() else {
+            return Self {
+                job: std::ptr::null_mut(),
+            };
+        };
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Self {
+                    job: std::ptr::null_mut(),
+                };
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) == 0
+            {
+                CloseHandle(job);
+                return Self {
+                    job: std::ptr::null_mut(),
+                };
+            }
+            let proc_handle = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+            if !proc_handle.is_null() {
+                let assigned = AssignProcessToJobObject(job, proc_handle);
+                CloseHandle(proc_handle);
+                if assigned == 0 {
+                    CloseHandle(job);
+                    return Self {
+                        job: std::ptr::null_mut(),
+                    };
+                }
+            }
+            Self { job }
+        }
+    }
+
+    fn kill_tree(&mut self) {
+        if !self.job.is_null() {
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job, 1);
+                windows_sys::Win32::Foundation::CloseHandle(self.job);
+            }
+            self.job = std::ptr::null_mut();
+        }
+    }
+
+    fn disarm(&mut self) {
+        // Keep the KILL_ON_JOB_CLOSE handle until Drop so any lingering child processes
+        // spawned by the shell are also cleaned up once the command completes.
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        if !self.job.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.job);
+            }
+            self.job = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(unix)]
+struct ProcessTreeGuard {
+    pgid: Option<libc::pid_t>,
+}
+
+#[cfg(unix)]
+impl ProcessTreeGuard {
+    fn attach(child: &tokio::process::Child) -> Self {
+        Self {
+            pgid: child.id().map(|id| id as libc::pid_t),
+        }
+    }
+
+    fn kill_tree(&mut self) {
+        if let Some(pgid) = self.pgid.take() {
+            if pgid > 0 {
+                unsafe {
+                    libc::killpg(pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        self.kill_tree();
+    }
+}
+
+async fn read_capped_pipe<R: AsyncRead + Unpin>(
+    mut reader: R,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut captured = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        let remaining = MAX_PIPE_CAPTURE_BYTES.saturating_sub(captured.len());
+        if remaining > 0 {
+            let take = remaining.min(n);
+            captured.extend_from_slice(&buf[..take]);
+            if take < n {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+    Ok((captured, truncated))
+}
+
+fn decode_output_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[1] == 0 && bytes.len() % 2 == 0 {
+        String::from_utf16_lossy(
+            &bytes
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
     }
 }
 
@@ -412,6 +719,11 @@ pub(super) async fn run(
     tracker: &std::sync::Mutex<TurnFileTracker>,
 ) -> Result<String> {
     ensure!(!cancel.is_cancelled(), "请求已停止。");
+    let trimmed = command.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed.len() <= MAX_SHELL_COMMAND_LEN && !trimmed.contains('\0'),
+        "本机命令无效或超出长度限制。"
+    );
     let cwd = file_path(
         diagnostics,
         cwd.unwrap_or_else(|| Path::new("")),
@@ -419,73 +731,151 @@ pub(super) async fn run(
         false,
     )?;
     ensure!(cwd.is_dir(), "本机命令需要有效目录。");
-    let tokens = words(command)?;
-    let args = &tokens[1..];
-    let name = tokens[0].to_ascii_lowercase();
-    let base = Some(cwd.as_path());
-    let target = |text: &str| PathBuf::from(text);
-    let apply = |action| {
-        file_action(
-            diagnostics,
-            base,
-            action,
-            Some(&mut tracker.lock().unwrap()),
-        )
-    };
-    match (name.as_str(), args) {
-        ("ls" | "dir" | "get-childitem", []) => return apply(FileAction::List(Path::new(""))),
-        ("ls" | "dir" | "get-childitem", [path]) => return apply(FileAction::List(&target(path))),
-        ("cat" | "type" | "get-content", [path]) => {
-            return apply(FileAction::Read(&target(path), None, None))
-        }
-        ("rg", [query, path]) => return apply(FileAction::Search(&target(path), query)),
-        ("cp" | "copy" | "copy-item", [source, destination]) => {
-            return apply(FileAction::Copy(&target(source), &target(destination)))
-        }
-        ("rm" | "del" | "remove-item", [path]) => return apply(FileAction::Delete(&target(path))),
-        _ => {}
-    }
-    let mut process = match (name.as_str(), args) {
-        ("pwd" | "get-location", []) => cwd_command(),
-        ("python" | "rustc" | "cargo" | "node", [arg]) if readonly(command) => {
-            let path = executable(&name).context("未找到指定的本机工具。")?;
-            let mut process = tokio::process::Command::new(path);
-            if name == "python" {
-                process.args(["-I", "-S"]);
-            }
-            process.arg(arg);
-            process
-        }
-        _ => bail!("该命令没有受控执行入口，请使用本机文件工具或直接在终端运行。"),
-    };
-    process.current_dir(cwd).kill_on_drop(true);
-    let timeout = Duration::from_secs(timeout.unwrap_or(30).clamp(1, 300));
-    let output = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => bail!("请求已停止。"),
-        result = tokio::time::timeout(timeout, process.output()) => result.context("本机命令执行超时。")??,
-    };
-    let decode = |bytes: &[u8]| {
-        if bytes.get(1) == Some(&0) {
-            String::from_utf16_lossy(
-                &bytes
-                    .chunks_exact(2)
-                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                    .collect::<Vec<_>>(),
+
+    // Fast, zero-shell bounded path for simple file inspection/copy/delete commands.
+    let mut process = if let Ok(tokens) = words(trimmed) {
+        let args = &tokens[1..];
+        let name = tokens[0].to_ascii_lowercase();
+        let base = Some(cwd.as_path());
+        let target = |text: &str| PathBuf::from(text);
+        let apply = |action| {
+            file_action(
+                diagnostics,
+                base,
+                action,
+                Some(&mut tracker.lock().unwrap()),
             )
-        } else {
-            String::from_utf8_lossy(bytes).into_owned()
+        };
+        match (name.as_str(), args) {
+            ("ls" | "dir" | "get-childitem", []) => return apply(FileAction::List(Path::new(""))),
+            ("ls" | "dir" | "get-childitem", [path]) if !path.starts_with('-') => {
+                return apply(FileAction::List(&target(path)));
+            }
+            ("cat" | "type" | "get-content", [path]) if !path.starts_with('-') => {
+                return apply(FileAction::Read(&target(path), None, None));
+            }
+            ("rg", [query, path]) if !query.starts_with('-') && !path.starts_with('-') => {
+                return apply(FileAction::Search(&target(path), query));
+            }
+            ("cp" | "copy" | "copy-item", [source, destination])
+                if !source.starts_with('-') && !destination.starts_with('-') =>
+            {
+                return apply(FileAction::Copy(&target(source), &target(destination)));
+            }
+            ("rm" | "del" | "remove-item", [path]) if !path.starts_with('-') => {
+                return apply(FileAction::Delete(&target(path)));
+            }
+            ("pwd" | "get-location", []) => cwd_command(),
+            ("python" | "rustc" | "cargo" | "node", [arg]) if readonly(trimmed) => {
+                let path = executable(&name).context("未找到指定的本机工具。")?;
+                let mut cmd = tokio::process::Command::new(path);
+                if name == "python" {
+                    cmd.args(["-I", "-S"]);
+                }
+                cmd.arg(arg);
+                apply_no_window(&mut cmd);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    cmd.as_std_mut().process_group(0);
+                }
+                cmd
+            }
+            ("git", _) if readonly(trimmed) => {
+                let path = executable("git").context("未找到本机 git 工具。")?;
+                let mut cmd = tokio::process::Command::new(path);
+                cmd.args(args);
+                apply_no_window(&mut cmd);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    cmd.as_std_mut().process_group(0);
+                }
+                cmd
+            }
+            ("where" | "which", [tool]) if readonly(trimmed) => {
+                return match executable(tool) {
+                    Some(found) => Ok(found.display().to_string()),
+                    None => bail!("未找到指定的本机工具：{tool}"),
+                };
+            }
+            _ => shell_command(trimmed),
         }
+    } else {
+        shell_command(trimmed)
     };
-    let mut text = decode(&output.stdout);
-    text.push_str(&decode(&output.stderr));
-    let text: String = redact(&text).chars().take(12_000).collect();
+
+    process
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = process.spawn().context("无法启动本机命令进程。")?;
+    let mut tree_guard = ProcessTreeGuard::attach(&child);
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|s| tokio::spawn(read_capped_pipe(s)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|s| tokio::spawn(read_capped_pipe(s)));
+
+    let timeout = Duration::from_secs(timeout.unwrap_or(30).clamp(1, 300));
+    let wait_result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            tree_guard.kill_tree();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(t) = stdout_task { t.abort(); }
+            if let Some(t) = stderr_task { t.abort(); }
+            bail!("请求已停止。");
+        }
+        _ = tokio::time::sleep(timeout) => {
+            tree_guard.kill_tree();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(t) = stdout_task { t.abort(); }
+            if let Some(t) = stderr_task { t.abort(); }
+            bail!("本机命令执行超时。");
+        }
+        status = child.wait() => status?,
+    };
+    tree_guard.disarm();
+
+    let (stdout_bytes, out_trunc) = match stdout_task {
+        Some(task) => task.await.unwrap_or_else(|_| Ok((Vec::new(), false)))?,
+        None => (Vec::new(), false),
+    };
+    let (stderr_bytes, err_trunc) = match stderr_task {
+        Some(task) => task.await.unwrap_or_else(|_| Ok((Vec::new(), false)))?,
+        None => (Vec::new(), false),
+    };
+
+    let mut text = decode_output_bytes(&stdout_bytes);
+    let stderr_text = decode_output_bytes(&stderr_bytes);
+    if !stderr_text.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&stderr_text);
+    }
+    let redacted = redact(&text);
+    let char_count = redacted.chars().count();
+    let mut final_text: String = redacted.chars().take(12_000).collect();
+    if out_trunc || err_trunc || char_count > 12_000 {
+        final_text.push_str("\n...[输出已截断]");
+    }
     ensure!(
-        output.status.success(),
-        "本机命令失败（{}）。{text}",
-        output.status
+        wait_result.success(),
+        "本机命令失败（{}）。{}",
+        wait_result,
+        final_text
     );
-    Ok(text)
+    Ok(final_text)
 }
 
 #[cfg(test)]
@@ -510,7 +900,153 @@ mod tests {
         }
         assert!(readonly("cat \"project notes.txt\""));
         assert!(readonly("rustc --version"));
+        assert!(readonly("git status --short --branch"));
+        assert!(readonly("git log --oneline -n 5"));
+        assert!(readonly("where cargo"));
+        assert!(!readonly("git diff --output=leak.txt"));
+        assert!(!readonly("git status && echo pwn"));
         assert!(!readonly("rm notes.txt"));
+    }
+
+    #[tokio::test]
+    async fn general_shell_requires_approval_in_smart_and_runs_utf8_and_pipes_when_approved() -> Result<()> {
+        use crate::ai::{Approval, Permission, Skills, ToolContext, ToolRequest};
+        let temp =
+            tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated test root")?)?;
+        let root = dunce::canonicalize(temp.path())?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let diagnostics = Diagnostics::new(
+            root.join("install"),
+            root.join("data"),
+            root.join("plugins"),
+            root.join("logs"),
+        );
+        let context = ToolContext {
+            diagnostics,
+            workspace: Some(dunce::canonicalize(&workspace)?),
+            devices: None,
+            references: Vec::new(),
+        };
+        let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+        let cancel = CancellationToken::new();
+        let skills = Skills::default();
+        let shell_cmd = if cfg!(windows) {
+            "Write-Output '你好_PortCanvas' | ForEach-Object { $_ + '_OK' }"
+        } else {
+            "printf '你好_PortCanvas' | sed 's/$/_OK/'"
+        };
+        let req = ToolRequest::RunLocalCommand {
+            command: shell_cmd.into(),
+            cwd: None,
+            timeout_seconds: Some(15),
+        };
+        assert_eq!(req.approval(Permission::Smart), Approval::Required);
+        assert_eq!(req.approval(Permission::Full), Approval::Automatic);
+        assert!(req
+            .execute_local(&context, &skills, Permission::Smart, false, &tracker, &cancel)
+            .await
+            .is_err());
+        let out = req
+            .execute_local(&context, &skills, Permission::Smart, true, &tracker, &cancel)
+            .await?;
+        assert!(out.contains("你好_PortCanvas_OK"), "unexpected output: {out}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn general_shell_cancellation_kills_grandchild_process_tree() -> Result<()> {
+        use crate::ai::{Permission, Skills, ToolContext, ToolRequest};
+        let temp =
+            tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated test root")?)?;
+        let root = dunce::canonicalize(temp.path())?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let pid_file = workspace.join("grandchild.pid");
+        let diagnostics = Diagnostics::new(
+            root.join("install"),
+            root.join("data"),
+            root.join("plugins"),
+            root.join("logs"),
+        );
+        let context = ToolContext {
+            diagnostics,
+            workspace: Some(dunce::canonicalize(&workspace)?),
+            devices: None,
+            references: Vec::new(),
+        };
+        let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+        let cancel = CancellationToken::new();
+        let skills = Skills::default();
+
+        // Spawn a shell that starts a sleeping grandchild process and writes the grandchild PID.
+        let pid_path = pid_file.display().to_string();
+        let command = if cfg!(windows) {
+            format!(
+                "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping -n 30 127.0.0.1 >nul' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id; Wait-Process -Id $p.Id",
+                pid_path.replace('\'', "''")
+            )
+        } else {
+            format!(
+                "sleep 30 & echo $! > '{}' ; wait",
+                pid_path.replace('\'', "'\\''")
+            )
+        };
+        let req = ToolRequest::RunLocalCommand {
+            command,
+            cwd: None,
+            timeout_seconds: Some(30),
+        };
+
+        let cancel_trigger = cancel.clone();
+        let pid_watch = pid_file.clone();
+        let watcher = tokio::spawn(async move {
+            for _ in 0..100 {
+                if let Ok(content) = fs::read_to_string(&pid_watch) {
+                    if let Ok(pid) = content.trim().parse::<u32>() {
+                        cancel_trigger.cancel();
+                        return Some(pid);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            cancel_trigger.cancel();
+            None
+        });
+
+        let res = req
+            .execute_local(&context, &skills, Permission::Full, true, &tracker, &cancel)
+            .await;
+        assert!(res.is_err(), "expected cancellation error");
+        let child_pid = watcher.await?.context("grandchild PID file was not written")?;
+
+        // Give OS a brief moment to finalize process termination and verify grandchild is dead.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+            use windows_sys::Win32::System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            unsafe {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, child_pid);
+                if !handle.is_null() {
+                    let mut code: u32 = 0;
+                    let ok = GetExitCodeProcess(handle, &mut code);
+                    CloseHandle(handle);
+                    assert!(
+                        ok == 0 || code != STILL_ACTIVE as u32,
+                        "grandchild PID {child_pid} still active after tree cancel!"
+                    );
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            let alive = unsafe { libc::kill(child_pid as libc::pid_t, 0) == 0 };
+            assert!(!alive, "grandchild PID {child_pid} still active after killpg!");
+        }
+        Ok(())
     }
 
     #[tokio::test]
