@@ -185,8 +185,8 @@ impl Client {
         Ok(Self(
             reqwest::Client::builder()
                 .user_agent(concat!("PortCanvas/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(90))
+                .connect_timeout(Duration::from_secs(30))
+                .tcp_keepalive(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             None,
@@ -275,10 +275,15 @@ impl Client {
             let Some(url) = next.take() else {
                 return Ok(models.into_iter().collect());
             };
-            let response = Self::auth(self.0.get(url.clone()), &url, channel.protocol, key)?
-                .send()
-                .await
-                .map_err(transport_error)?;
+            let response = Self::auth(
+                self.0.get(url.clone()).timeout(Duration::from_secs(30)),
+                &url,
+                channel.protocol,
+                key,
+            )?
+            .send()
+            .await
+            .map_err(transport_error)?;
             if response.status() == StatusCode::NOT_FOUND
                 && channel.protocol == Protocol::Anthropic
                 && url == base
