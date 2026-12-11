@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 type Id = uuid::Uuid;
 type Jobs = Arc<Mutex<Vec<JoinHandle<()>>>>;
 const CUSTOM_PRESET: usize = PRESETS.len() - 1;
-const MAX_ATTACHMENTS: usize = 8;
+const MAX_ATTACHMENTS: usize = 20;
 const MAX_TOOL_PREVIEWS: usize = 24;
 
 struct NativeSnapshots {
@@ -753,7 +753,7 @@ impl Controller {
         on!(on_ai_add_skill_directory, |c, ui| {
             let workspace = c.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
             if let Some(folder) = pick_folder(workspace.as_deref()) {
-                c.config_action(&ui, c.update_skills(|settings| {
+                c.settings_action(&ui, c.update_skills(|settings| {
                     if !settings.extra_directories.contains(&folder) {
                         settings.extra_directories.push(folder);
                     }
@@ -763,7 +763,7 @@ impl Controller {
         });
         on!(on_ai_skill_action, |c, ui, path, kind, enabled| {
             let path = PathBuf::from(path.as_str());
-            c.config_action(&ui, c.update_skills(|settings| match kind {
+            c.settings_action(&ui, c.update_skills(|settings| match kind {
                 0 if enabled => { settings.disabled_directories.remove(&path); }
                 0 => { settings.disabled_directories.insert(path); }
                 1 if enabled => { settings.disabled_skills.remove(&path); }
@@ -992,20 +992,42 @@ impl Controller {
         let workspace = self.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
         let catalog = self.skills(workspace.as_deref());
         ui.set_ai_skill_count(catalog.entries.len() as i32);
-        let rows = catalog.directories.into_iter().map(|directory| AiSkillRow {
-            label: directory.path.to_string_lossy().as_ref().into(),
-            path: directory.path.to_string_lossy().as_ref().into(),
-            directory: true,
-            removable: directory.removable,
-            active: directory.enabled,
-        }).chain(catalog.entries.into_iter().map(|skill| AiSkillRow {
-            label: skill.name.into(),
-            path: skill.file.to_string_lossy().as_ref().into(),
-            directory: false,
-            removable: false,
-            active: skill.enabled,
-        })).collect::<Vec<_>>();
-        ui.set_ai_skill_rows(ModelRc::new(VecModel::from(rows)));
+        let dir_rows = catalog
+            .directories
+            .into_iter()
+            .map(|directory| AiSkillRow {
+                label: directory.path.to_string_lossy().as_ref().into(),
+                description: "".into(),
+                path: directory.path.to_string_lossy().as_ref().into(),
+                directory: true,
+                removable: directory.removable,
+                active: directory.enabled,
+            })
+            .collect::<Vec<_>>();
+        let skill_rows = catalog
+            .entries
+            .into_iter()
+            .map(|skill| AiSkillRow {
+                label: skill.name.into(),
+                description: skill.description.into(),
+                path: skill.file.to_string_lossy().as_ref().into(),
+                directory: false,
+                removable: false,
+                active: skill.enabled,
+            })
+            .collect::<Vec<_>>();
+        ui.set_ai_skill_dirs(ModelRc::new(VecModel::from(dir_rows)));
+        ui.set_ai_skill_rows(ModelRc::new(VecModel::from(skill_rows)));
+    }
+
+    fn settings_action(&self, ui: &Workbench, result: Result<()>) {
+        ui.set_settings_error(
+            result
+                .err()
+                .map(|error| redact(&error.to_string()))
+                .unwrap_or_default()
+                .into(),
+        );
     }
 
     fn config_action(&self, ui: &Workbench, result: Result<()>) {
@@ -1764,7 +1786,7 @@ impl Controller {
             let composer = state.composers.entry(id).or_default();
             ensure!(
                 composer.attachments.len() + paths.len() <= MAX_ATTACHMENTS,
-                "每条消息最多可附加 8 个文件。"
+                "每条消息最多可附加 20 个文件。"
             );
             let added = paths
                 .iter()
@@ -1789,7 +1811,7 @@ impl Controller {
             let mut state = self.state.lock().unwrap();
             let id = state.active.context("尚未选择对话。")?;
             let composer = state.composers.entry(id).or_default();
-            ensure!(composer.attachments.len() < MAX_ATTACHMENTS, "每条消息最多可附加 8 个文件。");
+            ensure!(composer.attachments.len() < MAX_ATTACHMENTS, "每条消息最多可附加 20 个文件。");
             composer.attachments.push(attachment);
             Ok(())
         })();
@@ -2194,7 +2216,7 @@ impl Controller {
                 attachments: Vec::new(),
             }];
             let title = tokio::time::timeout(
-                Duration::from_secs(12),
+                Duration::from_secs(30),
                 client.stream_with_effort(
                     &channel, &messages, &[], &[], ReasoningEffort::Low, &cancel, |_| {},
                 ),
@@ -2262,7 +2284,7 @@ impl Controller {
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-            result = tokio::time::timeout(Duration::from_secs(15), client.summarize(channel, &plan.transcript, cancel)) => {
+            result = tokio::time::timeout(Duration::from_secs(120), client.summarize(channel, &plan.transcript, cancel)) => {
                 result.ok().and_then(Result::ok).unwrap_or(plan.fallback)
             }
         };
@@ -3215,7 +3237,7 @@ fn render_telemetry(ui: &Workbench, session: Option<&Session>, window: u64, comp
 fn ensure_attachment_limits(current: &[Attachment], added: &[Attachment]) -> Result<()> {
     ensure!(
         current.len() + added.len() <= MAX_ATTACHMENTS,
-        "每条消息最多可附加 8 个文件。"
+        "每条消息最多可附加 20 个文件。"
     );
     let image_bytes: usize = current
         .iter()
@@ -3226,8 +3248,8 @@ fn ensure_attachment_limits(current: &[Attachment], added: &[Attachment]) -> Res
         })
         .sum();
     ensure!(
-        image_bytes <= 28 * 1024 * 1024,
-        "每条消息最多可附加 20 MiB 图片。"
+        image_bytes <= 88 * 1024 * 1024,
+        "每条消息最多可附加 64 MiB 图片。"
     );
     Ok(())
 }

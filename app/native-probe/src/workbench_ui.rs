@@ -155,9 +155,9 @@ slint::slint! {
         property <float> settings-content-phase:root.settings-entering&&AppColors.motion?0:1;
         animate settings-content-phase {duration:root.settings-entering||!AppColors.motion?0ms:220ms;easing:cubic-bezier(0.16,1,0.3,1);}
         Timer {interval:AppColors.motion?16ms:1ms;running:root.settings-entering;triggered=>{root.settings-entering=false;}}
-        changed settings-section=>{root.settings-entering=true;root.settings-tab-synced(root.settings-section);if root.settings-section==1&&root.settings-open{root.refresh-logs();}}
+        changed settings-section=>{root.settings-entering=true;root.settings-tab-synced(root.settings-section);if root.settings-section==1&&root.settings-open{root.refresh-logs();}if root.settings-section==2&&root.settings-open{root.ai-refresh-skills();}}
         in property <string> log-usage;in property <bool> log-usage-known:false;
-        changed settings-open=>{root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
+        changed settings-open=>{root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open&&root.settings-section==2{root.ai-refresh-skills();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-skills.focus();}else if root.settings-section==3{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
         in-out property <bool> connection-details-open:false;
         changed busy=>{if root.busy{root.connection-details-open=true;}}
         in-out property <string> display:":0";
@@ -230,7 +230,7 @@ slint::slint! {
         in property <bool> ai-configured:false;
         in-out property <bool> ai-sidebar-open:true;
         in-out property <bool> ai-config-open:false;
-        changed ai-config-open => { if root.ai-config-open { root.ai-refresh-skills(); } }
+        in property <[AiSkillRow]> ai-skill-dirs;
         in property <[AiSkillRow]> ai-skill-rows;
         in property <int> ai-skill-count;
         callback ai-refresh-skills();
@@ -562,7 +562,8 @@ slint::slint! {
                 else if root.settings-open{
                     if previous==14{root.color-focus-ticket+=1;}
                     else if root.settings-section==1{settings-storage.focus();}
-                    else if root.settings-section==2{settings-about.focus();}
+                    else if root.settings-section==2{settings-skills.focus();}
+                    else if root.settings-section==3{settings-about.focus();}
                     else{settings-general.focus();}
                 } else {main-focus.focus();}
                 root.dialog-closed();
@@ -670,7 +671,7 @@ slint::slint! {
                         Image {x:root.native-macos?34px:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:root.native-macos?130px:138px;height:root.native-macos?28px:30px;}
                     }
                     if root.update-phase=="available":Rectangle {width:update-button.preferred-width;horizontal-stretch:0;background:transparent;
-                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.main-can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
+                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.main-can-interact;clicked=>{root.settings-section=3;root.settings-open=true;}}
                     }
                     header-drag:=Rectangle {background:transparent;horizontal-stretch:1;}
                     if root.page!=0:Rectangle {width:96px;horizontal-stretch:0;background:transparent;
@@ -959,10 +960,6 @@ slint::slint! {
                         default-workspace:root.ai-default-workspace;session-workspace:root.ai-session-workspace;
                         config-message:root.ai-config-message;config-error:root.ai-config-error;
                         edit-is-default:root.ai-edit-is-default;can-delete-channel:root.ai-can-delete-channel;
-                        skill-rows:root.ai-skill-rows;skill-count:root.ai-skill-count;
-                        refresh-skills=>{root.ai-refresh-skills();}
-                        add-skill-directory=>{root.ai-add-skill-directory();}
-                        skill-action(path,kind,enabled)=>{root.ai-skill-action(path,kind,enabled);}
                         tr(s,e)=>{return root.tr(s,e);}
                         close=>{root.ai-config-open=false;}
                         preset-changed(i)=>{root.ai-preset-changed(i);}protocol-changed(i)=>{root.ai-protocol-changed(i);}
@@ -1111,7 +1108,7 @@ slint::slint! {
                         Rectangle {width:174px;horizontal-stretch:0;background:transparent;
                             VerticalBox {padding-left:16px;padding-right:16px;padding-top:24px;padding-bottom:24px;spacing:16px;
                                 Text {text:root.tr("设置",root.english);font-size:20px;font-weight:AppColors.bold-weight;color:AppColors.ink;height:44px;vertical-stretch:0;}
-                                Rectangle {height:142px;vertical-stretch:0;background:transparent;accessible-role:tab-list;
+                                Rectangle {height:192px;vertical-stretch:0;background:transparent;accessible-role:tab-list;
                                     property <int> active-set-idx:root.settings-hover-index>=0?root.settings-hover-index:root.settings-section;
                                     settings-pill:=Rectangle {
                                         property <length> pw:root.inline-glass?(root.settings-bubble-w * 1px):parent.width;
@@ -1126,7 +1123,8 @@ slint::slint! {
                                     }
                                     settings-general:=SettingsTab {y:0px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("通用",root.english);icon:@image-url("icons/general.svg");selected:active-set-idx==0;enabled:root.can-interact;clicked=>{root.settings-section=0;}}
                                     settings-storage:=SettingsTab {y:50px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("存储",root.english);icon:@image-url("icons/files.svg");selected:active-set-idx==1;enabled:root.can-interact;clicked=>{root.settings-section=1;}}
-                                    settings-about:=SettingsTab {y:100px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("关于",root.english);icon:@image-url("icons/about.svg");selected:active-set-idx==2;enabled:root.can-interact;clicked=>{root.settings-section=2;}}
+                                    settings-skills:=SettingsTab {y:100px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("技能",root.english);icon:@image-url("icons/plugins.svg");selected:active-set-idx==2;enabled:root.can-interact;clicked=>{root.settings-section=2;}}
+                                    settings-about:=SettingsTab {y:150px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("关于",root.english);icon:@image-url("icons/about.svg");selected:active-set-idx==3;enabled:root.can-interact;clicked=>{root.settings-section=3;}}
                                     // Slot 5: Active vertical jelly crystal bubble over intact settings-panel glass!
                                     if root.inline-glass&&!root.material-solid&&root.settings-morph>0.005:Rectangle {
                                         property <length> pw:root.settings-bubble-w * 1px;
@@ -1159,13 +1157,13 @@ slint::slint! {
                         }
                         VerticalBox {padding:24px;spacing:20px;
                             HorizontalBox {padding:0px;vertical-stretch:0;
-                                Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
+                                Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":root.settings-section==2?"技能与规则":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
                                 Rectangle {background:transparent;horizontal-stretch:1;}
                             }
                             if root.settings-error!="":Text {text:root.tr(root.settings-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             if root.logs-error!=""&&root.settings-section==1:Text {text:root.tr(root.logs-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             SlimScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;spacing:18px;
+                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:14px;spacing:18px;
                                     if root.settings-section==0:VerticalBox {padding:0px;spacing:18px;
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
@@ -1204,7 +1202,69 @@ slint::slint! {
                         }
                         Text {text:root.tr("留空表示不限；自动清理最早的已结束日志，保留正在记录的日志。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
                     }
-                                    if root.settings-section==2:VerticalBox {padding:0px;spacing:16px;
+                                    if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
+                        Text {text:root.tr("自动扫描 PortCanvas 自有目录、~/.gemini/config/skills、~/.agents/skills、~/.claude/skills 与当前工作区技能目录及 AGENTS.md。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                        HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                            Text {text:root.tr("技能目录",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                            Rectangle {background:transparent;horizontal-stretch:1;}
+                            ActionButton {height:30px;border-radius:8px;icon:@image-url("icons/folder-add.svg");has-icon:true;text:root.tr("添加技能目录",root.english);enabled:root.can-interact;clicked=>{root.ai-add-skill-directory();}}
+                            ActionButton {height:30px;border-radius:8px;text:root.tr("刷新",root.english);enabled:root.can-interact;clicked=>{root.ai-refresh-skills();}}
+                        }
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:10px;spacing:8px;
+                                for row in root.ai-skill-dirs: HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    Text {text:row.label;font-size:12px;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;horizontal-stretch:1;}
+                                    VerticalLayout {alignment:center;horizontal-stretch:0;
+                                        Rectangle {
+                                            preferred-width:dir-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                            dir-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
+                                        }
+                                    }
+                                    ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,0,!row.active);}}
+                                    if row.removable: ActionButton {height:28px;border-radius:8px;text:root.tr("移除目录",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,2,false);}}
+                                }
+                            }
+                        }
+                        Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
+                        HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                            Text {text:root.tr("已发现技能",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                            VerticalLayout {alignment:center;horizontal-stretch:0;
+                                Rectangle {
+                                    preferred-width:skill-cnt.preferred-width + 14px;height:22px;border-radius:7px;
+                                    background:AppColors.soft;
+                                    skill-cnt:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.ai-skill-count;font-size:11px;color:AppColors.muted;vertical-alignment:center;}
+                                }
+                            }
+                            Rectangle {background:transparent;horizontal-stretch:1;}
+                        }
+                        if root.ai-skill-count==0: Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:14px;spacing:4px;
+                                Text {text:root.tr("暂未发现可用技能，可点击上方「添加技能目录」添加本地 Skill 文件夹。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                            }
+                        }
+                        if root.ai-skill-count>0: VerticalBox {padding:0px;spacing:10px;
+                            for row in root.ai-skill-rows: Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                                VerticalBox {padding:12px;spacing:6px;
+                                    HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                        Text {text:row.label;font-size:13px;font-weight:AppColors.bold-weight;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;}
+                                        VerticalLayout {alignment:center;horizontal-stretch:0;
+                                            Rectangle {
+                                                preferred-width:sk-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                                sk-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
+                                            }
+                                        }
+                                        Rectangle {background:transparent;horizontal-stretch:1;}
+                                        ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
+                                    }
+                                    if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                                    Text {text:row.path;font-size:11px;color:AppColors.muted;overflow:elide;min-width:0px;}
+                                }
+                            }
+                        }
+                    }
+                                    if root.settings-section==3:VerticalBox {padding:0px;spacing:16px;
                         VerticalBox {padding-top:12px;padding-bottom:16px;padding-left:0px;padding-right:0px;spacing:12px;vertical-stretch:0;
                             HorizontalBox {padding:0px;Rectangle {background:transparent;horizontal-stretch:1;}Image {source:@image-url("../assets/portcanvas.png");width:76px;height:76px;horizontal-stretch:0;vertical-stretch:0;}Rectangle {background:transparent;horizontal-stretch:1;}}
                             Text {text:"PortCanvas";font-size:24px;font-weight:AppColors.bold-weight;color:AppColors.ink;horizontal-alignment:center;}

@@ -10,9 +10,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const TEXT_LIMIT: usize = 256 * 1024;
+const TEXT_LIMIT: usize = 512 * 1024;
 const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
-const READ_LIMIT: usize = 256 * 1024;
+const READ_LIMIT: usize = 512 * 1024;
 const FIELD: &str = r"password|passphrase|(?:[a-z0-9]+[_-])*api[_-]?key(?:[_-]?sealed)?|encrypted[_-]?secret|access[_-]?token|authorization|client[_-]?secret|private[_-]?key";
 static CREDENTIAL_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i)^(?:{FIELD})$")).expect("valid credential key pattern"));
@@ -156,7 +156,7 @@ impl Attachment {
                 if is_link(&meta) { continue; }
                 if meta.is_dir() {
                     folders.push(path);
-                } else if meta.is_file() && meta.len() <= 4 * 1024 * 1024 {
+                } else if meta.is_file() && meta.len() <= 16 * 1024 * 1024 {
                     count += 1;
                     if files.len() < 200 {
                         let display: String = redact(&relative.to_string_lossy()
@@ -194,7 +194,6 @@ impl Attachment {
                 ensure!(folder_entry_allowed(relative), "该路径不属于附件文件夹范围。");
                 let target = super::local_exec::resolve(&root_path.join(relative), None, false)?;
                 ensure!(within(&target, root_path) && target.is_file(), "该路径不属于附件文件夹范围。");
-                ensure!(target.metadata()?.len() <= 4 * 1024 * 1024, "附件文件超过 4 MiB。");
                 return read_lines(&target, start_line, lines);
             }
             _ => bail!("此附件不支持按指定路径读取。"),
@@ -415,7 +414,20 @@ pub(crate) fn read_lines(path: &Path, start_line: usize, lines: usize) -> Result
         if read == 0 {
             break;
         }
-        ensure!(read <= READ_LIMIT, "文件中有单行内容超出读取上限。");
+        let mut line_truncated = false;
+        if read > READ_LIMIT && !raw.ends_with(b"\n") {
+            line_truncated = true;
+            raw.truncate(READ_LIMIT);
+            // Drain the remainder of this overly long line so subsequent lines align cleanly.
+            let mut drain = Vec::new();
+            loop {
+                drain.clear();
+                let skipped = (&mut file).take(8192).read_until(b'\n', &mut drain)?;
+                if skipped == 0 || drain.ends_with(b"\n") {
+                    break;
+                }
+            }
+        }
         let boundary = raw.windows(11).any(|part| part.eq_ignore_ascii_case(b"PRIVATE KEY"));
         if boundary && raw.starts_with(b"-----BEGIN ") {
             private_key = true;
@@ -430,12 +442,23 @@ pub(crate) fn read_lines(path: &Path, start_line: usize, lines: usize) -> Result
             continue;
         }
         if line_no >= preceding {
-            let line = std::str::from_utf8(&raw).context("请选择 UTF-8 编码的文本文件。")?;
-            ensure!(!line.contains('\0'), "请选择文本文件。");
-            if result.len() + line.len() > READ_LIMIT {
+            ensure!(!raw.contains(&0), "请选择文本文件。");
+            let line = if line_truncated {
+                let mut valid = String::from_utf8_lossy(&raw).into_owned();
+                valid.push_str("...[line truncated]\n");
+                valid
+            } else {
+                std::str::from_utf8(&raw)
+                    .context("请选择 UTF-8 编码的文本文件。")?
+                    .to_owned()
+            };
+            if !result.is_empty() && result.len() + line.len() > READ_LIMIT {
                 break;
             }
-            result.push_str(line);
+            result.push_str(&line);
+            if result.len() >= READ_LIMIT {
+                break;
+            }
         }
     }
     let result = redact(&result);

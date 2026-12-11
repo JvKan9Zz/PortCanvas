@@ -549,7 +549,14 @@ fn check_current(path: &Path, expected: Option<&str>, relative: &str) -> Result<
 
 pub(crate) fn write_snapshot(path: &Path, value: Option<&str>) -> Result<()> {
     match value {
-        Some(text) => atomic_bytes(path, text.as_bytes()),
+        Some(text) => {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            atomic_bytes(path, text.as_bytes())
+        }
         None => Ok(fs::remove_file(path)?),
     }
 }

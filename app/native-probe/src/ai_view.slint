@@ -4568,6 +4568,7 @@ export component AiView inherits Rectangle {
 
 export struct AiSkillRow {
     label: string,
+    description: string,
     path: string,
     directory: bool,
     removable: bool,
@@ -4599,12 +4600,6 @@ export component AiConfigModalBody inherits VerticalBox {
     in property <string> config-error;
     in property <bool> edit-is-default: false;
     in property <bool> can-delete-channel: false;
-
-    in property <[AiSkillRow]> skill-rows;
-    in property <int> skill-count;
-    callback refresh-skills();
-    callback add-skill-directory();
-    callback skill-action(string, int, bool);
 
     pure callback tr(string, bool) -> string;
     callback close();
@@ -4660,51 +4655,6 @@ export component AiConfigModalBody inherits VerticalBox {
             padding-bottom: 0px;
             padding-right: 14px;
             spacing: 12px;
-
-            HorizontalBox {
-                padding: 0px;
-                Text {
-                    text: root.tr("Skills 与规则目录", root.english) + " · " + root.skill-count;
-                    color: AppColors.ink;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                ActionButton {
-                    text: root.tr("添加技能目录", root.english);
-                    enabled: root.enabled;
-                    clicked => { root.add-skill-directory(); }
-                }
-                ActionButton {
-                    text: root.tr("刷新", root.english);
-                    enabled: root.enabled;
-                    clicked => { root.refresh-skills(); }
-                }
-            }
-            for row in root.skill-rows: HorizontalBox {
-                padding-left: row.directory ? 0px : 14px;
-                padding-right: 0px;
-                padding-top: 0px;
-                padding-bottom: 0px;
-                vertical-stretch: 0;
-                Text {
-                    text: row.label;
-                    color: row.directory ? AppColors.ink : AppColors.muted;
-                    min-width: 0px;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                ActionButton {
-                    text: root.tr(row.active ? "停用" : "启用", root.english);
-                    enabled: root.enabled;
-                    clicked => { root.skill-action(row.path, row.directory ? 0 : 1, !row.active); }
-                }
-                if row.removable: ActionButton {
-                    text: root.tr("移除目录", root.english);
-                    enabled: root.enabled;
-                    clicked => { root.skill-action(row.path, 2, false); }
-                }
-            }
 
             // Current session workspace override
             Rectangle {

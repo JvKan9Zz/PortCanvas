@@ -271,7 +271,7 @@ fn text_image_and_large_attachments() -> Result<()> {
         matches!(Attachment::from_file(&log, &diagnostics)?.body, AttachmentBody::Text {text} if text.contains("visible") && !text.contains("synthetic-test-value"))
     );
     let large = dir.path().join("large.txt");
-    let sample = "ordinary text sample\n".repeat(16_384) + "selected line\n";
+    let sample = "ordinary text sample\n".repeat(30_000) + "selected line\n";
     fs::write(&large, &sample)?;
     let attachment = Attachment::from_file(&large, &diagnostics)?;
     assert!(
@@ -280,7 +280,7 @@ fn text_image_and_large_attachments() -> Result<()> {
     );
     let read = ToolRequest::parse(
         "read_attachment",
-        json!({"attachment_id": attachment.id, "start_line": 16_385, "lines": 1}),
+        json!({"attachment_id": attachment.id, "start_line": 30_001, "lines": 1}),
     )?;
     let context = ToolContext {
         diagnostics,

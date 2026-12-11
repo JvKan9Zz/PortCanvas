@@ -1460,5 +1460,14 @@
   "开启完全放行？": "Enable full access?",
   "坚持开放": "Enable anyway",
   "本机 Shell 与跨目录写入或删除将自动执行。\n远端设备命令与 match_program 写入将免于确认。\n联网工具可访问本机与局域网服务，网页重定向也可能指向这些地址。": "Local shell commands and writes or deletes outside the workspace run automatically.\nRemote device commands and writes to match_program run without prompts.\nWeb tools can reach this computer and LAN services, including through redirects.",
-  "仅支持无凭据的 HTTP 或 HTTPS 网页地址。": "Only HTTP or HTTPS URLs without embedded credentials are supported."
+  "仅支持无凭据的 HTTP 或 HTTPS 网页地址。": "Only HTTP or HTTPS URLs without embedded credentials are supported.",
+  "技能": "Skills",
+  "技能与规则": "Skills & Rules",
+  "技能目录": "Skill directories",
+  "已发现技能": "Discovered skills",
+  "自动扫描 PortCanvas 自有目录、~/.gemini/config/skills、~/.agents/skills、~/.claude/skills 与当前工作区技能目录及 AGENTS.md。": "Automatically scans PortCanvas skills, ~/.gemini/config/skills, ~/.agents/skills, ~/.claude/skills, and workspace skills / AGENTS.md.",
+  "暂未发现可用技能，可点击上方「添加技能目录」添加本地 Skill 文件夹。": "No skills discovered yet. Click \"Add directory\" above to add a local skill folder.",
+  "每条消息最多可附加 20 个文件。": "At most 20 files can be attached per message.",
+  "每条消息最多可附加 64 MiB 图片。": "At most 64 MiB of images can be attached per message.",
+  "仅可读取当前技能目录内的文件。": "Only files inside the active skill directory can be read."
 }

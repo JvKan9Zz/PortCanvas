@@ -10,8 +10,8 @@ use std::{
 
 const BING: &str = "https://www.bing.com/search";
 const DUCKDUCKGO: &str = "https://html.duckduckgo.com/html/";
-const MAX_BYTES: usize = 512 * 1024;
-const MAX_CHARS: usize = 12_000;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CHARS: usize = 24_000;
 const MAX_REDIRECTS: usize = 5;
 
 struct SearchResult {
@@ -99,7 +99,7 @@ pub(super) async fn fetch(input: &str, mode: WebAccessMode) -> Result<String> {
 async fn fetch_with_client(input: &str, mode: WebAccessMode, client: &Client) -> Result<String> {
     let mut url = Url::parse(input.trim()).map_err(|_| anyhow!("请输入有效的公开网页地址。"))?;
     url.set_fragment(None);
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         for redirect in 0..=MAX_REDIRECTS {
             validate_url(&url, mode)?;
             let response = client
@@ -246,23 +246,21 @@ async fn limited_text(mut response: Response) -> Result<String> {
         "网页服务返回 HTTP {}。",
         response.status().as_u16()
     );
-    ensure!(
-        response
-            .content_length()
-            .is_none_or(|len| len <= MAX_BYTES as u64),
-        "网页响应超过 512 KiB。"
-    );
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| anyhow!("读取网页响应失败。"))?
     {
-        ensure!(
-            chunk.len() <= MAX_BYTES - bytes.len(),
-            "网页响应超过 512 KiB。"
-        );
-        bytes.extend_from_slice(&chunk);
+        let remaining = MAX_BYTES.saturating_sub(bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = remaining.min(chunk.len());
+        bytes.extend_from_slice(&chunk[..take]);
+        if bytes.len() >= MAX_BYTES {
+            break;
+        }
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

@@ -729,7 +729,7 @@ impl ToolContext {
                 search(&self.read_workspace_path(path)?, query)?
             }
             ToolRequest::WriteWorkspaceFile { path, content } => {
-                ensure!(content.len() <= 4 * 1024 * 1024, "工具单次最多可写入 4 MiB。");
+                ensure!(content.len() <= 16 * 1024 * 1024, "工具单次最多可写入 16 MiB。");
                 let path = self.writable(path, true)?;
                 ensure!(
                     approved || permission == Permission::Full || !is_match_program(&path),
@@ -746,8 +746,8 @@ impl ToolContext {
                 );
                 ensure!(!old.is_empty(), "请提供要替换的原文。");
                 ensure!(
-                    fs::metadata(&path)?.len() <= 4 * 1024 * 1024 && new.len() <= 4 * 1024 * 1024,
-                    "工具单次最多可编辑 4 MiB。"
+                    fs::metadata(&path)?.len() <= 16 * 1024 * 1024 && new.len() <= 16 * 1024 * 1024,
+                    "工具单次最多可编辑 16 MiB。"
                 );
                 let revised = replace_unique(fs::read_to_string(&path)?, old, new)?;
                 self.apply_workspace_edit(&path, Some(&revised), tracker)?;
@@ -916,15 +916,15 @@ impl ToolSpec {
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
             spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
-            spec("run_local_command", "Run a command in the local PC shell (PowerShell 7/CMD on Windows, zsh/sh on macOS/Linux). Default timeout 30s, max 300s, with process-tree cleanup on timeout or cancel. Strict read-only commands auto-run in Smart mode; mutating or general shell commands require explicit confirmation in Smart/AskAll modes and auto-run in Full mode. Prefer local/workspace file tools for tracked Diff & one-click undo edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
+            spec("run_local_command", "Run a command in the local PC shell (PowerShell 7/CMD on Windows, zsh/sh on macOS/Linux). Default timeout 30s, max 1800s, with process-tree cleanup on timeout or cancel. Strict read-only commands auto-run in Smart mode; mutating or general shell commands require explicit confirmation in Smart/AskAll modes and auto-run in Full mode. Prefer local/workspace file tools for tracked Diff & one-click undo edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
             spec("list_local_files", "List a local directory. Absolute paths can address another workspace.", &[optional_path]),
-            spec("read_local_file", "Read redacted UTF-8 lines in a local file.", &[path, start, lines]),
+            spec("read_local_file", "Read redacted UTF-8 lines in a local file (streaming line read, no whole-file size cap).", &[path, start, lines]),
             spec("search_local_files", "Search ordinary local text files for a literal query.", &[query, optional_path]),
-            spec("copy_local_path", "Copy one ordinary UTF-8 file and track it for undo.", &[("source", "string", true), ("destination", "string", true)]),
-            spec("write_local_file", "Write an ordinary UTF-8 file under an existing directory.", &[path, ("content", "string", true)]),
-            spec("edit_local_file", "Replace a unique exact string in one ordinary UTF-8 file.", &[path, ("old", "string", true), ("new", "string", true)]),
+            spec("copy_local_path", "Copy a regular file up to 128 MiB (supports binary files; tracks Diff/undo for UTF-8 text up to 16 MiB and auto-creates missing parent directories).", &[("source", "string", true), ("destination", "string", true)]),
+            spec("write_local_file", "Write a UTF-8 text file up to 16 MiB (auto-creates missing parent directories).", &[path, ("content", "string", true)]),
+            spec("edit_local_file", "Replace a unique exact string in a UTF-8 file up to 16 MiB.", &[path, ("old", "string", true), ("new", "string", true)]),
             spec("delete_local_file", "Delete a single ordinary UTF-8 file, retaining an undo snapshot.", &[path]),
-            spec("read_skill", "Read the enabled skill named in the runtime manifest or a file under its references directory.", &[("name", "string", true), ("reference", "string", false)]),
+            spec("read_skill", "Read the enabled skill named in the runtime manifest (SKILL.md or any file inside its skill directory, such as references/* or scripts/*).", &[("name", "string", true), ("reference", "string", false)]),
             spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
             spec("fetch_webpage", "Read text from an HTTP or HTTPS webpage within the active permission mode. Returns the source URL and visible text.", &[("url", "string", true)]),
         ];
@@ -947,7 +947,7 @@ impl ToolSpec {
                 ),
                 spec(
                     "write_workspace_file",
-                    "Create or replace a text file under an existing workspace directory.",
+                    "Create or replace a UTF-8 text file up to 16 MiB in the selected workspace (auto-creates missing parent directories).",
                     &[path, ("content", "string", true)],
                 ),
                 spec(

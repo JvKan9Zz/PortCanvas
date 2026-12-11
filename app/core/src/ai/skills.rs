@@ -1,6 +1,6 @@
 //! Discover metadata only. The model requests the body or a reference explicitly.
 use super::{local_exec, redact};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -180,28 +180,46 @@ impl Skills {
     }
 
     pub(crate) fn read(&self, name: &str, reference: Option<&Path>) -> Result<String> {
+        const SKILL_READ_LIMIT: usize = 512 * 1024;
         let skill = self
             .entries
             .iter()
             .find(|entry| entry.enabled && entry.name == name)
             .context("未找到已启用的技能。")?;
-        let Some(reference) = reference else {
-            return read_bounded(&skill.file, 128 * 1024);
+        let Some(raw_reference) = reference else {
+            return read_bounded(&skill.file, SKILL_READ_LIMIT);
         };
+        let mut normalized = PathBuf::new();
+        for component in raw_reference.components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(part) => normalized.push(part),
+                _ => bail!("仅可读取当前技能目录内的文件。"),
+            }
+        }
+        if normalized.as_os_str().is_empty() || normalized == Path::new("SKILL.md") {
+            return read_bounded(&skill.file, SKILL_READ_LIMIT);
+        }
+        let skill_dir = dunce::canonicalize(skill.file.parent().context("技能目录缺失。")?)?;
+        let direct = skill_dir.join(&normalized);
+        let candidate = if direct.is_file() {
+            direct
+        } else if !normalized.starts_with("references") {
+            let in_refs = skill_dir.join("references").join(&normalized);
+            if in_refs.is_file() {
+                in_refs
+            } else {
+                direct
+            }
+        } else {
+            direct
+        };
+        let resolved = local_exec::resolve(&candidate, None, false)?;
         ensure!(
-            reference == Path::new("SKILL.md")
-                || (reference.starts_with("references")
-                    && reference
-                        .components()
-                        .all(|c| matches!(c, Component::Normal(_)))),
-            "只可读取技能正文或 references 子目录。"
+            resolved.starts_with(&skill_dir),
+            "仅可读取当前技能目录内的文件。"
         );
-        let target = skill
-            .file
-            .parent()
-            .context("技能目录缺失。")?
-            .join(reference);
-        read_bounded(&local_exec::resolve(&target, None, false)?, 128 * 1024)
+        read_bounded(&resolved, SKILL_READ_LIMIT)
     }
 }
 
@@ -214,11 +232,13 @@ mod tests {
             tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated root")?)?;
         let skill = root.path().join("skills").join("example");
         fs::create_dir_all(skill.join("references"))?;
+        fs::create_dir_all(skill.join("scripts"))?;
         fs::write(
             skill.join("SKILL.md"),
             "---\nname: local-test-example\ndescription: compact metadata\n---\nFull content",
         )?;
         fs::write(skill.join("references").join("sample.md"), "Reference text")?;
+        fs::write(skill.join("scripts").join("helper.py"), "print('ok')")?;
         fs::write(root.path().join("AGENTS.md"), "Project rules")?;
         let found = Skills::discover(root.path(), Some(root.path()), &SkillSettings::default());
         assert!(found
@@ -234,6 +254,27 @@ mod tests {
             )?,
             "Reference text"
         );
+        assert_eq!(
+            found.read(
+                "local-test-example",
+                Some(Path::new("./references/sample.md"))
+            )?,
+            "Reference text"
+        );
+        assert_eq!(
+            found.read("local-test-example", Some(Path::new("sample.md")))?,
+            "Reference text"
+        );
+        assert_eq!(
+            found.read("local-test-example", Some(Path::new("scripts/helper.py")))?,
+            "print('ok')"
+        );
+        assert!(found
+            .read("local-test-example", Some(Path::new("")))?
+            .contains("Full content"));
+        assert!(found
+            .read("local-test-example", Some(Path::new("./SKILL.md")))?
+            .contains("Full content"));
         assert!(found
             .read("local-test-example", Some(Path::new("../AGENTS.md")))
             .is_err());

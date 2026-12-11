@@ -80,20 +80,20 @@ fn page_to_nav_index(page: i32) -> i32 {
     NAV_PAGES.iter().position(|&p| p == page).unwrap_or(0) as i32
 }
 
-// Settings sidebar (3 items: height=42px, pitch=50px, centers at 21, 71, 121).
+// Settings sidebar (4 items: height=42px, pitch=50px, centers at 21, 71, 121, 171).
 const SETTINGS_FIRST_CENTER: f32 = 21.0;
 const SETTINGS_PITCH: f32 = 50.0;
 
 #[inline]
 fn settings_index_to_center(idx: i32) -> f32 {
-    SETTINGS_FIRST_CENTER + (idx.clamp(0, 2) as f32) * SETTINGS_PITCH
+    SETTINGS_FIRST_CENTER + (idx.clamp(0, 3) as f32) * SETTINGS_PITCH
 }
 
 #[inline]
 fn y_to_settings_index(ly: f32) -> i32 {
     ((ly - SETTINGS_FIRST_CENTER) / SETTINGS_PITCH)
         .round()
-        .clamp(0.0, 2.0) as i32
+        .clamp(0.0, 3.0) as i32
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -223,7 +223,7 @@ impl Controller {
             54.0,
             152.0,
             SETTINGS_FIRST_CENTER,
-            settings_index_to_center(2),
+            settings_index_to_center(3),
         );
         let c = Rc::new(Self {
             ui: ui.as_weak(),
@@ -711,7 +711,7 @@ impl Controller {
                 .borrow_mut()
                 .snap(nav_index_to_center(nav_idx), 0.0, 58.0, 66.0);
             self.sync_nav_to_ui(ui);
-            let set_idx = ui.get_settings_section().clamp(0, 2);
+            let set_idx = ui.get_settings_section().clamp(0, 3);
             self.settings_axis
                 .borrow_mut()
                 .snap(settings_index_to_center(set_idx), 0.0, 42.0, 142.0);

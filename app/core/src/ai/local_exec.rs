@@ -14,7 +14,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
-const MAX_FILE: u64 = 128 * 1024;
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_COPY_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000;
 const MAX_SHELL_COMMAND_LEN: usize = 16 * 1024;
 const MAX_PIPE_CAPTURE_BYTES: usize = 256 * 1024;
@@ -99,8 +100,21 @@ pub(super) fn resolve(path: &Path, base: Option<&Path>, allow_missing: bool) -> 
     let safe = if safe.exists() {
         dunce::canonicalize(&safe)?
     } else {
-        let leaf = safe.file_name().context("本机路径缺少文件名。")?;
-        dunce::canonicalize(safe.parent().context("本机路径缺少目录。")?)?.join(leaf)
+        let mut resolved = None;
+        for ancestor in safe.ancestors().skip(1) {
+            if ancestor.exists() {
+                let meta = fs::symlink_metadata(ancestor)?;
+                ensure!(
+                    meta.is_dir() && !is_link(&meta),
+                    "目标父路径不是有效目录。"
+                );
+                let canon = dunce::canonicalize(ancestor)?;
+                let suffix = safe.strip_prefix(ancestor)?;
+                resolved = Some(canon.join(suffix));
+                break;
+            }
+        }
+        resolved.context("本机路径缺少有效的父目录。")?
     };
     check_path(&safe)?;
     Ok(safe)
@@ -124,7 +138,7 @@ fn read(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && !is_link(&meta) && meta.len() <= MAX_FILE,
-        "请选择不超过 128 KiB 的普通文本文件。"
+        "请选择不超过 16 MiB 的普通文本文件。"
     );
     let mut text = String::new();
     use std::io::Read;
@@ -224,18 +238,47 @@ pub(super) fn file_action(
     let (target, value) = match action {
         FileAction::List(root) => return listed(diagnostics, &path(root, false)?),
         FileAction::Read(input, start, lines) => {
-            let text = redact(&read(&path(input, false)?)?);
+            let resolved = path(input, false)?;
             let start = start.unwrap_or(1).max(1);
+            let count = lines.unwrap_or(200).clamp(1, 2000);
+            let text = super::diagnostics::read_lines(&resolved, start, count)?;
             return Ok(text
                 .lines()
                 .enumerate()
-                .skip(start - 1)
-                .take(lines.unwrap_or(100).min(400))
-                .map(|(n, line)| format!("{}: {line}", n + 1))
+                .map(|(n, line)| format!("{}: {line}", start + n))
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
         FileAction::Search(root, query) => return search(&path(root, false)?, diagnostics, query),
+        FileAction::Copy(from, to) => {
+            let src = path(from, false)?;
+            let dst = path(to, true)?;
+            let meta = fs::symlink_metadata(&src)?;
+            ensure!(
+                meta.is_file() && !is_link(&meta) && meta.len() <= MAX_COPY_BYTES,
+                "复制仅支持不超过 128 MiB 的普通文件。"
+            );
+            let text_trackable = meta.len() <= MAX_FILE
+                && read(&src).is_ok()
+                && (!dst.exists() || read(&dst).is_ok());
+            if !text_trackable {
+                if dst.exists() {
+                    let dst_meta = fs::symlink_metadata(&dst)?;
+                    ensure!(dst_meta.is_file() && !is_link(&dst_meta), "目标路径不是普通文件。");
+                } else if let Some(parent) = dst.parent() {
+                    if !parent.as_os_str().is_empty() && !parent.exists() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                let copied = fs::copy(&src, &dst)?;
+                return Ok(format!(
+                    "Copied {} -> {} ({copied} bytes)",
+                    redact(&src.display().to_string()),
+                    redact(&dst.display().to_string())
+                ));
+            }
+            proposed_edit(diagnostics, base, FileAction::Copy(from, to))?
+        }
         action => proposed_edit(diagnostics, base, action)?,
     };
     if let Some(tracker) = tracker {
@@ -259,6 +302,23 @@ pub(super) fn edit_preview(
     base: Option<&Path>,
     action: FileAction<'_>,
 ) -> Result<String> {
+    if let FileAction::Copy(from, to) = action {
+        let src = file_path(diagnostics, from, base, false)?;
+        let dst = file_path(diagnostics, to, base, true)?;
+        let meta = fs::symlink_metadata(&src)?;
+        ensure!(
+            meta.is_file() && !is_link(&meta) && meta.len() <= MAX_COPY_BYTES,
+            "复制仅支持不超过 128 MiB 的普通文件。"
+        );
+        if meta.len() > MAX_FILE || read(&src).is_err() || (dst.exists() && read(&dst).is_err()) {
+            return Ok(format!(
+                "Copy binary or large file ({} bytes):\n{} -> {}",
+                meta.len(),
+                redact(&src.display().to_string()),
+                redact(&dst.display().to_string())
+            ));
+        }
+    }
     let (path, after) = proposed_edit(diagnostics, base, action)?;
     let before = path.exists().then(|| read(&path)).transpose()?;
     super::diff::edit_preview(&path.to_string_lossy(), before.as_deref(), after.as_deref())
@@ -287,7 +347,7 @@ fn proposed_edit(
     if let Some(text) = &value {
         ensure!(
             text.len() <= MAX_FILE as usize && !text.contains('\0'),
-            "写入仅支持不超过 128 KiB 的 UTF-8 文本。"
+            "写入仅支持不超过 16 MiB 的 UTF-8 文本。"
         );
     }
     Ok((target, value))
@@ -823,7 +883,7 @@ pub(super) async fn run(
         .take()
         .map(|s| tokio::spawn(read_capped_pipe(s)));
 
-    let timeout = Duration::from_secs(timeout.unwrap_or(30).clamp(1, 300));
+    let timeout = Duration::from_secs(timeout.unwrap_or(30).clamp(1, 1800));
     let wait_result = tokio::select! {
         biased;
         _ = cancel.cancelled() => {
@@ -865,8 +925,8 @@ pub(super) async fn run(
     }
     let redacted = redact(&text);
     let char_count = redacted.chars().count();
-    let mut final_text: String = redacted.chars().take(12_000).collect();
-    if out_trunc || err_trunc || char_count > 12_000 {
+    let mut final_text: String = redacted.chars().take(24_000).collect();
+    if out_trunc || err_trunc || char_count > 24_000 {
         final_text.push_str("\n...[输出已截断]");
     }
     ensure!(
@@ -1161,5 +1221,85 @@ mod tests {
             assert!(check_path(Path::new(path)).is_err(), "{path}");
         }
         assert!(check_path(Path::new("ordinary.rs")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn loosened_limits_support_nested_write_large_streaming_read_and_binary_copy() -> Result<()> {
+        use crate::ai::{Permission, Skills, ToolContext, ToolRequest};
+        let temp =
+            tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated test root")?)?;
+        let root = dunce::canonicalize(temp.path())?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let diagnostics = Diagnostics::new(
+            root.join("install"),
+            root.join("data"),
+            root.join("plugins"),
+            root.join("logs"),
+        );
+        let context = ToolContext {
+            diagnostics,
+            workspace: Some(dunce::canonicalize(&workspace)?),
+            devices: None,
+            references: Vec::new(),
+        };
+        let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+        let cancel = CancellationToken::new();
+        let skills = Skills::default();
+
+        // 1. Nested missing parent dirs auto-created on write_local_file
+        let nested = root.join("deep/a/b/note.txt");
+        ToolRequest::WriteLocalFile {
+            path: nested.clone(),
+            content: "nested-ok".into(),
+        }
+        .execute_local(&context, &skills, Permission::Full, true, &tracker, &cancel)
+        .await?;
+        assert_eq!(fs::read_to_string(&nested)?, "nested-ok");
+
+        // 2. Streaming read_local_file succeeds on >300 KiB file & truncates >600 KiB single line
+        let big_log = root.join("big.log");
+        let mut log_body = String::new();
+        for i in 1..=6000 {
+            log_body.push_str(&format!("log line {i:05} — payload padding 0123456789abcdef0123456789abcdef\n"));
+        }
+        fs::write(&big_log, &log_body)?;
+        assert!(fs::metadata(&big_log)?.len() > 300 * 1024);
+        let tail = ToolRequest::ReadLocalFile {
+            path: big_log.clone(),
+            start_line: Some(5995),
+            lines: Some(6),
+        }
+        .execute_local(&context, &skills, Permission::Smart, false, &tracker, &cancel)
+        .await?;
+        assert!(tail.contains("5995: log line 05995"), "tail={tail}");
+        assert!(tail.contains("6000: log line 06000"), "tail={tail}");
+
+        let minified = root.join("minified.js");
+        let huge_line = format!("var a='{}';\nsecond line\n", "x".repeat(600 * 1024));
+        fs::write(&minified, &huge_line)?;
+        let mini_out = ToolRequest::ReadLocalFile {
+            path: minified,
+            start_line: Some(1),
+            lines: Some(2),
+        }
+        .execute_local(&context, &skills, Permission::Smart, false, &tracker, &cancel)
+        .await?;
+        assert!(mini_out.contains("...[line truncated]"), "mini_out len={}", mini_out.len());
+
+        // 3. Binary copy_local_path works (with auto-created destination parent dir)
+        let bin_src = root.join("sample.bin");
+        let bin_dst = root.join("copied/dir/sample.bin");
+        let bin_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0x42, 0x00];
+        fs::write(&bin_src, &bin_bytes)?;
+        let copy_msg = ToolRequest::CopyLocalPath {
+            source: bin_src,
+            destination: bin_dst.clone(),
+        }
+        .execute_local(&context, &skills, Permission::Full, true, &tracker, &cancel)
+        .await?;
+        assert!(copy_msg.contains("Copied"), "copy_msg={copy_msg}");
+        assert_eq!(fs::read(&bin_dst)?, bin_bytes);
+        Ok(())
     }
 }
