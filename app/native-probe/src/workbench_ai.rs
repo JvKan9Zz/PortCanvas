@@ -336,12 +336,36 @@ struct Pending {
     response: Option<oneshot::Sender<bool>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetryNotice {
+    attempt: u32,
+    delay_secs: u64,
+    reason: String,
+}
+
+impl RetryNotice {
+    fn format(&self, english: bool) -> String {
+        if english {
+            format!(
+                "Model connection interrupted ({}), retrying #{} in {}s...",
+                self.reason, self.attempt, self.delay_secs
+            )
+        } else {
+            format!(
+                "模型连接中断（{}），正在第 {} 次重连（{}s 后）…",
+                self.reason, self.attempt, self.delay_secs
+            )
+        }
+    }
+}
+
 struct Run {
     cancel: CancellationToken,
     step_cancel: CancellationToken,
     steer: Option<Id>,
     tool: Option<Pending>,
     compacting: bool,
+    retry_status: Option<RetryNotice>,
     meter: Option<RoundMeter>,
     producing_reply: bool,
     started_at: Instant,
@@ -359,6 +383,7 @@ impl Run {
             steer: None,
             tool: None,
             compacting: !producing_reply,
+            retry_status: None,
             meter: None,
             producing_reply,
             started_at: Instant::now(),
@@ -418,6 +443,12 @@ impl RoundMeter {
                 self.first_output.get_or_insert_with(Instant::now);
             }
             ChatEvent::Usage(usage) => self.usage = *usage,
+            ChatEvent::Retry { .. } => {
+                self.requested_at = Instant::now();
+                self.first_output = None;
+                self.estimated_output = 0.0;
+                self.usage = Usage::default();
+            }
         }
     }
 
@@ -2399,7 +2430,10 @@ impl Controller {
                 let telemetry = state
                     .runs
                     .get_mut(&id)
-                    .and_then(|run| run.meter.take())
+                    .and_then(|run| {
+                        run.retry_status = None;
+                        run.meter.take()
+                    })
                     .map(|mut meter| {
                         meter.usage = response.usage;
                         meter.telemetry(true)
@@ -2749,10 +2783,32 @@ impl Controller {
 
     fn delta(&self, id: Id, event: ChatEvent) {
         let mut state = self.state.lock().unwrap();
+        let mut needs_full_render = false;
         let telemetry = state
             .runs
             .get_mut(&id)
-            .and_then(|run| run.meter.as_mut())
+            .and_then(|run| {
+                match &event {
+                    ChatEvent::Retry {
+                        attempt,
+                        delay_secs,
+                        reason,
+                    } => {
+                        run.retry_status = Some(RetryNotice {
+                            attempt: *attempt,
+                            delay_secs: *delay_secs,
+                            reason: reason.clone(),
+                        });
+                        needs_full_render = true;
+                    }
+                    ChatEvent::Text(_) | ChatEvent::Reasoning(_) | ChatEvent::Usage(_) => {
+                        if run.retry_status.take().is_some() {
+                            needs_full_render = true;
+                        }
+                    }
+                }
+                run.meter.as_mut()
+            })
             .map(|meter| {
                 meter.observe(&event);
                 meter.telemetry(false)
@@ -2773,11 +2829,19 @@ impl Controller {
                     ChatEvent::Text(delta) => text.push_str(&delta),
                     ChatEvent::Reasoning(delta) => reasoning.push_str(&delta),
                     ChatEvent::Usage(_) => {}
+                    ChatEvent::Retry { .. } => {
+                        text.clear();
+                        reasoning.clear();
+                    }
                 }
             }
         }
         drop(state);
-        self.queue_stream_render();
+        if needs_full_render {
+            self.queue_render();
+        } else {
+            self.queue_stream_render();
+        }
     }
 
     fn finish(&self, id: Id, result: Result<()>) {
@@ -2948,6 +3012,8 @@ impl Controller {
         ui.set_ai_status(
             if run.is_some_and(|run| run.compacting) {
                 "压缩中…"
+            } else if run.is_some_and(|run| run.retry_status.is_some()) {
+                "重连中…"
             } else if run.is_some_and(|run| {
                 run.tool
                     .as_ref()
@@ -3540,7 +3606,15 @@ fn build_feed_cached(
         toggled,
         english,
     );
-    if run.is_some_and(|run| run.producing_reply && !run.compacting && run.tool.is_none())
+    if let Some(retry) = run.and_then(|run| run.retry_status.as_ref()) {
+        grouped.push(AiFeedItem {
+            id: format!("{}-retrying", session.id).into(),
+            kind: 14,
+            title: retry.format(english).into(),
+            status: 1,
+            ..AiFeedItem::default()
+        });
+    } else if run.is_some_and(|run| run.producing_reply && !run.compacting && run.tool.is_none())
         && grouped.last().is_some_and(|item| item.kind == 0)
     {
         grouped.push(AiFeedItem {

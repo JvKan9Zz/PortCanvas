@@ -43,6 +43,11 @@ pub enum ChatEvent {
     Text(String),
     Reasoning(String),
     Usage(Usage),
+    Retry {
+        attempt: u32,
+        delay_secs: u64,
+        reason: String,
+    },
 }
 
 #[derive(Clone)]
@@ -177,24 +182,35 @@ fn local_os() -> &'static str {
 }
 
 #[derive(Clone)]
-pub struct Client(reqwest::Client, Option<RuntimeContext>);
+pub struct Client {
+    http: reqwest::Client,
+    runtime: Option<RuntimeContext>,
+    retry_base_delay: Duration,
+}
 
 impl Client {
     pub fn new() -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Ok(Self(
-            reqwest::Client::builder()
+        Ok(Self {
+            http: reqwest::Client::builder()
                 .user_agent(concat!("PortCanvas/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(30))
-                .tcp_keepalive(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(60))
+                .tcp_keepalive(Duration::from_secs(20))
+                .pool_idle_timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            None,
-        ))
+            runtime: None,
+            retry_base_delay: Duration::from_secs(1),
+        })
     }
 
     pub fn with_runtime(mut self, runtime: RuntimeContext) -> Self {
-        self.1 = Some(runtime);
+        self.runtime = Some(runtime);
+        self
+    }
+
+    pub fn with_retry_base_delay(mut self, delay: Duration) -> Self {
+        self.retry_base_delay = delay.max(Duration::from_millis(1));
         self
     }
 
@@ -276,7 +292,7 @@ impl Client {
                 return Ok(models.into_iter().collect());
             };
             let response = Self::auth(
-                self.0.get(url.clone()).timeout(Duration::from_secs(30)),
+                self.http.get(url.clone()).timeout(Duration::from_secs(30)),
                 &url,
                 channel.protocol,
                 key,
@@ -427,7 +443,7 @@ impl Client {
         };
         let key = channel.open_key()?;
         let mut include_frames = send_images && !frames.is_empty();
-        let runtime = self.1.as_ref().map(|snapshot| snapshot.system_section(channel, effort));
+        let runtime = self.runtime.as_ref().map(|snapshot| snapshot.system_section(channel, effort));
         let mut body = payload_with_frames(channel, messages, exchanges, tools, frames, include_frames, runtime.as_deref());
         set_effort(
             channel,
@@ -436,37 +452,96 @@ impl Client {
             effort,
         );
         let request = Self::auth(
-            self.0.post(url.clone()),
+            self.http.post(url.clone()),
             &url,
             protocol,
             key.as_deref().map(String::as_str),
         )?
         .header(ACCEPT, "text/event-stream")
         .header(CONTENT_TYPE, "application/json");
+        let retry_base = self.retry_base_delay;
         tokio::select! {
             biased;
             _ = cancel.cancelled() => bail!("请求已停止。"),
             result = async {
-                let response = loop {
-                    let attempt = request.try_clone().context("无法准备模型请求。")?;
-                    let response = attempt.body(serde_json::to_vec(&body)?).send().await.map_err(transport_error)?;
-                    if response.status() != StatusCode::BAD_REQUEST {
-                        break check_status(response)?;
+                let mut retry_attempt: u32 = 0;
+                let mut payload_bytes = serde_json::to_vec(&body)?;
+                loop {
+                    let mut attempt = request.try_clone().context("无法准备模型请求。")?;
+                    if retry_attempt > 0 {
+                        attempt = attempt.header(reqwest::header::CONNECTION, "close");
                     }
-                    let details = tokio::time::timeout(Duration::from_secs(2), error_prefix(response))
-                        .await.unwrap_or_default();
-                    if include_frames && rejects_image(&details) {
-                        include_frames = false;
-                        let mut text_only = payload_with_frames(channel, messages, exchanges, tools, frames, false, runtime.as_deref());
-                        let key = if protocol == Protocol::Gemini { "contents" } else { "messages" };
-                        body[key] = text_only[key].take();
+                    let response = match attempt.body(payload_bytes.clone()).send().await {
+                        Ok(response) => response,
+                        Err(err) => {
+                            retry_attempt = retry_attempt.saturating_add(1);
+                            let delay = retry_delay(retry_base, retry_attempt, None);
+                            event(ChatEvent::Retry {
+                                attempt: retry_attempt,
+                                delay_secs: delay.as_secs().max(1),
+                                reason: transport_reason(&err),
+                            });
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                    };
+                    if response.status() == StatusCode::BAD_REQUEST {
+                        let raw_details = tokio::time::timeout(Duration::from_secs(2), error_prefix_raw(response))
+                            .await
+                            .unwrap_or_default();
+                        let details = raw_details.to_ascii_lowercase();
+                        if include_frames && rejects_image(&details) {
+                            include_frames = false;
+                            let mut text_only = payload_with_frames(channel, messages, exchanges, tools, frames, false, runtime.as_deref());
+                            let key = if protocol == Protocol::Gemini { "contents" } else { "messages" };
+                            body[key] = text_only[key].take();
+                            payload_bytes = serde_json::to_vec(&body)?;
+                            continue;
+                        }
+                        if reduce_unsupported_request(protocol, &mut body, &details) {
+                            payload_bytes = serde_json::to_vec(&body)?;
+                            continue;
+                        }
+                        bail!("{}", status_error_message(StatusCode::BAD_REQUEST, &raw_details));
+                    }
+                    if retryable_status(response.status()) {
+                        let status = response.status();
+                        let retry_after = parse_retry_after(&response);
+                        retry_attempt = retry_attempt.saturating_add(1);
+                        let delay = retry_delay(retry_base, retry_attempt, retry_after);
+                        event(ChatEvent::Retry {
+                            attempt: retry_attempt,
+                            delay_secs: delay.as_secs().max(1),
+                            reason: format!("HTTP {}", status.as_u16()),
+                        });
+                        tokio::time::sleep(delay).await;
                         continue;
                     }
-                    ensure!(reduce_unsupported_request(protocol, &mut body, &details), "模型服务返回 HTTP 400。");
-                };
-                let bytes = response.bytes_stream();
-                futures_util::pin_mut!(bytes);
-                read_stream(protocol, bytes, &mut event).await
+                    if !response.status().is_success() {
+                        let status = response.status();
+                        let raw_details = tokio::time::timeout(Duration::from_secs(2), error_prefix_raw(response))
+                            .await
+                            .unwrap_or_default();
+                        bail!("{}", status_error_message(status, &raw_details));
+                    }
+                    let bytes = response.bytes_stream();
+                    futures_util::pin_mut!(bytes);
+                    match read_stream(protocol, bytes, &mut event).await {
+                        Ok(result) => break Ok(result),
+                        Err(StreamReadError::Transport(err)) => {
+                            retry_attempt = retry_attempt.saturating_add(1);
+                            let delay = retry_delay(retry_base, retry_attempt, None);
+                            event(ChatEvent::Retry {
+                                attempt: retry_attempt,
+                                delay_secs: delay.as_secs().max(1),
+                                reason: transport_reason(&err),
+                            });
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                        Err(StreamReadError::Fatal(err)) => break Err(err),
+                    }
+                }
             } => result
         }
     }
@@ -588,7 +663,7 @@ fn set_effort(channel: &Channel, host: &str, body: &mut Value, effort: Reasoning
     }
 }
 
-async fn error_prefix(mut response: reqwest::Response) -> String {
+async fn error_prefix_raw(mut response: reqwest::Response) -> String {
     let mut bytes = Vec::new();
     while bytes.len() < 8_192 {
         let Ok(Some(chunk)) = response.chunk().await else {
@@ -596,7 +671,7 @@ async fn error_prefix(mut response: reqwest::Response) -> String {
         };
         bytes.extend_from_slice(&chunk[..chunk.len().min(8_192 - bytes.len())]);
     }
-    String::from_utf8_lossy(&bytes).to_ascii_lowercase()
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn reduce_unsupported_request(protocol: Protocol, body: &mut Value, details: &str) -> bool {
@@ -685,15 +760,112 @@ fn rejects_image(details: &str) -> bool {
             .iter().any(|reason| details.contains(reason))
 }
 
-fn transport_error(error: reqwest::Error) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{}",
-        if error.is_timeout() {
-            "模型服务请求超时。"
-        } else {
-            "无法连接模型服务。"
-        }
+fn retryable_status(status: StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        408 | 429 | 500 | 502 | 503 | 504 | 520 | 521 | 522 | 523 | 524 | 529
     )
+}
+
+fn parse_retry_after(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|secs| secs.clamp(1, 60))
+}
+
+fn retry_delay(base: Duration, attempt: u32, retry_after_secs: Option<u64>) -> Duration {
+    if let Some(secs) = retry_after_secs {
+        if base >= Duration::from_secs(1) {
+            return Duration::from_secs(secs);
+        }
+    }
+    let factor: u32 = match attempt.saturating_sub(1) {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        _ => 15,
+    };
+    base.saturating_mul(factor)
+}
+
+fn transport_reason(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return "请求超时".into();
+    }
+    let mut detail = error.to_string().to_ascii_lowercase();
+    let mut current = std::error::Error::source(error);
+    while let Some(source) = current {
+        detail.push(' ');
+        detail.push_str(&source.to_string().to_ascii_lowercase());
+        current = source.source();
+    }
+    if detail.contains("connection reset") || detail.contains("forcibly closed") {
+        "远端重置连接".into()
+    } else if detail.contains("unexpected eof")
+        || detail.contains("incomplete message")
+        || detail.contains("early eof")
+        || detail.contains("connection closed")
+    {
+        "远端提前断开".into()
+    } else if detail.contains("broken pipe") {
+        "连接通道中断".into()
+    } else if detail.contains("dns") || detail.contains("resolve") {
+        "域名解析失败".into()
+    } else if detail.contains("tls") || detail.contains("certificate") || detail.contains("handshake") {
+        "TLS 握手失败".into()
+    } else if error.is_body() {
+        "流式传输中断".into()
+    } else if error.is_connect() {
+        "连接建立失败".into()
+    } else {
+        "网络传输中断".into()
+    }
+}
+
+fn status_error_message(status: StatusCode, raw_details: &str) -> String {
+    let code = status.as_u16();
+    let extracted = serde_json::from_str::<Value>(raw_details)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("message").and_then(Value::as_str))
+                .or_else(|| value.get("error").and_then(Value::as_str))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| raw_details.to_owned());
+    let cleaned = super::redact(&extracted)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        format!("模型服务返回 HTTP {code}。")
+    } else {
+        let mut chars = cleaned.chars();
+        let head: String = chars.by_ref().take(180).collect();
+        let summary = if chars.next().is_some() {
+            format!("{}…", head.trim_end())
+        } else {
+            head
+        };
+        format!("模型服务返回 HTTP {code}：{summary}")
+    }
+}
+
+fn transport_error(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() {
+        anyhow::anyhow!("模型服务请求超时。")
+    } else {
+        anyhow::anyhow!("无法连接模型服务（{}）。", transport_reason(&error))
+    }
 }
 
 fn check_status(response: reqwest::Response) -> Result<reqwest::Response> {
@@ -1207,32 +1379,45 @@ fn append(target: &mut String, delta: &Value) -> Result<()> {
     Ok(())
 }
 
+enum StreamReadError {
+    Transport(reqwest::Error),
+    Fatal(anyhow::Error),
+}
+
 async fn read_stream<B: AsRef<[u8]>>(
     protocol: Protocol,
     mut bytes: impl Stream<Item = std::result::Result<B, reqwest::Error>> + Unpin,
     emit: &mut impl FnMut(ChatEvent),
-) -> Result<StreamResult> {
+) -> std::result::Result<StreamResult, StreamReadError> {
     let mut pending = Vec::new();
     let mut event = String::new();
     let mut state = StreamState::default();
     let mut total = 0;
     while let Some(chunk) = bytes.next().await {
-        let chunk = chunk.map_err(transport_error)?;
+        let chunk = chunk.map_err(StreamReadError::Transport)?;
         total += chunk.as_ref().len();
-        ensure!(total <= MAX_MESSAGE, "模型回复过大。");
+        if total > MAX_MESSAGE {
+            return Err(StreamReadError::Fatal(anyhow::anyhow!("模型回复过大。")));
+        }
         for line in chunk.as_ref().split_inclusive(|byte| *byte == b'\n') {
             pending.extend_from_slice(line);
-            ensure!(
-                pending.len() + event.len() <= MAX_EVENT,
-                "模型的单个流式事件过大。"
-            );
+            if pending.len() + event.len() > MAX_EVENT {
+                return Err(StreamReadError::Fatal(anyhow::anyhow!(
+                    "模型的单个流式事件过大。"
+                )));
+            }
             if !line.ends_with(b"\n") {
                 continue;
             }
-            let line = std::str::from_utf8(&pending)?.trim_end_matches(['\r', '\n']);
+            let line = std::str::from_utf8(&pending)
+                .map_err(|err| StreamReadError::Fatal(err.into()))?
+                .trim_end_matches(['\r', '\n']);
             if line.is_empty() && !event.is_empty() {
-                if state.accept(protocol, &event, emit)? {
-                    return state.finish(protocol);
+                if state
+                    .accept(protocol, &event, emit)
+                    .map_err(StreamReadError::Fatal)?
+                {
+                    return state.finish(protocol).map_err(StreamReadError::Fatal);
                 }
                 event.clear();
             } else if let Some(data) = line.strip_prefix("data:") {
@@ -1244,7 +1429,8 @@ async fn read_stream<B: AsRef<[u8]>>(
             pending.clear();
         }
     }
-    if let Some(data) = std::str::from_utf8(&pending)?
+    if let Some(data) = std::str::from_utf8(&pending)
+        .map_err(|err| StreamReadError::Fatal(err.into()))?
         .trim_end_matches('\r')
         .strip_prefix("data:")
     {
@@ -1254,9 +1440,11 @@ async fn read_stream<B: AsRef<[u8]>>(
         event.push_str(data.strip_prefix(' ').unwrap_or(data));
     }
     if !event.is_empty() {
-        state.accept(protocol, &event, emit)?;
+        state
+            .accept(protocol, &event, emit)
+            .map_err(StreamReadError::Fatal)?;
     }
-    state.finish(protocol)
+    state.finish(protocol).map_err(StreamReadError::Fatal)
 }
 
 #[cfg(test)]
@@ -1292,13 +1480,14 @@ mod tests {
         let address = listener.local_addr()?;
         let host = "dashscope.example.test";
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client(
-            reqwest::Client::builder()
+        let client = Client {
+            http: reqwest::Client::builder()
                 .no_proxy()
                 .resolve(host, address)
                 .build()?,
-            None,
-        );
+            runtime: None,
+            retry_base_delay: Duration::from_secs(1),
+        };
         let mut channel = Channel::new(8);
         channel.model = "qwen3".into();
         channel.base_url = format!("http://{host}:{}/compatible-mode/v1", address.port());
@@ -1379,5 +1568,156 @@ mod tests {
             &mut body,
             "unknown thinkingconfig"
         ));
+    }
+
+    #[tokio::test]
+    async fn retries_persistently_across_drops_5xx_429_and_midstream_eof() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            // Attempt 1: abruptly close socket without responding (transport EOF/reset)
+            {
+                let (mut stream, _) = listener.accept().await?;
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                drop(stream);
+            }
+            // Attempt 2: transient HTTP 502
+            ai_http::serve(&listener, "502 Bad Gateway", vec![b"bad gateway".to_vec()]).await?;
+            // Attempt 3: transient HTTP 429
+            ai_http::serve(&listener, "429 Too Many Requests", vec![b"rate limit".to_vec()]).await?;
+            // Attempt 4: chunked HTTP 200 stream that drops mid-chunk without terminating chunk
+            {
+                let (mut stream, _) = listener.accept().await?;
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let partial = b"data: {\"choices\":[{\"delta\":{\"content\":\"stale-half\"}}]}\n\n";
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n",
+                    partial.len()
+                );
+                stream.write_all(header.as_bytes()).await?;
+                stream.write_all(partial).await?;
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+                // Drop WITHOUT sending final `0\r\n\r\n` chunk -> triggers reqwest body transport error
+                drop(stream);
+            }
+            // Attempt 5: clean success
+            ai_http::serve(
+                &listener,
+                "200 OK",
+                vec![
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"recovered cleanly\"}}]}\n\n".to_vec(),
+                    b"data: [DONE]\n\n".to_vec(),
+                ],
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let mut channel = Channel::new(8);
+        channel.base_url = format!("http://{addr}/v1");
+        channel.model = "long-task-model".into();
+        let client = Client::new()?.with_retry_base_delay(Duration::from_millis(15));
+        let mut events = Vec::new();
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |ev| {
+                events.push(ev);
+            }),
+        )
+        .await??;
+        server.await??;
+
+        assert_eq!(response.text, "recovered cleanly");
+        let retries: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                ChatEvent::Retry { attempt, reason, .. } => Some((*attempt, reason.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries.len(), 4, "expected 4 retries, got {retries:?}");
+        assert_eq!(retries[0].0, 1);
+        assert_eq!(retries[1], (2, "HTTP 502".into()));
+        assert_eq!(retries[2], (3, "HTTP 429".into()));
+        assert_eq!(retries[3].0, 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_loop_cancels_immediately_when_stopped() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _server = tokio::spawn(async move {
+            loop {
+                if ai_http::serve(&listener, "503 Service Unavailable", vec![b"busy".to_vec()])
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut channel = Channel::new(8);
+        channel.base_url = format!("http://{addr}/v1");
+        channel.model = "long-task-model".into();
+        let client = Client::new()?.with_retry_base_delay(Duration::from_secs(10));
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let err = tokio::time::timeout(
+            Duration::from_secs(3),
+            client.stream(&channel, &[], &[], &[], &cancel, move |ev| {
+                if matches!(ev, ChatEvent::Retry { attempt: 1, .. }) {
+                    cancel_clone.cancel();
+                }
+            }),
+        )
+        .await?
+        .err()
+        .expect("canceled retry should error");
+        assert!(err.to_string().contains("请求已停止"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_retryable_auth_error_fails_fast_with_redacted_summary() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            ai_http::serve(
+                &listener,
+                "401 Unauthorized",
+                vec![br#"{"error":{"message":"Invalid API key sk-secret12345678"}}"#.to_vec()],
+            )
+            .await
+        });
+
+        let mut channel = Channel::new(8);
+        channel.base_url = format!("http://{addr}/v1");
+        channel.model = "long-task-model".into();
+        let client = Client::new()?.with_retry_base_delay(Duration::from_millis(10));
+        let mut retry_count = 0;
+        let err = client
+            .stream(&channel, &[], &[], &[], &CancellationToken::new(), |ev| {
+                if matches!(ev, ChatEvent::Retry { .. }) {
+                    retry_count += 1;
+                }
+            })
+            .await
+            .err()
+            .expect("401 should fail fast");
+        server.await??;
+
+        assert_eq!(retry_count, 0);
+        let msg = err.to_string();
+        assert!(msg.contains("模型服务返回 HTTP 401"), "got: {msg}");
+        assert!(msg.contains("[REDACTED]"), "key should be redacted: {msg}");
+        assert!(!msg.contains("sk-secret12345678"));
+        Ok(())
     }
 }
