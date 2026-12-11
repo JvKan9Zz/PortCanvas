@@ -1,5 +1,5 @@
 use super::{
-    diagnostics::{list, read_lines, scoped_path, search, strip_root, within},
+    diagnostics::{ensure_editable_path, list, read_lines, scoped_path, search, strip_root, within},
     diff::{replace_unique, revert_with, write_snapshot},
     redact, Attachment, Diagnostics, Permission, TurnFileTracker,
 };
@@ -699,6 +699,7 @@ impl ToolContext {
             !self.diagnostics.is_protected(&path),
             "应用目录仅允许读取。"
         );
+        ensure_editable_path(&path)?;
         // Canonicalize an existing file to account for aliases such as Windows short names.
         match dunce::canonicalize(&path) {
             Ok(resolved) => {
@@ -706,6 +707,7 @@ impl ToolContext {
                     within(&resolved, &root) && !self.diagnostics.is_protected(&resolved),
                     "应用目录仅允许读取。"
                 );
+                ensure_editable_path(&resolved)?;
                 ensure!(fs::metadata(&resolved)?.is_file(), "请选择普通文件。");
                 return Ok(resolved);
             }
@@ -719,7 +721,9 @@ impl ToolContext {
                                 "应用目录仅允许读取。"
                             );
                             ensure!(resolved.is_dir(), "请选择普通文件。");
-                            return Ok(resolved.join(path.strip_prefix(parent)?));
+                            let resolved = resolved.join(path.strip_prefix(parent)?);
+                            ensure_editable_path(&resolved)?;
+                            return Ok(resolved);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => return Err(error.into()),
@@ -756,6 +760,7 @@ impl ToolContext {
                 let path = Path::new(local);
                 ensure!(path.is_absolute(), "撤销需要本机绝对路径。");
                 let absolute = super::local_exec::resolve(path, None, allow_missing)?;
+                ensure_editable_path(&absolute)?;
                 ensure!(!self.diagnostics.is_protected(&absolute), "不能修改应用保护目录。");
                 Ok(absolute)
             } else {
@@ -1137,4 +1142,51 @@ fn spec(name: &'static str, description: &'static str, fields: &[(&str, &str, bo
         description,
         input: json!({ "type": "object", "properties": properties, "required": required }),
     }
+}
+
+#[derive(Default)]
+pub struct RepeatToolGuard {
+    last: Option<(String, serde_json::Value)>,
+    count: u8,
+}
+
+impl RepeatToolGuard {
+    pub fn observe(&mut self, call: &super::ToolCall) -> bool {
+        let mut args = call.arguments.clone();
+        if let Some(object) = args.as_object_mut() {
+            object.remove("justification");
+        }
+        let key = (call.name.clone(), args);
+        if self.last.as_ref() == Some(&key) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.last = Some(key);
+            self.count = 1;
+        }
+        self.count == 3
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::{super::ToolCall, RepeatToolGuard};
+
+    #[test]
+    fn repeat_guard_warns_once_and_restarts_after_a_different_call_or_turn() {
+        let mut guard = RepeatToolGuard::default();
+        let mut call = ToolCall { id: "one".into(), name: "read_local_file".into(),
+            arguments: serde_json::json!({"path":"a","lines":5}) };
+        assert!(!guard.observe(&call));
+        call.arguments = serde_json::from_str(r#"{"lines":5,"path":"a"}"#).unwrap();
+        assert!(!guard.observe(&call));
+        assert!(guard.observe(&call));
+        assert!(!guard.observe(&call));
+        call.arguments["path"] = "b".into();
+        assert!(!guard.observe(&call));
+        call.arguments["path"] = "a".into();
+        assert!(!guard.observe(&call));
+        let mut next_turn = RepeatToolGuard::default();
+        assert!(!next_turn.observe(&call));
+    }
+
 }

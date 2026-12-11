@@ -366,6 +366,23 @@ pub(crate) fn ensure_readable(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn ensure_editable_path(path: &Path) -> Result<()> {
+    ensure_readable(path)?;
+    let mut components = path.components().peekable();
+    while let Some(part) = components.next() {
+        let name = part.as_os_str().to_string_lossy();
+        if name.trim_end_matches([' ', '.']).eq_ignore_ascii_case(".git") {
+            if let Some(next) = components.peek() {
+                let next = next.as_os_str().to_string_lossy();
+                let next = next.trim_end_matches([' ', '.']);
+                ensure!(!next.eq_ignore_ascii_case("config") && !next.eq_ignore_ascii_case("hooks"),
+                    "禁止修改 Git 配置或钩子。");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn list(path: &Path) -> Result<String> {
     ensure_readable(path)?;
     let mut names = Vec::new();

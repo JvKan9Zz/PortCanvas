@@ -1258,6 +1258,13 @@ slint::slint! {
                                         Rectangle {background:transparent;horizontal-stretch:1;}
                                         ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
                                     }
+                                    Text {
+                                        text: root.tr(row.model-invocable
+                                            ? (row.user-invocable ? "模型与手动均可调用" : "仅模型可调用")
+                                            : (row.user-invocable ? "仅手动调用" : "已禁止调用"), root.english);
+                                        font-size: 11px;
+                                        color: row.active ? AppColors.accent : AppColors.muted;
+                                    }
                                     if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
                                     Text {text:row.path;font-size:10.5px;color:AppColors.muted.with-alpha(0.72);overflow:elide;min-width:0px;}
                                 }

@@ -1,4 +1,11 @@
 {
+  "模型与手动均可调用": "Model and manual invocation",
+  "仅模型可调用": "Model invocation only",
+  "仅手动调用": "Manual invocation only",
+  "已禁止调用": "Invocation disabled",
+  "未找到可手动调用的技能。": "No matching manually invocable skill.",
+  "未找到可由模型调用的技能。": "No matching model-invocable skill.",
+  "禁止修改 Git 配置或钩子。": "Git configuration and hooks are protected.",
   "只读分析": "Read-only",
   "AI 操作理由": "AI's reason",
   "仅本次允许": "Allow once",

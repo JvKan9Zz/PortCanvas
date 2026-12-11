@@ -10,7 +10,7 @@ use portcanvas_core::{
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice, ApprovalAudit, SessionGrant,
         ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
-        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
+        ToolResult, ToolSpec, RepeatToolGuard, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
     application::{HostConfirmation, HostIdentity},
@@ -902,9 +902,11 @@ impl Controller {
                     return ModelRc::default();
                 }
                 let workspace = c.active_workspace();
-                let suggestions = SlashCommand::suggestions(
+                let mut suggestions = SlashCommand::suggestions(
                     &SlashCommand::catalog(workspace.as_deref(), english), &input,
                 );
+                let query = input[1..].to_ascii_lowercase();
+                c.skills(workspace.as_deref()).append_user_suggestions(&query, english, &mut suggestions);
                 ModelRc::new(VecModel::from(suggestions.into_iter().map(SharedString::from).collect::<Vec<_>>()))
             }
         });
@@ -1037,6 +1039,8 @@ impl Controller {
                 directory: true,
                 removable: directory.removable,
                 active: directory.enabled,
+                model_invocable: false,
+                user_invocable: false,
             })
             .collect::<Vec<_>>();
         let skill_rows = catalog
@@ -1049,6 +1053,8 @@ impl Controller {
                 directory: false,
                 removable: false,
                 active: skill.enabled,
+                model_invocable: skill.model_invocable,
+                user_invocable: skill.user_invocable,
             })
             .collect::<Vec<_>>();
         ui.set_ai_skill_dirs(ModelRc::new(VecModel::from(dir_rows)));
@@ -1896,13 +1902,21 @@ impl Controller {
             }
             "skills" => {
                 let catalog = self.skills(workspace.as_deref());
-                if !arguments.is_empty() && catalog.entries.iter().any(|entry| entry.enabled && entry.name.eq_ignore_ascii_case(arguments)) {
+                if !arguments.is_empty() && catalog.entries.iter().any(|entry| entry.enabled && entry.user_invocable && entry.name.eq_ignore_ascii_case(arguments)) {
                     return Ok(false);
                 }
                 let terms = arguments.to_lowercase();
                 let enabled = catalog.entries.iter().filter(|entry| entry.enabled
                     && (entry.name.to_lowercase().contains(&terms) || entry.description.to_lowercase().contains(&terms)))
-                    .take(40).map(|entry| format!("{} · {}", entry.name, entry.description))
+                    .take(40).map(|entry| {
+                        let access = match (entry.model_invocable, entry.user_invocable) {
+                            (true, true) => "模型与手动均可调用",
+                            (true, false) => "仅模型可调用",
+                            (false, true) => "仅手动调用",
+                            (false, false) => "已禁止调用",
+                        };
+                        format!("{} · {} · {}", entry.name, t(access), entry.description)
+                    })
                     .collect::<Vec<_>>();
                 let skills = if enabled.is_empty() { t("没有匹配的已启用技能。") } else { enabled.join("\n") };
                 format!("/skills\n{skills}")
@@ -2153,12 +2167,12 @@ impl Controller {
             if let Some(command) = catalog.iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
                 run.read_only = command.builtin.is_some_and(Builtin::read_only);
                 run.turn_instruction = match command.builtin {
-                    Some(Builtin::Skills) => self.discover_skills(session.workspace.as_deref(), &state.config.skills)
-                        .entries.into_iter().find(|entry| entry.enabled && entry.name.eq_ignore_ascii_case(arguments))
-                        .map(|entry| format!("Use read_skill with the enabled skill named {}. Follow its applicable instructions for the user's goal.", entry.name)),
+                    Some(Builtin::Skills) => self.user_skill_instruction(&state.config, session.workspace.as_deref(), arguments),
                     Some(kind) => kind.instruction().map(str::to_owned),
                     None => command.template(arguments),
                 };
+            } else {
+                run.turn_instruction = self.user_skill_instruction(&state.config, session.workspace.as_deref(), name);
             }
         }
         run.file_workspace = resolved_workspace(session.workspace.as_deref())
@@ -2177,6 +2191,16 @@ impl Controller {
         };
         state.runs.insert(id, run);
         Ok(turn)
+    }
+
+    fn user_skill_instruction(&self, config: &Config, workspace: Option<&Path>, name: &str) -> Option<String> {
+        if name.is_empty() {
+            return None;
+        }
+        self.discover_skills(workspace, &config.skills).read_user_skill(name).ok().map(|body| {
+            let body: String = body.chars().take(12_000).collect();
+            format!("The user explicitly invoked the skill {name}. Apply its instructions within the current permissions.\n{body}")
+        })
     }
 
     fn spawn_turn(&self, mut turn: Turn) {
@@ -2373,6 +2397,7 @@ impl Controller {
         let mut compacted = false;
         let mut recovered_overflow = false;
         let mut repeated_failure: Option<(String, usize)> = None;
+        let mut repeat_guard = RepeatToolGuard::default();
         loop {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
             if !compacted && self.needs_compaction(id, channel) {
@@ -2537,6 +2562,10 @@ impl Controller {
                 ensure!(!step_cancel.is_cancelled(), "请求已停止。");
                 if let Some(frame) = frame {
                     frames.push(ToolFrame { exchange_index: exchanges.len(), result_index: results.len(), frame });
+                }
+                let mut output = output;
+                if repeat_guard.observe(call) {
+                    output.push_str("\n<system-reminder>The same tool and arguments were just used three times. Check the result and take a different approach if repetition is not making progress.</system-reminder>");
                 }
                 results.push(ToolResult {
                     call: call.clone(),

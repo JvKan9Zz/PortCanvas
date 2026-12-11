@@ -253,6 +253,7 @@ pub(super) fn file_action(
         FileAction::Copy(from, to) => {
             let src = path(from, false)?;
             let dst = path(to, true)?;
+            super::diagnostics::ensure_editable_path(&dst)?;
             let meta = fs::symlink_metadata(&src)?;
             ensure!(
                 meta.is_file() && !is_link(&meta) && meta.len() <= MAX_COPY_BYTES,
@@ -335,12 +336,14 @@ fn proposed_edit(
         FileAction::Write(to, text) => (path(to, true)?, Some(text.to_owned())),
         FileAction::Edit(to, old, new) => {
             let target = path(to, false)?;
+            super::diagnostics::ensure_editable_path(&target)?;
             let text = read(&target)?;
             (target, Some(replace_unique(text, old, new)?))
         }
         FileAction::Delete(to) => (path(to, false)?, None),
         _ => bail!("此操作不会改变文件。"),
     };
+    super::diagnostics::ensure_editable_path(&target)?;
     if target.exists() {
         read(&target)?;
     }
@@ -856,7 +859,13 @@ pub(super) async fn run(
             ("git", _) if readonly(trimmed) => {
                 let path = executable("git").context("未找到本机 git 工具。")?;
                 let mut cmd = tokio::process::Command::new(path);
-                cmd.args(args);
+                cmd.args(["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]);
+                cmd.env("GIT_OPTIONAL_LOCKS", "0");
+                cmd.arg(&args[0]);
+                if matches!(args[0].as_str(), "diff" | "log" | "show") {
+                    cmd.args(["--no-ext-diff", "--no-textconv"]);
+                }
+                cmd.args(&args[1..]);
                 apply_no_window(&mut cmd);
                 #[cfg(unix)]
                 {
@@ -877,6 +886,7 @@ pub(super) async fn run(
         shell_command(trimmed)
     };
 
+    // Inherit the application's environment. Never load a workspace .env for PATH or proxies.
     process
         .current_dir(&cwd)
         .stdin(Stdio::null())

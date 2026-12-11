@@ -30,7 +30,7 @@ pub use skills::{SkillSettings, Skills};
 pub use store::{ApprovalAudit,
     Channel, Config, Message, Permission, Protocol, ReasoningEffort, Session, Store, PRESETS,
 };
-pub use tools::{SessionGrant, Approval, ToolContext, ToolRequest, ToolSpec, WorkbenchObservation};
+pub use tools::{RepeatToolGuard, SessionGrant, Approval, ToolContext, ToolRequest, ToolSpec, WorkbenchObservation};
 pub use workbench::{
     FrameSource, ServicesWorkbench, WorkbenchBridge, WorkbenchControls, WorkbenchFrame,
     WorkbenchOutput, WorkbenchSnapshots,

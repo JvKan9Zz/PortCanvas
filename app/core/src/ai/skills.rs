@@ -30,6 +30,8 @@ pub struct SkillEntry {
     pub description: String,
     pub file: PathBuf,
     pub enabled: bool,
+    pub model_invocable: bool,
+    pub user_invocable: bool,
 }
 
 #[derive(Default)]
@@ -64,10 +66,11 @@ fn truncate_summary(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn metadata(text: &str) -> Option<(String, String)> {
+fn metadata(text: &str) -> Option<(String, String, bool, bool)> {
     let mut lines = text.trim_start_matches('\u{feff}').lines().peekable();
     (lines.next()?.trim() == "---").then_some(())?;
     let (mut name, mut description) = (None, None);
+    let (mut disable_model, mut user_invocable) = (None, None);
     let mut seen = 0usize;
     while let Some(line) = lines.next() {
         seen += 1;
@@ -77,7 +80,7 @@ fn metadata(text: &str) -> Option<(String, String)> {
         if line.trim() == "---" {
             let name: String = name?;
             let description: String = description.unwrap_or_default();
-            return Some((name, description));
+            return Some((name, description, !disable_model.unwrap_or(false), user_invocable.unwrap_or(true)));
         }
         if line.starts_with([' ', '\t']) {
             continue;
@@ -85,6 +88,22 @@ fn metadata(text: &str) -> Option<(String, String)> {
         if let Some((key, raw_value)) = line.split_once(':') {
             let key = key.trim();
             let trimmed = raw_value.trim();
+            if matches!(key, "disable-model-invocation" | "user-invocable") {
+                let scalar = trimmed.split_once(" #").map_or(trimmed, |(value, _)| value);
+                let scalar = scalar.trim();
+                let scalar = match scalar.chars().next() {
+                    Some(quote @ ('\'' | '"')) => scalar.strip_prefix(quote)?.strip_suffix(quote)?,
+                    _ => scalar,
+                };
+                let value = match scalar.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "on" | "1" => true,
+                    "false" | "no" | "off" | "0" => false,
+                    _ => return None,
+                };
+                let target = if key == "disable-model-invocation" { &mut disable_model } else { &mut user_invocable };
+                if target.replace(value).is_some() { return None }
+                continue;
+            }
             let value = if matches!(trimmed, ">" | ">-" | ">+" | "|" | "|-" | "|+")
                 || trimmed.is_empty()
             {
@@ -194,11 +213,13 @@ impl Skills {
                     continue;
                 }
                 let text = String::from_utf8_lossy(&header);
-                if let Some((name, description)) = metadata(&text) {
+                if let Some((name, description, model_invocable, user_invocable)) = metadata(&text) {
                     result.entries.push(SkillEntry {
                         name,
                         description,
                         enabled: enabled && !settings.disabled_skills.contains(&file),
+                        model_invocable,
+                        user_invocable,
                         file,
                     });
                 }
@@ -207,11 +228,34 @@ impl Skills {
         result
     }
 
+    pub fn append_user_suggestions(&self, query: &str, english: bool, suggestions: &mut Vec<String>) {
+        let mut names: HashSet<String> = suggestions.iter().filter_map(|item| {
+            item.split_whitespace().next().map(|name| name.to_ascii_lowercase())
+        }).collect();
+        for skill in self.entries.iter().filter(|skill| skill.enabled && skill.user_invocable) {
+            if suggestions.len() >= 32 { break }
+            if skill.name.is_empty() || !skill.name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.')) {
+                continue;
+            }
+            let name = skill.name.to_ascii_lowercase();
+            if !name.contains(query) || !names.insert(format!("/{name}")) {
+                continue;
+            }
+            let badge = match (english, skill.model_invocable) {
+                (true, true) => "Skill",
+                (true, false) => "Manual-only skill",
+                (false, true) => "技能",
+                (false, false) => "仅手动调用",
+            };
+            suggestions.push(format!("/{}   [{badge}] {}", skill.name, skill.description));
+        }
+    }
+
     pub fn manifest(&self) -> Vec<String> {
         let mut names = HashSet::new();
         self.entries
             .iter()
-            .filter(|entry| entry.enabled && names.insert(entry.name.clone()))
+            .filter(|entry| entry.enabled && entry.model_invocable && names.insert(entry.name.clone()))
             .take(40)
             .map(|entry| {
                 format!(
@@ -224,13 +268,22 @@ impl Skills {
             .collect()
     }
 
+    pub fn read_user_skill(&self, name: &str) -> Result<String> {
+        let skill = self.entries.iter()
+            .find(|entry| entry.enabled && entry.user_invocable && entry.name.eq_ignore_ascii_case(name))
+            .context("未找到可手动调用的技能。")?;
+        self.read_entry(skill, None)
+    }
+
     pub(crate) fn read(&self, name: &str, reference: Option<&Path>) -> Result<String> {
+        let skill = self.entries.iter()
+            .find(|entry| entry.enabled && entry.model_invocable && entry.name == name)
+            .context("未找到可由模型调用的技能。")?;
+        self.read_entry(skill, reference)
+    }
+
+    fn read_entry(&self, skill: &SkillEntry, reference: Option<&Path>) -> Result<String> {
         const SKILL_READ_LIMIT: usize = 512 * 1024;
-        let skill = self
-            .entries
-            .iter()
-            .find(|entry| entry.enabled && entry.name == name)
-            .context("未找到已启用的技能。")?;
         let Some(raw_reference) = reference else {
             return read_bounded(&skill.file, SKILL_READ_LIMIT);
         };
@@ -271,6 +324,33 @@ impl Skills {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skill_invocation_policies_are_independent_and_invalid_values_are_discarded() -> Result<()> {
+        let root = tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").context("isolated root")?)?;
+        for (name, flags, model, user) in [
+            ("test-both", "", true, true),
+            ("test-manual", "disable-model-invocation: YES\nuser-invocable: 1\n", false, true),
+            ("test-model", "disable-model-invocation: 0\nuser-invocable: off\n", true, false),
+            ("test-neither", "disable-model-invocation: true\nuser-invocable: no\n", false, false),
+            ("test-invalid", "user-invocable: arbitrary\n", false, false),
+        ] {
+            let path = root.path().join("skills").join(name);
+            fs::create_dir_all(&path)?;
+            fs::write(path.join("SKILL.md"), format!("---\nname: {name}\n{flags}---\nBody {name}"))?;
+            let catalog = Skills::discover(root.path(), None, &SkillSettings::default());
+            assert_eq!(catalog.manifest().iter().any(|line| line.starts_with(name)), model);
+            assert_eq!(catalog.read(name, None).is_ok(), model);
+            assert_eq!(catalog.read_user_skill(name).is_ok(), user);
+            let mut suggestions = Vec::new();
+            catalog.append_user_suggestions(name, true, &mut suggestions);
+            assert_eq!(suggestions.iter().any(|line| line.starts_with(&format!("/{name} "))), user);
+            assert_eq!(catalog.entries.iter().any(|entry| entry.name == name), name != "test-invalid");
+        }
+        assert!(metadata("---\nname: broken\nuser-invocable: \"yes\n---\n").is_none());
+        assert!(metadata("---\nname: duplicate\nuser-invocable: 1\nuser-invocable: 0\n---\n").is_none());
+        Ok(())
+    }
+
     #[test]
     fn discovers_metadata_and_reads_only_enabled_scoped_skills() -> Result<()> {
         let root =
@@ -336,7 +416,7 @@ mod tests {
     #[test]
     fn parses_yaml_multiline_scalar_descriptions_and_adds_ellipsis() {
         let folded = "---\nname: liquid-glass-ui\ndescription: >-\n  Design, implement, tune, and visually audit\n  Apple-inspired Liquid Glass UI.\n---\nBody\n";
-        let (name, desc) = metadata(folded).expect("folded yaml frontmatter");
+        let (name, desc, _, _) = metadata(folded).expect("folded yaml frontmatter");
         assert_eq!(name, "liquid-glass-ui");
         assert_eq!(
             desc,
@@ -345,7 +425,7 @@ mod tests {
 
         let long_text = "word ".repeat(80);
         let long_md = format!("---\nname: long-skill\ndescription: |\n  {long_text}\n---\n");
-        let (_, truncated) = metadata(&long_md).expect("long yaml frontmatter");
+        let (_, truncated, _, _) = metadata(&long_md).expect("long yaml frontmatter");
         assert!(truncated.ends_with('…'));
         assert!(truncated.chars().count() <= 241);
     }

@@ -2253,3 +2253,62 @@ async fn read_only_approval_scope_and_audit_do_not_expand_permissions() -> Resul
     assert_eq!(serde_json::from_str::<Permission>("\"read_only\"")?, Permission::ReadOnly);
     Ok(())
 }
+
+#[tokio::test]
+async fn file_tools_reject_git_configuration_hooks_and_escaped_paths() -> Result<()> {
+    use portcanvas_core::ai::{Skills, TurnFileTracker};
+    let dir = test_dir();
+    let root = dir.path();
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join(".git/hooks"))?;
+    fs::write(workspace.join(".git/config"), "git metadata")?;
+    let content = "change";
+    let env = workspace.join(".env.testing-fixture");
+    fs::write(&env, "PATH=ignored")?;
+    let outside = root.join("outside.txt");
+    fs::write(&outside, "keep")?;
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+    let cancel = CancellationToken::new();
+    let skills = Skills::default();
+    let mut paths: Vec<std::path::PathBuf> = vec![".git/config".into(), ".git/hooks/pre-commit".into(),
+        ".GIT/HOOKS/new-hook".into(), ".env.testing-fixture".into(), "../outside.txt".into()];
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root, workspace.join("link-out"))?;
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(root, workspace.join("link-out"));
+    if fs::symlink_metadata(workspace.join("link-out")).is_ok() {
+        paths.push("link-out/outside.txt".into());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::{ffi::OsString, path::PathBuf};
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<_> = env.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = [0u16; 32768];
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        if len > 0 && len < short.len() {
+            let alias = PathBuf::from(OsString::from_wide(&short[..len]));
+            if alias.file_name() != env.file_name() {
+                paths.push(PathBuf::from(alias.file_name().unwrap()));
+            }
+        }
+    }
+
+    for path in paths {
+        let write = ToolRequest::WriteWorkspaceFile { path: path.clone(), content: content.into() };
+        assert!(context.execute(&write, Permission::Full, true).is_err(), "workspace: {path:?}");
+        let edit = ToolRequest::EditWorkspaceFile { path: path.clone(), old: "git metadata".into(), new: content.into() };
+        assert!(context.execute(&edit, Permission::Full, true).is_err(), "workspace edit: {path:?}");
+        let write = ToolRequest::WriteLocalFile { path: workspace.join(&path), content: content.into() };
+        assert!(write.execute_local(&context, &skills, Permission::Full, true, &tracker, &cancel).await.is_err(), "local: {path:?}");
+    }
+    assert_eq!(fs::read_to_string(workspace.join(".git/config"))?, "git metadata");
+    assert_eq!(fs::read_to_string(outside)?, "keep");
+    Ok(())
+}
