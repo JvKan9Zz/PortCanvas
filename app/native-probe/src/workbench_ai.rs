@@ -8,7 +8,7 @@ use portcanvas_core::{
         commands::{invocation, Builtin, SlashCommand},
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
-        FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
+        FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice, ApprovalAudit, SessionGrant,
         ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
         ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
@@ -333,7 +333,9 @@ struct Pending {
     target: String,
     terminal_approval: Option<TerminalApprovalInfo>,
     high_risk: bool,
-    response: Option<oneshot::Sender<bool>>,
+    response: Option<oneshot::Sender<i32>>,
+    justification: String,
+    scope_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +496,7 @@ struct State {
     drafts: HashSet<Id>,
     pending_titles: HashSet<Id>,
     pending_full_permission: Option<Id>,
+    session_grants: HashMap<Id, HashSet<SessionGrant>>,
     tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
 
@@ -534,6 +537,7 @@ impl State {
             drafts,
             pending_titles: HashSet::new(),
             pending_full_permission: None,
+            session_grants: HashMap::new(),
             tool_previews: VecDeque::new(),
         })
     }
@@ -1728,6 +1732,7 @@ impl Controller {
             run.cancel.cancel();
         }
         state.sessions.retain(|session| session.id != id);
+        state.session_grants.remove(&id);
         state.pending_titles.remove(&id);
         state.drafts.remove(&id);
         state.composers.remove(&id);
@@ -1872,6 +1877,7 @@ impl Controller {
                 let session = state.active().context("尚未选择对话。")?;
                 let model = format_model_label(&state.config, session.channel_id, &session.model);
                 let permission = match session.permission {
+                    Permission::ReadOnly => "只读分析",
                     Permission::AskAll => "逐项审批",
                     Permission::Smart => "智能审批",
                     Permission::Full => "完全放行",
@@ -2393,7 +2399,7 @@ impl Controller {
                 !context.references.is_empty(),
                 true,
             );
-            if read_only {
+            if read_only || permission == Permission::ReadOnly {
                 specs.retain(|tool| read_only_turn_tool(tool.name));
             }
             let device = self.services.devices.connection_with_generation().ok().map(|(generation, connection)| {
@@ -2574,8 +2580,9 @@ impl Controller {
         };
         let target = request.target();
         let high_risk = request.high_risk_with_remote(remote);
+        let justification = call.arguments.get("justification").and_then(serde_json::Value::as_str).unwrap_or_default();
         let result = self
-            .execute_tool(id, context, remote, cancel, &call.name, &request, &target)
+            .execute_tool(id, context, remote, cancel, &call.name, &request, &target, justification)
             .await;
         (target, high_risk, result)
     }
@@ -2590,12 +2597,16 @@ impl Controller {
         name: &str,
         request: &ToolRequest,
         target: &str,
+        justification: &str,
     ) -> Result<WorkbenchOutput> {
         {
             let state = self.state.lock().unwrap();
             if state.runs.get(&id).is_some_and(|run| run.read_only) {
-                ensure!(read_only_turn_tool(name), "此命令仅允许只读工具。");
+                ensure!(request.is_read_only(), "此命令仅允许只读工具。");
             }
+            let permission = state.session(id).context("对话已关闭。")?.permission;
+            ensure!(request.approval_with_remote(permission, remote) != Approval::Denied,
+                "只读分析模式禁止此操作。");
         }
         let generation = self.services.devices.generation();
         if let ToolRequest::RunTerminalCommand { command, .. } = request {
@@ -2655,54 +2666,99 @@ impl Controller {
             }
             _ => None,
         };
-        let (permission, decision, file_tracker) = {
+        let single_only = request.requires_single_approval_with_context(context, remote);
+        let scope = if single_only { None } else { request.approval_scope(context)? };
+        let ticket = Id::new_v4();
+        let (permission, decision, file_tracker, trusted) = {
             let mut state = self.state.lock().unwrap();
             let permission = state.session(id).context("对话已关闭。")?.permission;
-            let run = state.runs.get_mut(&id).context("对话已关闭。")?;
+            let approval = request.approval_with_remote(permission, remote);
+            ensure!(approval != Approval::Denied, "只读分析模式禁止此操作。");
             ensure!(!cancel.is_cancelled(), "请求已停止。");
-            let (response, decision) =
-                if request.approval_with_remote(permission, remote) == Approval::Required {
-                    let (response, decision) = oneshot::channel();
-                    (Some(response), Some(decision))
-                } else {
-                    (None, None)
-                };
-            let details = if decision.is_some() {
-                request.local_edit_preview(context)?
+            let trusted = permission == Permission::Smart && scope.as_ref().is_some_and(|scope| {
+                scope_in_default_roots(scope, context.workspace.as_deref())
+                    || state.session_grants.get(&id).is_some_and(|grants| {
+                        grants.iter().any(|grant| grant.covers(scope))
+                    })
+            });
+            let asking = !trusted && (single_only || approval == Approval::Required);
+            let (response, decision) = if asking {
+                self.audit_approval(id, ticket, name, permission, "asked")?;
+                let (response, decision) = oneshot::channel();
+                (Some(response), Some(decision))
+            } else {
+                if !request.is_read_only() {
+                    self.audit_approval(id, ticket, name, permission, "auto-approved")?;
+                }
+                (None, None)
+            };
+            let details = if asking {
+                request.local_edit_preview(context).ok().flatten()
                     .map(|diff| format!("{target}\n{diff}"))
                     .unwrap_or_else(|| target.to_owned())
             } else {
                 target.to_owned()
             };
+            let run = state.runs.get_mut(&id).context("对话已关闭。")?;
             run.tool = Some(Pending {
-                id: Id::new_v4(),
+                id: ticket,
                 name: name.to_owned(),
                 target: details,
                 terminal_approval,
-                high_risk: effective_high_risk,
+                high_risk: effective_high_risk || single_only,
                 response,
+                justification: redact(justification).chars().take(500).collect(),
+                scope_label: if asking && permission == Permission::Smart {
+                    scope.as_ref().map(scope_label).unwrap_or_default()
+                } else {
+                    String::new()
+                },
             });
-            (
-                permission,
-                decision,
-                Arc::clone(&run.file_tracker),
-            )
+            (permission, decision, Arc::clone(&run.file_tracker), trusted)
         };
         self.queue_render();
         let approved = if let Some(decision) = decision {
-            tokio::select! {
+            let (live, answer) = oneshot::channel();
+            let queued = self.ui.clone().upgrade_in_event_loop(move |_| { let _ = live.send(()); });
+            let available = queued.is_ok() && tokio::select! {
                 biased;
-                _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-                decision = decision => decision.unwrap_or(false),
+                _ = cancel.cancelled() => false,
+                reply = tokio::time::timeout(Duration::from_secs(3), answer) => matches!(reply, Ok(Ok(()))),
+            };
+            if !available {
+                self.audit_approval(id, ticket, name, permission, "cancelled")?;
+                anyhow::bail!("当前没有可响应审批的工作台。");
             }
+            let choice = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                decision = decision => decision.ok(),
+            };
+            let mut state = self.state.lock().unwrap();
+            let current = state.session(id).context("对话已关闭。")?.permission;
+            let choice = choice.filter(|_| !cancel.is_cancelled() && current == permission);
+            match choice {
+                Some(1) => self.audit_approval(id, ticket, name, permission, "allowed-once")?,
+                Some(2) if permission == Permission::Smart && scope.is_some() => {
+                    self.audit_approval(id, ticket, name, permission, "allowed-session")?;
+                    state.session_grants.entry(id).or_default().insert(scope.unwrap());
+                }
+                Some(_) => {
+                    self.audit_approval(id, ticket, name, permission, "rejected")?;
+                    anyhow::bail!("工具请求已拒绝。");
+                }
+                None => {
+                    self.audit_approval(id, ticket, name, permission, "cancelled")?;
+                    anyhow::bail!("请求已停止。");
+                }
+            }
+            true
         } else {
-            false
+            trusted
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
-        ensure!(
-            approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
-            "工具请求已拒绝。"
-        );
+        ensure!(self.state.lock().unwrap().session(id).is_some_and(|session| session.permission == permission),
+            "对话权限已变化，请重新请求。");
         if request.is_local() {
             let mut local = context.clone();
             local.diagnostics = self.services.ai_diagnostics()?;
@@ -2941,7 +2997,13 @@ impl Controller {
         None
     }
 
-    fn respond(&self, ui: &Workbench, id: &str, allow: bool) {
+    fn audit_approval(&self, session: Id, ticket: Id, tool: &str, permission: Permission, decision: &str) -> Result<()> {
+        self.services.ai_store.record_approval(session, &ApprovalAudit {
+            at: chrono::Utc::now(), request_id: ticket, tool, permission, decision,
+        })
+    }
+
+    fn respond(&self, ui: &Workbench, id: &str, choice: i32) {
         let mut state = self.state.lock().unwrap();
         if let Some(tool) = state
             .active
@@ -2950,7 +3012,7 @@ impl Controller {
         {
             if tool.id.to_string() == id {
                 if let Some(response) = tool.response.take() {
-                    let _ = response.send(allow);
+                    let _ = response.send(choice);
                 }
             }
         }
@@ -2975,7 +3037,7 @@ impl Controller {
             state.pending_full_permission = Some(id);
             drop(state);
             ui.set_dialog_title("开启完全放行？".into());
-            ui.set_dialog_message("本机 Shell 与跨目录写入或删除将自动执行。\n远端设备命令与 match_program 写入将免于确认。\n联网工具可访问本机与局域网服务，网页重定向也可能指向这些地址。".into());
+            ui.set_dialog_message("本机与远端通用 Shell、删除及比赛程序改动仍须单次确认。其他已启用动作可自动执行。联网工具可访问本机与局域网服务。".into());
             ui.set_dialog_kind(23);
             return Ok(());
         }
@@ -2992,6 +3054,7 @@ impl Controller {
     }
 
     fn save_permission(&self, state: &mut State, id: Id, permission: Permission) -> Result<()> {
+        let previous = state.session(id).context("对话已关闭。")?.permission;
         let mut config = state.config.clone();
         config.default_permission = permission;
         self.services.ai_store.save_config(&config)?;
@@ -3003,6 +3066,14 @@ impl Controller {
             return Err(error);
         }
         state.config = config;
+        if permission_index(permission) < permission_index(previous) {
+            state.session_grants.remove(&id);
+        }
+        if previous != permission {
+            if let Some(tool) = state.runs.get_mut(&id).and_then(|run| run.tool.as_mut()) {
+                tool.response.take();
+            }
+        }
         Ok(())
     }
 
@@ -3108,7 +3179,7 @@ impl Controller {
         ui.set_ai_permission_mode(
             active
                 .map(|session| permission_index(session.permission))
-                .unwrap_or(1),
+                .unwrap_or(2),
         );
         ui.set_ai_reasoning_effort(
             match active.map_or(state.config.reasoning_effort, |s| s.reasoning_effort) {
@@ -3598,7 +3669,9 @@ fn build_feed_cached(
             body: body.into(),
             status: if awaiting_approval { 4 } else { 1 },
             risk_level: i32::from(tool.high_risk),
-            approval_id: approval_id.into(),
+            approval_id: if awaiting_approval { approval_id.into() } else { "".into() },
+            approval_reason: if awaiting_approval { tool.justification.as_str().into() } else { "".into() },
+            approval_scope: if awaiting_approval { localized_scope(&tool.scope_label, english).into() } else { "".into() },
             ..AiFeedItem::default()
         });
     }
@@ -4117,14 +4190,42 @@ fn workspace_to_open(path: Option<&Path>) -> Result<Option<&Path>> {
     Ok(path)
 }
 
+fn scope_in_default_roots(scope: &SessionGrant, workspace: Option<&Path>) -> bool {
+    if !matches!(scope, SessionGrant::Directory(_)) {
+        return false;
+    }
+    let covers = |root: &Path| {
+        std::fs::canonicalize(root).is_ok_and(|root| SessionGrant::Directory(root).covers(scope))
+    };
+    workspace.is_some_and(covers) || covers(&std::env::temp_dir())
+}
+
+fn scope_label(scope: &SessionGrant) -> String {
+    match scope {
+        SessionGrant::Directory(path) => format!("信任目录\n{}", redact(&path.display().to_string())),
+        SessionGrant::CommandPrefix { cwd, prefix, directory } => format!(
+            "信任命令前缀\n{} ({}) → {}", prefix, redact(&cwd.display().to_string()),
+            redact(&directory.display().to_string())),
+    }
+}
+
+fn localized_scope(scope: &str, english: bool) -> String {
+    scope.split_once('\n').map_or_else(String::new, |(label, value)| {
+        format!("{} · {value}", crate::workbench::text(label, english))
+    })
+}
+
 fn read_only_turn_tool(name: &str) -> bool {
     matches!(name,
         "list_app_files" | "read_app_file" | "search_app_files" | "search_app_logs"
         | "list_workspace_files" | "read_workspace_file" | "search_workspace"
         | "list_local_files" | "read_local_file" | "search_local_files" | "read_skill" | "read_attachment"
-        | "get_remote_device_status" | "list_remote_files" | "read_remote_file" | "search_remote_files"
-        | "preview_remote_file" | "list_terminal_tabs" | "read_terminal_output"
-        | "web_search" | "fetch_webpage" | "list_saved_devices" | "get_performance_snapshot")
+        | "run_local_command" | "get_remote_device_status" | "list_remote_files" | "read_remote_file"
+        | "search_remote_file" | "preview_remote_edit" | "list_terminal_tabs" | "read_terminal_output"
+        | "web_search" | "fetch_webpage" | "list_saved_devices" | "get_device_metrics"
+        | "get_discovery_snapshot" | "list_run_logs" | "read_run_log" | "get_desktop_status"
+        | "capture_desktop_frame" | "capture_camera_frame" | "get_pose_telemetry"
+        | "list_installed_plugins" | "list_plugin_actions")
 }
 
 fn resolved_workspace(path: Option<&Path>) -> Result<Option<PathBuf>> {
@@ -4465,6 +4566,7 @@ mod tests {
                         "write_workspace_file",
                         &request,
                         path,
+                        "",
                     )
                     .await?;
             }
@@ -5218,6 +5320,8 @@ mod tests {
             terminal_approval: None,
             high_risk: false,
             response: Some(response),
+            justification: String::new(),
+            scope_label: String::new(),
         });
         let mut toggled = HashSet::new();
         let rows = feed(Some(&session), Some(&run), &toggled, true);
@@ -5321,7 +5425,7 @@ mod tests {
             };
             let request = ToolRequest::WriteLocalFile { path: "example.txt".into(), content: "blocked".into() };
             let result = controller.runtime.block_on(controller.execute_tool(
-                id, &context, None, &turn.cancel, "write_local_file", &request, &request.target(),
+                id, &context, None, &turn.cancel, "write_local_file", &request, &request.target(), "",
             ));
             assert!(result.err().context("mutation unexpectedly allowed")?.to_string().contains("只读工具"));
             assert!(controller.state.lock().unwrap().runs[&id].tool.is_none());
@@ -5357,7 +5461,7 @@ mod tests {
             ] {
                 let result = tokio::time::timeout(
                     Duration::from_secs(2),
-                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target()),
+                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target(), ""),
                 ).await?;
                 // The isolated controller has no connected device, but it reached the observation.
                 assert!(result.is_err());
@@ -5483,6 +5587,8 @@ mod tests {
             }),
             high_risk: true,
             response: Some(response),
+            justification: String::new(),
+            scope_label: String::new(),
         });
         let zh_rows = feed(Some(&session), Some(&run), &HashSet::new(), false);
         let approval = zh_rows

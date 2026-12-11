@@ -5,17 +5,19 @@ use uuid::Uuid;
 
 pub fn permission(index: i32) -> Permission {
     match index {
-        0 => Permission::AskAll,
-        2 => Permission::Full,
+        0 => Permission::ReadOnly,
+        1 => Permission::AskAll,
+        3 => Permission::Full,
         _ => Permission::Smart,
     }
 }
 
 pub fn permission_index(permission: Permission) -> i32 {
     match permission {
-        Permission::AskAll => 0,
-        Permission::Smart => 1,
-        Permission::Full => 2,
+        Permission::ReadOnly => 0,
+        Permission::AskAll => 1,
+        Permission::Smart => 2,
+        Permission::Full => 3,
     }
 }
 
@@ -425,5 +427,13 @@ mod tests {
                 (id, "code".into())
             ]
         );
+    }
+}
+
+#[test]
+fn permission_modes_round_trip_all_dropdown_indices() {
+    for (index, mode) in [Permission::ReadOnly, Permission::AskAll, Permission::Smart, Permission::Full].into_iter().enumerate() {
+        assert_eq!(permission(index as i32), mode);
+        assert_eq!(permission_index(mode), index as i32);
     }
 }

@@ -685,7 +685,7 @@ impl WorkbenchBridge for ServicesWorkbench {
                         self.remote_folder.as_ref(),
                         self.workspace.as_ref(),
                         request,
-                        observation.authorized(),
+                        observation.approved(),
                         self.tracker.as_ref(),
                         cancel,
                     )

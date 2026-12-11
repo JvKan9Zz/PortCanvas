@@ -197,6 +197,7 @@ impl Config {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
+    ReadOnly,
     AskAll,
     #[default]
     Smart,
@@ -365,6 +366,16 @@ impl Session {
 }
 
 #[derive(Clone)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAudit<'a> {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub request_id: Uuid,
+    pub tool: &'a str,
+    pub permission: Permission,
+    pub decision: &'a str,
+}
+
 pub struct Store {
     root: PathBuf,
 }
@@ -422,6 +433,20 @@ impl Store {
             Cow::Borrowed(session)
         };
         atomic_json_compact(&self.session_path(session.id), to_save.as_ref())
+    }
+
+    pub fn record_approval(&self, session: Uuid, entry: &ApprovalAudit<'_>) -> Result<()> {
+        use std::io::Write;
+        let directory = self.root.join("approval-audit");
+        fs::create_dir_all(&directory)?;
+        let mut line = serde_json::to_vec(entry)?;
+        line.push(b'\n');
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join(format!("{session}.jsonl")))?
+            .write_all(&line)?;
+        Ok(())
     }
 
     pub fn delete_session(&self, id: Uuid) -> Result<()> {

@@ -27,10 +27,10 @@ pub use remote::{
     revert_remote_changes, RemoteFolder,
 };
 pub use skills::{SkillSettings, Skills};
-pub use store::{
+pub use store::{ApprovalAudit,
     Channel, Config, Message, Permission, Protocol, ReasoningEffort, Session, Store, PRESETS,
 };
-pub use tools::{Approval, ToolContext, ToolRequest, ToolSpec, WorkbenchObservation};
+pub use tools::{SessionGrant, Approval, ToolContext, ToolRequest, ToolSpec, WorkbenchObservation};
 pub use workbench::{
     FrameSource, ServicesWorkbench, WorkbenchBridge, WorkbenchControls, WorkbenchFrame,
     WorkbenchOutput, WorkbenchSnapshots,

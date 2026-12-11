@@ -1,4 +1,13 @@
 {
+  "只读分析": "Read-only",
+  "AI 操作理由": "AI's reason",
+  "仅本次允许": "Allow once",
+  "本会话放行此类": "Trust for this chat",
+  "信任目录": "Trust directory",
+  "信任命令前缀": "Trust command prefix",
+  "只读分析模式禁止此操作。": "Read-only analysis blocks this action.",
+  "当前没有可响应审批的工作台。": "No workbench is available to answer this request.",
+  "本机与远端通用 Shell、删除及比赛程序改动仍须单次确认。其他已启用动作可自动执行。联网工具可访问本机与局域网服务。": "General local and remote shell commands, deletes, and competition program changes still require one-time approval. Other enabled actions can run automatically. Web tools can reach local and LAN services.",
   " · 已自动清理 {n} 份": " · {n} logs automatically removed",
   " · 有缺失": " · Incomplete",
   "Skills 与规则目录": "Skills and project rules",

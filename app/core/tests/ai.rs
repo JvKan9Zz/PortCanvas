@@ -221,9 +221,9 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     }
     let delete = ToolRequest::parse("delete_workspace_file", json!({"path":"notes.txt"}))?;
     assert_eq!(delete.approval(Permission::Smart), Approval::Required);
-    assert_eq!(delete.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(delete.approval(Permission::Full), Approval::Required);
     assert!(context.execute(&delete, Permission::Smart, false).is_err());
-    context.execute(&delete, Permission::Full, false)?;
+    context.execute(&delete, Permission::Full, true)?;
     assert!(!dir.path().join("notes.txt").exists());
     let write = ToolRequest::parse(
         "write_workspace_file",
@@ -234,7 +234,7 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
         assert!(context.execute(&write, permission, false).is_err());
         assert!(!dir.path().join("project").exists());
     }
-    assert_eq!(write.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(write.approval(Permission::Full), Approval::Required);
     context.execute(&write, Permission::Smart, true)?;
     assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "pass");
     let edit = ToolRequest::parse(
@@ -243,8 +243,8 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     )?;
     assert_eq!(edit.approval(Permission::Smart), Approval::Required);
     assert!(context.execute(&edit, Permission::Smart, false).is_err());
-    assert_eq!(edit.approval(Permission::Full), Approval::Automatic);
-    context.execute(&edit, Permission::Full, false)?;
+    assert_eq!(edit.approval(Permission::Full), Approval::Required);
+    context.execute(&edit, Permission::Full, true)?;
     assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "# saved");
     Ok(())
 }
@@ -1757,7 +1757,7 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
 }
 
 #[tokio::test]
-async fn run_terminal_command_requires_approval_in_smart_and_ask_all_and_auto_runs_in_full_mode() -> Result<()> {
+async fn run_terminal_command_requires_one_time_approval_in_all_mutating_modes() -> Result<()> {
     let bridge = MockWorkbench::default();
     let cancel = CancellationToken::new();
     let run_cmd = ToolRequest::parse(
@@ -1765,7 +1765,7 @@ async fn run_terminal_command_requires_approval_in_smart_and_ask_all_and_auto_ru
         json!({"command": "python3 main.py", "cwd": "/home/bcsh/debug_program"}),
     )?;
     assert!(run_cmd.high_risk());
-    for permission in [Permission::Smart, Permission::AskAll] {
+    for permission in [Permission::Smart, Permission::AskAll, Permission::Full] {
         assert_eq!(run_cmd.approval(permission), Approval::Required);
         let before = bridge.0.load(Ordering::Relaxed);
         assert!(run_cmd
@@ -1774,7 +1774,7 @@ async fn run_terminal_command_requires_approval_in_smart_and_ask_all_and_auto_ru
             .is_err());
         assert_eq!(bridge.0.load(Ordering::Relaxed), before);
     }
-    assert_eq!(run_cmd.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(run_cmd.approval(Permission::Full), Approval::Required);
 
     let stop_cmd = ToolRequest::parse("stop_terminal_command", json!({}))?;
     assert!(!stop_cmd.high_risk());
@@ -1828,7 +1828,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     );
     assert_eq!(
         rel_edit.approval_with_remote(Permission::Full, Some(&match_folder)),
-        Approval::Automatic
+        Approval::Required
     );
 
     let abs_match_write = ToolRequest::parse(
@@ -1837,7 +1837,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     )?;
     assert!(abs_match_write.high_risk());
     assert_eq!(abs_match_write.approval(Permission::Smart), Approval::Required);
-    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Required);
 
     let delete_remote = ToolRequest::parse(
         "delete_remote_file",
@@ -1845,7 +1845,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     )?;
     assert!(delete_remote.high_risk());
     assert_eq!(delete_remote.approval(Permission::Smart), Approval::Required);
-    assert_eq!(delete_remote.approval(Permission::Full), Approval::Automatic);
+    assert_eq!(delete_remote.approval(Permission::Full), Approval::Required);
     Ok(())
 }
 
@@ -2185,5 +2185,71 @@ async fn declarative_plugin_actions_dispatch_enabled_and_reject_disabled_or_unde
     assert_eq!(recorded[0].0, "enabled-demo");
     assert_eq!(recorded[0].1, "start_job");
     assert_eq!(recorded[0].2.as_ref().unwrap()["gain"], json!(75));
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_only_approval_scope_and_audit_do_not_expand_permissions() -> Result<()> {
+    use portcanvas_core::ai::{ApprovalAudit, SessionGrant, Skills, TurnFileTracker};
+    let fixture = test_dir();
+    let root = fixture.path();
+    let workspace = root.join("workspace");
+    let external = root.join("external");
+    fs::create_dir_all(workspace.join("match_program"))?;
+    fs::create_dir_all(&external)?;
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    fs::write(workspace.join("input.txt"), "fixture")?;
+    let write = ToolRequest::parse("write_local_file", json!({
+        "path": external.join("child/result.txt"), "content": "new",
+        "justification": "User requested a result file"
+    }))?;
+    assert_eq!(write.approval(Permission::ReadOnly), Approval::Denied);
+    let cancel = CancellationToken::new();
+    let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+    assert!(write.execute_local(&context, &Skills::default(), Permission::ReadOnly, true, &tracker, &cancel).await.is_err());
+    assert!(!external.join("child").exists());
+    let scope = write.approval_scope(&context)?.unwrap();
+    let base = SessionGrant::Directory(fs::canonicalize(&external)?);
+    assert!(base.covers(&scope));
+    assert!(!base.covers(&SessionGrant::Directory(root.join("external-sibling"))));
+    let command = |command: &str| ToolRequest::RunLocalCommand {
+        command: command.into(), cwd: None, timeout_seconds: None,
+    };
+    let trusted_command = command("cp input.txt result.txt").approval_scope(&context)?.unwrap();
+    let next_command = command("cp input.txt output.txt").approval_scope(&context)?.unwrap();
+    assert!(trusted_command.covers(&next_command));
+    let different = command("copy input.txt other.txt").approval_scope(&context)?.unwrap();
+    assert!(!trusted_command.covers(&different));
+    assert!(command("cp input.txt output.txt; rm input.txt").approval_scope(&context)?.is_none());
+    let local_delete = ToolRequest::DeleteLocalFile { path: "input.txt".into() };
+    assert!(local_delete.requires_single_approval_with_context(&context, None));
+    assert!(local_delete.approval_scope(&context)?.is_none());
+    let hard = ToolRequest::WriteLocalFile { path: "match_program/program.py".into(), content: "x".into() };
+    assert!(hard.requires_single_approval_with_context(&context, None));
+    assert!(hard.approval_scope(&context)?.is_none());
+    let ordinary_read = ToolRequest::ReadWorkspaceFile { path: "input.txt".into(), start_line:None, lines:None, line_numbers:false };
+    assert_eq!(context.execute(&ordinary_read, Permission::ReadOnly, false)?, "fixture");
+    let remote_write = ToolRequest::WriteRemoteFile { path: "/home/demo/input.txt".into(), content: "new".into() };
+    assert!(remote_write.execute_workbench(&MockWorkbench::default(), Permission::ReadOnly, true, &cancel).await.is_err());
+
+    let store = Store::new(root);
+    let session = Session::new(&Config::default());
+    let ticket = uuid::Uuid::new_v4();
+    for decision in ["asked", "allowed-once"] {
+        store.record_approval(session.id, &ApprovalAudit { at: chrono::Utc::now(), request_id: ticket,
+            tool: "write_local_file", permission: Permission::Smart, decision })?;
+    }
+    let audit = fs::read_to_string(root.join("ai/approval-audit").join(format!("{}.jsonl",session.id)))?;
+    let events: Vec<Value> = audit.lines().map(serde_json::from_str).collect::<Result<_,_>>()?;
+    assert_eq!(events[0]["requestId"], json!(ticket));
+    assert_eq!(events[0]["decision"], "asked");
+    assert_eq!(events[1]["decision"], "allowed-once");
+    assert_eq!(serde_json::from_str::<Permission>("\"smart\"")?, Permission::Smart);
+    assert_eq!(serde_json::from_str::<Permission>("\"ask_all\"")?, Permission::AskAll);
+    assert_eq!(serde_json::from_str::<Permission>("\"full\"")?, Permission::Full);
+    assert_eq!(serde_json::from_str::<Permission>("\"read_only\"")?, Permission::ReadOnly);
     Ok(())
 }

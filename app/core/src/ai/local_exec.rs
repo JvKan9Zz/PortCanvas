@@ -120,7 +120,7 @@ pub(super) fn resolve(path: &Path, base: Option<&Path>, allow_missing: bool) -> 
     Ok(safe)
 }
 
-fn file_path(
+pub(super) fn file_path(
     diagnostics: &Diagnostics,
     input: &Path,
     base: Option<&Path>,
@@ -476,6 +476,18 @@ fn is_safe_readonly_git(args: &[String]) -> bool {
         }),
         _ => false,
     }
+}
+
+pub(super) fn brokered_copy(command: &str) -> Option<(String, PathBuf, PathBuf)> {
+    let tokens = words(command).ok()?;
+    let [name, source, destination] = tokens.as_slice() else { return None };
+    let prefix = name.to_ascii_lowercase();
+    if matches!(prefix.as_str(), "cp" | "copy" | "copy-item")
+        && !source.starts_with('-') && !destination.starts_with('-')
+    {
+        return Some((prefix, source.into(), destination.into()));
+    }
+    None
 }
 
 pub(super) fn readonly(command: &str) -> bool {
@@ -1002,7 +1014,7 @@ mod tests {
             timeout_seconds: Some(15),
         };
         assert_eq!(req.approval(Permission::Smart), Approval::Required);
-        assert_eq!(req.approval(Permission::Full), Approval::Automatic);
+        assert_eq!(req.approval(Permission::Full), Approval::Required);
         assert!(req
             .execute_local(&context, &skills, Permission::Smart, false, &tracker, &cancel)
             .await

@@ -269,7 +269,7 @@ slint::slint! {
         in property <[string]> ai-model-options;
         in-out property <int> ai-model-option-index:0;
         in-out property <int> ai-reasoning-effort:1;
-        in-out property <int> ai-permission-mode:1;
+        in-out property <int> ai-permission-mode:2;
         in property <[AiAttachmentItem]> ai-attachments;
         in property <[AiQueuedItem]> ai-queued-messages;
         in property <[AiFeedItem]> ai-feed;
@@ -312,7 +312,7 @@ slint::slint! {
         in-out property <int> ai-composer-focus-ticket;callback ai-remove-attachment(string);
         callback ai-send();callback ai-send-quick-prompt(string);callback ai-stop();
         callback ai-steer-queued(string);callback ai-edit-queued(string);callback ai-delete-queued(string);
-        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-stop-terminal-command();callback ai-compact();
+        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,int);callback ai-stop-terminal-command();callback ai-compact();
         pure callback ai-step-turn(int,int)->int;
         ai-step-turn(cur,dir)=>{return -1;}
         in-out property <bool> ai-session-menu-open:false;
@@ -1080,7 +1080,7 @@ slint::slint! {
                     enabled: root.ai-high-risk-visible;
                     key-pressed(event) => {
                         if event.text == Key.Escape {
-                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, false);
+                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, 0);
                             return accept;
                         }
                         return reject;
