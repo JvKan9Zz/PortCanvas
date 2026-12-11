@@ -7,7 +7,7 @@ use portcanvas_core::{
     ai::{
         commands::{invocation, Builtin, SlashCommand},
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
-        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
+        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice,
         ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
         ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
@@ -2365,6 +2365,7 @@ impl Controller {
         let mut exchanges = Vec::new();
         let mut frames = Vec::new();
         let mut compacted = false;
+        let mut recovered_overflow = false;
         let mut repeated_failure: Option<(String, usize)> = None;
         loop {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
@@ -2424,7 +2425,27 @@ impl Controller {
                     step_cancel,
                     |event| self.delta(id, event),
                 )
-                .await?;
+                .await;
+            let response = match response {
+                Err(error) if error.is::<ContextOverflow>() && !recovered_overflow => {
+                    recovered_overflow = true;
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        let session = state.session_mut(id).context("对话已关闭。")?;
+                        if matches!(session.messages.last(), Some(Message::Assistant { text, reasoning, .. })
+                            if text.is_empty() && reasoning.is_empty())
+                        {
+                            session.messages.pop();
+                        }
+                    }
+                    if self.compact_history(id, client, channel, history_end, false, step_cancel).await? {
+                        compacted = true;
+                        continue;
+                    }
+                    return Err(error);
+                }
+                result => result?,
+            };
             {
                 let mut state = self.state.lock().unwrap();
                 let telemetry = state

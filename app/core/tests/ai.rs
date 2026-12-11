@@ -355,18 +355,18 @@ async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()>
     let client = Client::new()?;
     for (protocol, sse, expected) in [
         (Protocol::OpenAi,
-            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":197}}\n\n", "data: [DONE]\n\n"),
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":197}}\n\n", "data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n"),
             (200, 10, 197)),
         (Protocol::OpenAi,
-            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n", "data: [DONE]\n\n"),
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n", "data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n"),
             (200, 10, 0)),
         (Protocol::Anthropic,
             concat!("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":180,\"cache_creation_input_tokens\":10,\"output_tokens\":1}}}\n\n",
-                    "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"fixture\"}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n",
                     "data: {\"type\":\"message_stop\"}\n\n"),
             (200, 17, 180)),
         (Protocol::Gemini,
-            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":180}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":180}}\n\n",
             (200, 15, 180)),
     ] {
         let (base, task) = mock("200 OK", vec![sse.as_bytes().to_vec()]).await?;
@@ -378,7 +378,7 @@ async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()>
         let response = client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |event| events.push(event)).await?;
         let expected = Usage { prompt_tokens: Some(expected.0), completion_tokens: Some(expected.1), cached_tokens: Some(expected.2) };
         assert_eq!(response.usage, expected);
-        assert_eq!(events.last(), Some(&ChatEvent::Usage(expected)));
+        assert_eq!(events.iter().rfind(|event| matches!(event, ChatEvent::Usage(_))), Some(&ChatEvent::Usage(expected)));
         let (_, request) = task.await??;
         if protocol == Protocol::OpenAi {
             assert_eq!(request["stream_options"]["include_usage"], true);
@@ -400,7 +400,7 @@ async fn incompatible_endpoint_retries_once_without_stream_options() -> Result<(
             vec![br#"{"error":"unknown field stream_options"}"#.to_vec()],
         )
         .await?;
-        let (_, second) = serve(&listen, "200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        let (_, second) = serve(&listen, "200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
         Ok::<_, anyhow::Error>((first, second))
     });
     let client = Client::new()?;
@@ -567,7 +567,7 @@ async fn web_tools_cannot_read_private_targets_or_execute_unapproved_requests() 
 async fn web_instructions_follow_the_toolset_in_each_request() -> Result<()> {
     let client = Client::new()?;
     for enabled in [false, true] {
-        let (base, task) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        let (base, task) = mock("200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
         let mut channel = Channel::new(8);
         channel.base_url = base;
         channel.model = "sample".into();
@@ -818,7 +818,7 @@ async fn compatible_text_turns_and_empty_tool_arguments_round_trip() -> Result<(
         failed: false,
     }];
     let exchange = [Exchange { response, results }];
-    let (base, second) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+    let (base, second) = mock("200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
     channel.base_url = base;
     client
         .stream(&channel, &history, &exchange, &specs, &cancel, |_| {})
@@ -940,9 +940,9 @@ fn effort_and_assistant_metadata_default_for_old_json_and_persist() -> Result<()
 
 fn completed_sse(protocol: Protocol) -> Vec<Vec<u8>> {
     vec![match protocol {
-        Protocol::OpenAi => b"data: [DONE]\n\n".to_vec(),
-        Protocol::Anthropic => b"data: {\"type\":\"message_stop\"}\n\n".to_vec(),
-        Protocol::Gemini => b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n".to_vec(),
+        Protocol::OpenAi => b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec(),
+        Protocol::Anthropic => b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"fixture\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n".to_vec(),
+        Protocol::Gemini => b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture\"}]},\"finishReason\":\"STOP\"}]}\n\n".to_vec(),
     }]
 }
 

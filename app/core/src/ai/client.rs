@@ -70,6 +70,17 @@ pub struct ToolFrame {
     pub frame: WorkbenchFrame,
 }
 
+#[derive(Debug)]
+pub struct ContextOverflow(String);
+
+impl std::fmt::Display for ContextOverflow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ContextOverflow {}
+
 pub struct StreamResult {
     pub text: String,
     pub reasoning: String,
@@ -490,6 +501,9 @@ impl Client {
                             .await
                             .unwrap_or_default();
                         let details = raw_details.to_ascii_lowercase();
+                        if is_context_overflow(&details) {
+                            return Err(ContextOverflow(status_error_message(StatusCode::BAD_REQUEST, &raw_details)).into());
+                        }
                         if include_frames && rejects_image(&details) {
                             include_frames = false;
                             let mut text_only = payload_with_frames(channel, messages, exchanges, tools, frames, false, runtime.as_deref());
@@ -526,21 +540,21 @@ impl Client {
                     }
                     let bytes = response.bytes_stream();
                     futures_util::pin_mut!(bytes);
-                    match read_stream(protocol, bytes, &mut event).await {
-                        Ok(result) => break Ok(result),
-                        Err(StreamReadError::Transport(err)) => {
-                            retry_attempt = retry_attempt.saturating_add(1);
-                            let delay = retry_delay(retry_base, retry_attempt, None);
-                            event(ChatEvent::Retry {
-                                attempt: retry_attempt,
-                                delay_secs: delay.as_secs().max(1),
-                                reason: transport_reason(&err),
-                            });
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
+                    let reason = match read_stream(protocol, bytes, &mut event).await {
+                        Ok(result) if !result.text.is_empty() || !result.reasoning.is_empty()
+                            || !result.tool_calls.is_empty() => break Ok(result),
+                        Ok(_) => "EMPTY_RESPONSE".into(),
+                        Err(StreamReadError::Transport(err)) => transport_reason(&err),
                         Err(StreamReadError::Fatal(err)) => break Err(err),
-                    }
+                    };
+                    retry_attempt = retry_attempt.saturating_add(1);
+                    let delay = retry_delay(retry_base, retry_attempt, None);
+                    event(ChatEvent::Retry {
+                        attempt: retry_attempt,
+                        delay_secs: delay.as_secs().max(1),
+                        reason,
+                    });
+                    tokio::time::sleep(delay).await;
                 }
             } => result
         }
@@ -776,14 +790,12 @@ fn parse_retry_after(response: &reqwest::Response) -> Option<u64> {
         .trim()
         .parse::<u64>()
         .ok()
-        .map(|secs| secs.clamp(1, 60))
+        .filter(|&secs| secs > 0)
 }
 
 fn retry_delay(base: Duration, attempt: u32, retry_after_secs: Option<u64>) -> Duration {
     if let Some(secs) = retry_after_secs {
-        if base >= Duration::from_secs(1) {
-            return Duration::from_secs(secs);
-        }
+        return Duration::from_secs(secs);
     }
     let factor: u32 = match attempt.saturating_sub(1) {
         0 => 1,
@@ -792,7 +804,22 @@ fn retry_delay(base: Duration, attempt: u32, retry_after_secs: Option<u64>) -> D
         3 => 8,
         _ => 15,
     };
-    base.saturating_mul(factor)
+    let delay = base.saturating_mul(factor);
+    if base < Duration::from_secs(1) {
+        return delay;
+    }
+    let sample = uuid::Uuid::new_v4().as_bytes()[0] as f64 / 255.0;
+    delay.mul_f64(0.85 + 0.30 * sample)
+}
+
+fn is_context_overflow(details: &str) -> bool {
+    ["context_length_exceeded", "context_window_exceeded", "prompt_too_long",
+        "maximum context length", "maximum context window", "context window is too",
+        "context length exceeded", "exceeds the context window", "context window limit",
+        "token count exceeds", "input token limit", "input is too long",
+        "prompt is too long", "too many input tokens", "token limit exceeded",
+        "exceeds the token limit"]
+        .iter().any(|marker| details.contains(marker))
 }
 
 fn transport_reason(error: &reqwest::Error) -> String {
@@ -1502,7 +1529,7 @@ mod tests {
                         br#"{"error":"Unknown field thinking_budget"}"#.to_vec(),
                     )
                 } else {
-                    ("200 OK", b"data: [DONE]\n\n".to_vec())
+                    ("200 OK", b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec())
                 };
                 let (_, mut body) = ai_http::serve(&listener, status, vec![response]).await?;
                 assert!(body.get("reasoning_effort").is_none());
@@ -1516,7 +1543,7 @@ mod tests {
                 );
                 if reject {
                     let (_, retried) =
-                        ai_http::serve(&listener, "200 OK", vec![b"data: [DONE]\n\n".to_vec()])
+                        ai_http::serve(&listener, "200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()])
                             .await?;
                     assert_eq!(retried, body);
                 }
@@ -1681,6 +1708,65 @@ mod tests {
         .err()
         .expect("canceled retry should error");
         assert!(err.to_string().contains("请求已停止"));
+        Ok(())
+    }
+
+    #[test]
+    fn backoff_jitters_but_preserves_retry_after() {
+        let default = Duration::from_secs(1);
+        for _ in 0..100 {
+            let delay = retry_delay(default, 3, None);
+            assert!((Duration::from_millis(3400)..=Duration::from_millis(4600)).contains(&delay));
+        }
+        assert_eq!(retry_delay(default, 4, Some(85)), Duration::from_secs(85));
+        assert_eq!(retry_delay(Duration::from_millis(5), 4, None), Duration::from_millis(40));
+    }
+
+    #[tokio::test]
+    async fn empty_completion_retries_and_accepts_reasoning_only() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = format!("http://{}/v1", listener.local_addr()?);
+        channel.model = "fixture".into();
+        let server = tokio::spawn(async move {
+            ai_http::serve(&listener, "200 OK", vec![
+                b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec(),
+            ]).await?;
+            ai_http::serve(&listener, "200 OK", vec![
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reason-only\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec(),
+            ]).await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let client = Client::new()?.with_retry_base_delay(Duration::from_millis(5));
+        let mut retries = Vec::new();
+        let result = tokio::time::timeout(Duration::from_secs(3),
+            client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |event| {
+                if let ChatEvent::Retry { reason, .. } = event { retries.push(reason); }
+            })).await??;
+        server.await??;
+        assert_eq!(retries, ["EMPTY_RESPONSE"]);
+        assert_eq!(result.reasoning, "reason-only");
+        assert!(result.text.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn context_limit_returns_typed_error_without_retry() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = format!("http://{}/v1", listener.local_addr()?);
+        channel.model = "fixture".into();
+        let server = tokio::spawn(async move {
+            ai_http::serve(&listener, "400 Bad Request",
+                vec![br#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#.to_vec()]).await
+        });
+        let client = Client::new()?.with_retry_base_delay(Duration::from_millis(5));
+        let result = tokio::time::timeout(Duration::from_secs(3),
+            client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |event| {
+                assert!(!matches!(event, ChatEvent::Retry { .. }));
+            })).await?;
+        assert!(result.err().expect("context limit").is::<ContextOverflow>());
+        server.await??;
         Ok(())
     }
 
