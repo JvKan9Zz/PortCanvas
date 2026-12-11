@@ -1259,7 +1259,7 @@ slint::slint! {
                                         ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
                                     }
                                     if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
-                                    Text {text:row.path;font-size:11px;color:AppColors.muted;overflow:elide;min-width:0px;}
+                                    Text {text:row.path;font-size:10.5px;color:AppColors.muted.with-alpha(0.72);overflow:elide;min-width:0px;}
                                 }
                             }
                         }

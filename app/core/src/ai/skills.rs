@@ -53,23 +53,68 @@ fn read_bounded(path: &Path, limit: usize) -> Result<String> {
     Ok(redact(&String::from_utf8(bytes)?))
 }
 
+fn truncate_summary(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+
 fn metadata(text: &str) -> Option<(String, String)> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    let mut lines = text.trim_start_matches('\u{feff}').lines().peekable();
     (lines.next()?.trim() == "---").then_some(())?;
     let (mut name, mut description) = (None, None);
-    for line in lines.take(64) {
+    let mut seen = 0usize;
+    while let Some(line) = lines.next() {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
         if line.trim() == "---" {
             let name: String = name?;
             let description: String = description.unwrap_or_default();
             return Some((name, description));
         }
-        if let Some((key, value)) = line.split_once(':') {
-            let value = value.trim().trim_matches(['\'', '"']);
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        if let Some((key, raw_value)) = line.split_once(':') {
+            let key = key.trim();
+            let trimmed = raw_value.trim();
+            let value = if matches!(trimmed, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+                || trimmed.is_empty()
+            {
+                let mut parts = Vec::new();
+                while let Some(&next) = lines.peek() {
+                    if next.trim() == "---" {
+                        break;
+                    }
+                    if next.starts_with([' ', '\t']) || next.trim().is_empty() {
+                        let chunk = lines.next().unwrap().trim();
+                        seen += 1;
+                        if !chunk.is_empty() {
+                            parts.push(chunk);
+                        }
+                        if seen > 64 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                parts.join(" ")
+            } else {
+                trimmed.trim_matches(['\'', '"']).to_owned()
+            };
             if key == "name" && !value.is_empty() {
-                name = Some(value.chars().take(80).collect());
+                name = Some(truncate_summary(&value, 80));
             }
-            if key == "description" {
-                description = Some(value.chars().take(240).collect());
+            if key == "description" && !value.is_empty() {
+                description = Some(truncate_summary(&value, 240));
             }
         }
     }
@@ -286,5 +331,22 @@ mod tests {
             .read("local-test-example", None)
             .is_err());
         Ok(())
+    }
+
+    #[test]
+    fn parses_yaml_multiline_scalar_descriptions_and_adds_ellipsis() {
+        let folded = "---\nname: liquid-glass-ui\ndescription: >-\n  Design, implement, tune, and visually audit\n  Apple-inspired Liquid Glass UI.\n---\nBody\n";
+        let (name, desc) = metadata(folded).expect("folded yaml frontmatter");
+        assert_eq!(name, "liquid-glass-ui");
+        assert_eq!(
+            desc,
+            "Design, implement, tune, and visually audit Apple-inspired Liquid Glass UI."
+        );
+
+        let long_text = "word ".repeat(80);
+        let long_md = format!("---\nname: long-skill\ndescription: |\n  {long_text}\n---\n");
+        let (_, truncated) = metadata(&long_md).expect("long yaml frontmatter");
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.chars().count() <= 241);
     }
 }
