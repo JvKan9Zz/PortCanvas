@@ -2712,6 +2712,7 @@ impl Controller {
         };
         let single_only = request.requires_single_approval_with_context(context, remote);
         let scope = if single_only { None } else { request.approval_scope(context)? };
+        let reviewable = request.auto_review_candidate(context, remote);
         let ticket = Id::new_v4();
         let trusted_scope = |state: &State| {
             scope.as_ref().is_some_and(|scope| {
@@ -2724,8 +2725,7 @@ impl Controller {
         let review_channel = {
             let state = self.state.lock().unwrap();
             let session = state.session(id).context("对话已关闭。")?;
-            eligible_for_auto_review(session.permission, state.config.ai_auto_review, single_only,
-                scope.is_some(), trusted_scope(&state))
+            eligible_for_auto_review(session.permission, state.config.ai_auto_review, reviewable, trusted_scope(&state))
                 .then(|| session_channel(&state.config, session).context("没有可用于复核的 AI 渠道。"))
         };
         let review = match review_channel {
@@ -2751,9 +2751,10 @@ impl Controller {
             ensure!(!cancel.is_cancelled(), "请求已停止。");
             let trusted = permission == Permission::Smart && trusted_scope(&state);
             let review = review.as_ref().filter(|_| eligible_for_auto_review(
-                permission, state.config.ai_auto_review, single_only, scope.is_some(), trusted));
+                permission, state.config.ai_auto_review, reviewable, trusted));
             let guard_allowed = matches!(review, Some(Ok(ApprovalReview::Allow(_))));
-            let asking = !trusted && !guard_allowed && (single_only || approval == Approval::Required);
+            let asking = permission != Permission::Full && !trusted && !guard_allowed
+                && (single_only || approval == Approval::Required);
             let (review_notice, review_failed) = match review {
                 Some(Ok(ApprovalReview::Deny(reason))) => (reason.clone(), false),
                 Some(Err(_)) => (String::new(), true),
@@ -2836,8 +2837,11 @@ impl Controller {
             (approved_without_prompt, false)
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
-        ensure!(approved_once || !request.requires_single_approval_with_context(context, remote),
-            "此工具仅可单次批准。");
+        ensure!(
+            approved_once || approved || permission == Permission::Full
+                || !request.requires_single_approval_with_context(context, remote),
+            "此工具仅可单次批准。"
+        );
         ensure!(self.state.lock().unwrap().session(id).is_some_and(|session| session.permission == permission),
             "对话权限已变化，请重新请求。");
         if request.is_local() {
@@ -3118,7 +3122,7 @@ impl Controller {
             state.pending_full_permission = Some(id);
             drop(state);
             ui.set_dialog_title("开启完全放行？".into());
-            ui.set_dialog_message("本机与远端通用 Shell、删除及比赛程序改动仍须单次确认。其他已启用动作可自动执行。联网工具可访问本机与局域网服务。".into());
+            ui.set_dialog_message("本机 Shell 与跨目录写入或删除将自动执行。\n远端设备命令与 match_program 写入将免于确认。\n联网工具可访问本机与局域网服务，网页重定向也可能指向这些地址。".into());
             ui.set_dialog_kind(23);
             return Ok(());
         }
@@ -4273,8 +4277,8 @@ fn workspace_to_open(path: Option<&Path>) -> Result<Option<&Path>> {
     Ok(path)
 }
 
-fn eligible_for_auto_review(permission: Permission, enabled: bool, single_only: bool, scoped: bool, trusted: bool) -> bool {
-    permission == Permission::Smart && enabled && !single_only && scoped && !trusted
+fn eligible_for_auto_review(permission: Permission, enabled: bool, reviewable: bool, trusted: bool) -> bool {
+    permission == Permission::Smart && enabled && reviewable && !trusted
 }
 
 fn review_parameter_summary(request: &ToolRequest, target: &str) -> String {
@@ -4283,7 +4287,7 @@ fn review_parameter_summary(request: &ToolRequest, target: &str) -> String {
         ToolRequest::WriteLocalFile { content, .. } => format!("Write UTF-8 file ({}) at {target}. Beginning of proposed text: {}", file_size(content.len() as u64), snippet(content)),
         ToolRequest::EditLocalFile { old, new, .. } => format!("Replace one exact range at {target}. Before: {}. After: {}", snippet(old), snippet(new)),
         ToolRequest::CopyLocalPath { .. } => format!("Copy one resolved ordinary file: {target}"),
-        ToolRequest::RunLocalCommand { .. } => format!("Brokered copy with explicit source and destination: {target}"),
+        ToolRequest::RunLocalCommand { .. } => format!("Run local shell command: {}", snippet(target)),
         _ => String::new(),
     }
 }
@@ -5496,13 +5500,12 @@ mod tests {
 
     #[test]
     fn auto_review_only_routes_smart_scoped_actions_that_need_approval() {
-        assert!(eligible_for_auto_review(Permission::Smart, true, false, true, false));
-        assert!(!eligible_for_auto_review(Permission::Smart, true, true, true, false));
-        assert!(!eligible_for_auto_review(Permission::Smart, true, false, false, false));
-        assert!(!eligible_for_auto_review(Permission::Smart, true, false, true, true));
-        assert!(!eligible_for_auto_review(Permission::Smart, false, false, true, false));
+        assert!(eligible_for_auto_review(Permission::Smart, true, true, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, false, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, true, true));
+        assert!(!eligible_for_auto_review(Permission::Smart, false, true, false));
         for permission in [Permission::ReadOnly, Permission::AskAll, Permission::Full] {
-            assert!(!eligible_for_auto_review(permission, true, false, true, false));
+            assert!(!eligible_for_auto_review(permission, true, true, false));
         }
     }
 

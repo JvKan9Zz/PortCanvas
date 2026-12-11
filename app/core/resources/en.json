@@ -1,5 +1,6 @@
 {
   "AI 守卫（智能审批）": "AI Guard (Smart approval)",
+  "开启后，在「智能审批」模式下遇普通跨目录写入或非破坏性本机命令时先由无工具独立复核；判拒绝或复核异常自动降级为人工审批。": "When enabled in Smart approval mode, ordinary cross-directory writes and non-destructive local commands run through a tool-less review first; denials and technical errors fall back to manual approval.",
   "AI 守卫复核失败（技术异常），请人工审批。": "AI Guard review failed. Manual approval required.",
   "AI 守卫建议拦截": "AI Guard recommends blocking",
   "模型与手动均可调用": "Model and manual invocation",
@@ -17,7 +18,6 @@
   "信任命令前缀": "Trust command prefix",
   "只读分析模式禁止此操作。": "Read-only analysis blocks this action.",
   "当前没有可响应审批的工作台。": "No workbench is available to answer this request.",
-  "本机与远端通用 Shell、删除及比赛程序改动仍须单次确认。其他已启用动作可自动执行。联网工具可访问本机与局域网服务。": "General local and remote shell commands, deletes, and competition program changes still require one-time approval. Other enabled actions can run automatically. Web tools can reach local and LAN services.",
   " · 已自动清理 {n} 份": " · {n} logs automatically removed",
   " · 有缺失": " · Incomplete",
   "Skills 与规则目录": "Skills and project rules",

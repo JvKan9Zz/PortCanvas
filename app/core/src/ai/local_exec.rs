@@ -1024,7 +1024,7 @@ mod tests {
             timeout_seconds: Some(15),
         };
         assert_eq!(req.approval(Permission::Smart), Approval::Required);
-        assert_eq!(req.approval(Permission::Full), Approval::Required);
+        assert_eq!(req.approval(Permission::Full), Approval::Automatic);
         assert!(req
             .execute_local(&context, &skills, Permission::Smart, false, &tracker, &cancel)
             .await

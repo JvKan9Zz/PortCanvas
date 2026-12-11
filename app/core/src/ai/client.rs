@@ -151,7 +151,7 @@ impl RuntimeContext {
                 Permission::ReadOnly => "Read-only analysis",
                 Permission::AskAll => "Ask for each action",
                 Permission::Smart => "Smart approval",
-                Permission::Full => "Full access with mandatory review for sensitive actions",
+                Permission::Full => "Full approval bypass",
             },
             "network": match self.permission {
                 Permission::Full => "HTTP/HTTPS including local and LAN addresses",

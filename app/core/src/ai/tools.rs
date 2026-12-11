@@ -345,6 +345,19 @@ impl ToolRequest {
         }))
     }
 
+    pub fn auto_review_candidate(&self, context: &ToolContext, remote: Option<&super::RemoteFolder>) -> bool {
+        match self {
+            Self::WriteLocalFile { .. } | Self::EditLocalFile { .. } | Self::CopyLocalPath { .. } => {
+                !self.requires_single_approval_with_context(context, remote)
+                    && self.approval_scope(context).is_ok_and(|scope| scope.is_some())
+            }
+            Self::RunLocalCommand { command, .. } => {
+                !self.is_read_only() && !is_destructive_local_command(command)
+            }
+            _ => false,
+        }
+    }
+
     pub fn requires_single_approval_with_context(
         &self, context: &ToolContext, remote: Option<&super::RemoteFolder>
     ) -> bool {
@@ -434,7 +447,10 @@ impl ToolRequest {
     ) -> Result<String> {
         use super::local_exec::{self, FileAction};
         self.authorize(permission, approved, None)?;
-        ensure!(approved || !self.requires_single_approval_with_context(context, None), "此工具仅可单次批准。");
+        ensure!(
+            approved || permission == Permission::Full || !self.requires_single_approval_with_context(context, None),
+            "此工具仅可单次批准。"
+        );
         ensure!(!cancel.is_cancelled(), "请求已停止。");
         let base = context.workspace.as_deref();
         let action = match self {
@@ -477,17 +493,13 @@ impl ToolRequest {
         permission: Permission,
         remote: Option<&super::RemoteFolder>,
     ) -> Approval {
-        if permission == Permission::ReadOnly {
-            return if self.is_read_only() { Approval::Automatic } else { Approval::Denied };
-        }
-        if self.requires_single_approval(remote) {
-            return Approval::Required;
-        }
         match permission {
-            Permission::ReadOnly => unreachable!(),
+            Permission::ReadOnly => {
+                if self.is_read_only() { Approval::Automatic } else { Approval::Denied }
+            }
             Permission::AskAll => Approval::Required,
             Permission::Smart => {
-                if self.high_risk_with_remote(remote) {
+                if self.requires_single_approval(remote) || self.high_risk_with_remote(remote) {
                     Approval::Required
                 } else {
                     Approval::Automatic
@@ -861,7 +873,7 @@ impl ToolContext {
                 ensure!(content.len() <= 16 * 1024 * 1024, "工具单次最多可写入 16 MiB。");
                 let path = self.writable(path, true)?;
                 ensure!(
-                    approved || !is_match_program(&path),
+                    approved || permission == Permission::Full || !is_match_program(&path),
                     "比赛程序目录中的改动须经批准。"
                 );
                 self.apply_workspace_edit(&path, Some(content), tracker)?;
@@ -870,7 +882,7 @@ impl ToolContext {
             ToolRequest::EditWorkspaceFile { path, old, new } => {
                 let path = self.writable(path, false)?;
                 ensure!(
-                    approved || !is_match_program(&path),
+                    approved || permission == Permission::Full || !is_match_program(&path),
                     "比赛程序目录中的改动须经批准。"
                 );
                 ensure!(!old.is_empty(), "请提供要替换的原文。");
@@ -1142,6 +1154,17 @@ fn spec(name: &'static str, description: &'static str, fields: &[(&str, &str, bo
         description,
         input: json!({ "type": "object", "properties": properties, "required": required }),
     }
+}
+
+fn is_destructive_local_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    let markers = [
+        "match_program", "rm ", "rm\t", "rmdir", "remove-item", "del ", "del\t",
+        "erase ", "format ", "diskpart", "bcdedit", "reg delete", "shutdown",
+        "restart-computer", "stop-computer", "clear-content", "git reset --hard",
+        "git clean", "git push --force", "git push -f",
+    ];
+    markers.iter().any(|marker| lower.contains(marker))
 }
 
 #[derive(Default)]

@@ -221,9 +221,9 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     }
     let delete = ToolRequest::parse("delete_workspace_file", json!({"path":"notes.txt"}))?;
     assert_eq!(delete.approval(Permission::Smart), Approval::Required);
-    assert_eq!(delete.approval(Permission::Full), Approval::Required);
+    assert_eq!(delete.approval(Permission::Full), Approval::Automatic);
     assert!(context.execute(&delete, Permission::Smart, false).is_err());
-    context.execute(&delete, Permission::Full, true)?;
+    context.execute(&delete, Permission::Full, false)?;
     assert!(!dir.path().join("notes.txt").exists());
     let write = ToolRequest::parse(
         "write_workspace_file",
@@ -234,7 +234,7 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
         assert!(context.execute(&write, permission, false).is_err());
         assert!(!dir.path().join("project").exists());
     }
-    assert_eq!(write.approval(Permission::Full), Approval::Required);
+    assert_eq!(write.approval(Permission::Full), Approval::Automatic);
     context.execute(&write, Permission::Smart, true)?;
     assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "pass");
     let edit = ToolRequest::parse(
@@ -243,8 +243,8 @@ fn tool_approval_and_read_only_diagnostics() -> Result<()> {
     )?;
     assert_eq!(edit.approval(Permission::Smart), Approval::Required);
     assert!(context.execute(&edit, Permission::Smart, false).is_err());
-    assert_eq!(edit.approval(Permission::Full), Approval::Required);
-    context.execute(&edit, Permission::Full, true)?;
+    assert_eq!(edit.approval(Permission::Full), Approval::Automatic);
+    context.execute(&edit, Permission::Full, false)?;
     assert_eq!(fs::read_to_string(dir.path().join("project/match_program/main.py"))?, "# saved");
     Ok(())
 }
@@ -1757,7 +1757,7 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
 }
 
 #[tokio::test]
-async fn run_terminal_command_requires_one_time_approval_in_all_mutating_modes() -> Result<()> {
+async fn run_terminal_command_requires_approval_in_smart_and_ask_all_and_auto_runs_in_full_mode() -> Result<()> {
     let bridge = MockWorkbench::default();
     let cancel = CancellationToken::new();
     let run_cmd = ToolRequest::parse(
@@ -1765,7 +1765,7 @@ async fn run_terminal_command_requires_one_time_approval_in_all_mutating_modes()
         json!({"command": "python3 main.py", "cwd": "/home/bcsh/debug_program"}),
     )?;
     assert!(run_cmd.high_risk());
-    for permission in [Permission::Smart, Permission::AskAll, Permission::Full] {
+    for permission in [Permission::Smart, Permission::AskAll] {
         assert_eq!(run_cmd.approval(permission), Approval::Required);
         let before = bridge.0.load(Ordering::Relaxed);
         assert!(run_cmd
@@ -1774,7 +1774,7 @@ async fn run_terminal_command_requires_one_time_approval_in_all_mutating_modes()
             .is_err());
         assert_eq!(bridge.0.load(Ordering::Relaxed), before);
     }
-    assert_eq!(run_cmd.approval(Permission::Full), Approval::Required);
+    assert_eq!(run_cmd.approval(Permission::Full), Approval::Automatic);
 
     let stop_cmd = ToolRequest::parse("stop_terminal_command", json!({}))?;
     assert!(!stop_cmd.high_risk());
@@ -1828,7 +1828,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     );
     assert_eq!(
         rel_edit.approval_with_remote(Permission::Full, Some(&match_folder)),
-        Approval::Required
+        Approval::Automatic
     );
 
     let abs_match_write = ToolRequest::parse(
@@ -1837,7 +1837,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     )?;
     assert!(abs_match_write.high_risk());
     assert_eq!(abs_match_write.approval(Permission::Smart), Approval::Required);
-    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Required);
+    assert_eq!(abs_match_write.approval(Permission::Full), Approval::Automatic);
 
     let delete_remote = ToolRequest::parse(
         "delete_remote_file",
@@ -1845,7 +1845,7 @@ fn remote_system_dirs_hard_rejected_and_match_program_and_delete_confirm_in_smar
     )?;
     assert!(delete_remote.high_risk());
     assert_eq!(delete_remote.approval(Permission::Smart), Approval::Required);
-    assert_eq!(delete_remote.approval(Permission::Full), Approval::Required);
+    assert_eq!(delete_remote.approval(Permission::Full), Approval::Automatic);
     Ok(())
 }
 
@@ -2230,6 +2230,11 @@ async fn read_only_approval_scope_and_audit_do_not_expand_permissions() -> Resul
     let hard = ToolRequest::WriteLocalFile { path: "match_program/program.py".into(), content: "x".into() };
     assert!(hard.requires_single_approval_with_context(&context, None));
     assert!(hard.approval_scope(&context)?.is_none());
+    assert!(!hard.auto_review_candidate(&context, None));
+    assert!(write.auto_review_candidate(&context, None));
+    assert!(command("cargo test --quiet").auto_review_candidate(&context, None));
+    assert!(!command("rm -rf build").auto_review_candidate(&context, None));
+    assert!(!local_delete.auto_review_candidate(&context, None));
     let ordinary_read = ToolRequest::ReadWorkspaceFile { path: "input.txt".into(), start_line:None, lines:None, line_numbers:false };
     assert_eq!(context.execute(&ordinary_read, Permission::ReadOnly, false)?, "fixture");
     let remote_write = ToolRequest::WriteRemoteFile { path: "/home/demo/input.txt".into(), content: "new".into() };

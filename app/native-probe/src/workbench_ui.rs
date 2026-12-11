@@ -1205,12 +1205,21 @@ slint::slint! {
                         Text {text:root.tr("留空表示不限；自动清理最早的已结束日志，保留正在记录的日志。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
                     }
                                     if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
-                        CheckBox {
-                            text:root.tr("AI 守卫（智能审批）",root.english);
-                            checked<=>root.ai-auto-review;
-                            enabled:root.can-interact;
-                            toggled=>{root.ai-set-auto-review(self.checked);}
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:12px;spacing:6px;
+                                CheckBox {
+                                    text:root.tr("AI 守卫（智能审批）",root.english);
+                                    checked<=>root.ai-auto-review;
+                                    enabled:root.can-interact;
+                                    toggled=>{root.ai-set-auto-review(self.checked);}
+                                }
+                                Text {
+                                    text:root.tr("开启后，在「智能审批」模式下遇普通跨目录写入或非破坏性本机命令时先由无工具独立复核；判拒绝或复核异常自动降级为人工审批。",root.english);
+                                    font-size:11.5px;color:AppColors.muted;wrap:word-wrap;
+                                }
+                            }
                         }
+                        Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
                         Text {text:root.tr("自动扫描 PortCanvas 自有目录、~/.gemini/config/skills、~/.agents/skills、~/.claude/skills 与当前工作区技能目录及 AGENTS.md。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
                         HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
                             Text {text:root.tr("技能目录",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
@@ -1263,15 +1272,21 @@ slint::slint! {
                                                 sk-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
                                             }
                                         }
+                                        VerticalLayout {alignment:center;horizontal-stretch:0;
+                                            Rectangle {
+                                                preferred-width:inv-badge.preferred-width + 12px;height:22px;border-radius:7px;
+                                                background:AppColors.soft;
+                                                inv-badge:=Text {
+                                                    x:6px;width:parent.width - 12px;height:parent.height;
+                                                    text:root.tr(row.model-invocable
+                                                        ? (row.user-invocable ? "模型与手动均可调用" : "仅模型可调用")
+                                                        : (row.user-invocable ? "仅手动调用" : "已禁止调用"), root.english);
+                                                    font-size:10.5px;color:AppColors.muted;vertical-alignment:center;
+                                                }
+                                            }
+                                        }
                                         Rectangle {background:transparent;horizontal-stretch:1;}
                                         ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
-                                    }
-                                    Text {
-                                        text: root.tr(row.model-invocable
-                                            ? (row.user-invocable ? "模型与手动均可调用" : "仅模型可调用")
-                                            : (row.user-invocable ? "仅手动调用" : "已禁止调用"), root.english);
-                                        font-size: 11px;
-                                        color: row.active ? AppColors.accent : AppColors.muted;
                                     }
                                     if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
                                     Text {text:row.path;font-size:10.5px;color:AppColors.muted.with-alpha(0.72);overflow:elide;min-width:0px;}
