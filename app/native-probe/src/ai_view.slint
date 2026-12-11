@@ -3882,6 +3882,7 @@ export component AiView inherits Rectangle {
                     }
                     SelectPopup.keep-anchor-focus = true;
                     SelectPopup.force-upward = true;
+                    SelectPopup.danger-index = -1;
                     SelectPopup.anchor-x = anchor-x;
                     SelectPopup.anchor-y = anchor-y;
                     SelectPopup.anchor-width = panel-width;
@@ -4161,7 +4162,7 @@ export component AiView inherits Rectangle {
                                         root.tr("上传文件或图片", root.english),
                                         root.tr("上传文件夹", root.english),
                                         root.tr("/ 命令", root.english),
-                                    ], self.absolute-position.x, self.absolute-position.y, 192px, true);
+                                    ], self.absolute-position.x, composer-dock.absolute-position.y, 192px, true);
                                 }
                             }
                         }
@@ -4191,6 +4192,7 @@ export component AiView inherits Rectangle {
                             ];
                             current-index: root.permission-mode;
                             danger: root.permission-mode == 2;
+                            danger-index: 2;
                             enabled: root.enabled;
                             selected(idx) => { root.set-permission-mode(idx); }
                         }
@@ -4653,7 +4655,10 @@ export component AiConfigModalBody inherits VerticalBox {
         viewport-height: cfg-body.preferred-height;
 
         cfg-body:= VerticalBox {
-            padding: 0px;
+            padding-left: 0px;
+            padding-top: 0px;
+            padding-bottom: 0px;
+            padding-right: 14px;
             spacing: 12px;
 
             HorizontalBox {
@@ -4676,7 +4681,10 @@ export component AiConfigModalBody inherits VerticalBox {
                 }
             }
             for row in root.skill-rows: HorizontalBox {
-                padding: 0px;
+                padding-left: row.directory ? 0px : 14px;
+                padding-right: 0px;
+                padding-top: 0px;
+                padding-bottom: 0px;
                 vertical-stretch: 0;
                 Text {
                     text: row.label;

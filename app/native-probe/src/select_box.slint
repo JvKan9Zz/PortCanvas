@@ -7,6 +7,7 @@ export component SelectBox inherits Rectangle {
     in property <bool> compact:false;
     in property <bool> controlled:false;
     in property <bool> danger:false;
+    in property <int> danger-index:-1;
     out property <bool> has-focus:keys.has-focus;
     property <int> ticket:-1;
     property <int> delivery:SelectPopup.committed;
@@ -23,6 +24,7 @@ export component SelectBox inherits Rectangle {
     function choose(index:int){if index>=0&&index<root.model.length{if !root.controlled{root.current-index=index;}root.selected(index);}keys.focus();}
     function show(){if root.enabled&&root.model.length>0{
         SelectPopup.keep-anchor-focus=false;SelectPopup.force-upward=false;
+        SelectPopup.danger-index=root.danger-index;
         SelectPopup.model=root.model;SelectPopup.current=root.current-index;SelectPopup.highlighted=max(0,root.current-index);
         SelectPopup.anchor-x=self.absolute-position.x;SelectPopup.anchor-y=self.absolute-position.y;
         SelectPopup.anchor-width=root.width;SelectPopup.anchor-height=root.height;

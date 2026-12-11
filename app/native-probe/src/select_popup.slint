@@ -9,6 +9,7 @@ export global SelectPopup {
     in-out property <int> result:-1;
     in-out property <int> current:-1;
     in-out property <int> highlighted:0;
+    in-out property <int> danger-index:-1;
     in-out property <length> anchor-x;
     in-out property <length> anchor-y;
     in-out property <length> anchor-height;
@@ -81,7 +82,7 @@ export component SelectPopupHost inherits Rectangle {
             ListView {x:4px;y:4px;width:parent.width - 8px;height:parent.height - 8px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;viewport-y:-max(0,SelectPopup.highlighted - root.visible-rows + 1)*36px;
                 for value[index] in SelectPopup.model:Rectangle {height:36px;border-radius:7px;background:index==SelectPopup.highlighted?root.item-hover:transparent;
                     accessible-role:button;accessible-label:value;accessible-action-default=>{SelectPopup.choose(index);}
-                    Text {x:8px;width:parent.width - 38px;height:parent.height;text:value;color:root.item-ink;font-size:round(12px/1phx)*1phx;vertical-alignment:center;overflow:elide;}
+                    Text {x:8px;width:parent.width - 38px;height:parent.height;text:value;color:index==SelectPopup.danger-index?(root.surface-dark?#fda4af:AppColors.danger):root.item-ink;font-size:round(12px/1phx)*1phx;font-weight:index==SelectPopup.danger-index?AppColors.bold-weight:400;vertical-alignment:center;overflow:elide;}
                     if index==SelectPopup.current:Image {x:parent.width - 26px;y:10px;width:16px;height:16px;source:@image-url("icons/check.svg");colorize:root.surface-dark?#93c5fd:AppColors.accent;}
                     TouchArea {enabled:root.opened;changed has-hover=>{if self.has-hover{SelectPopup.highlighted=index;}}clicked=>{SelectPopup.choose(index);}}
                 }
