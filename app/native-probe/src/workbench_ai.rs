@@ -3803,6 +3803,7 @@ fn build_feed_cached(
                 kind: 4,
                 title: name.as_str().into(),
                 subtitle: target.as_str().into(),
+                preview_snippet: compact_preview(target, 160).into(),
                 body: if *failed
                     || matches!(
                         output.as_str(),
@@ -3858,6 +3859,7 @@ fn build_feed_cached(
             kind: 4,
             title: tool.name.as_str().into(),
             subtitle: tool.target.as_str().into(),
+            preview_snippet: compact_preview(&tool.target, 160).into(),
             body: body.into(),
             status: if awaiting_approval { 4 } else { 1 },
             risk_level: i32::from(tool.high_risk),
@@ -5256,6 +5258,26 @@ mod tests {
             services.shutdown().await;
             Ok(())
         })
+    }
+
+    #[test]
+    fn timeline_command_preview_is_one_line_and_preserves_the_full_target() {
+        let mut session = Session::new(&Config::default());
+        let target = format!("Select-String -Path references/web-html-css.md -Pattern '^#{{1,3}} '\r\nC:\\Users\\18428\\Desktop\\test\\{}", "长路径".repeat(80));
+        session.messages.push(Message::Tool {
+            name: "run_local_command".into(), target: target.clone(), output: "result".into(),
+            failed: false, high_risk: false,
+        });
+        let mut toggled = HashSet::new();
+        let closed = feed(Some(&session), None, &toggled, false);
+        toggled.insert(closed[0].id.to_string());
+        let opened = feed(Some(&session), None, &toggled, false);
+        let row = opened.iter().find(|row| row.kind == 4).unwrap();
+        assert_eq!(row.preview_snippet.chars().count(), 160);
+        assert!(row.preview_snippet.ends_with('…'));
+        assert!(!row.preview_snippet.contains(['\r', '\n']));
+        assert_eq!(row.subtitle.as_str(), target);
+        assert_eq!(row.body.as_str(), "result");
     }
 
     #[test]
