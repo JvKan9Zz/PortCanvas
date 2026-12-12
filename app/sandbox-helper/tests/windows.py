@@ -34,6 +34,14 @@ with tempfile.TemporaryDirectory(dir=os.environ["WCS_TEST_ROOT"]) as base:
         for roots in [(), (a,)]:
             assert b"OK" in run(prog,args,roots).stdout
         print("startup",prog,"OK",flush=True)
+    # Probe only this child's console, including shells that start a child.
+    check_console = a/"console.py"
+    check_console.write_text("import ctypes as c; k=c.windll.kernel32; k.GetConsoleWindow.restype=c.c_void_p; "
+                             "assert not c.windll.user32.IsWindowVisible(c.c_void_p(k.GetConsoleWindow()))")
+    for prog, args in [(python, ["console.py"]),
+                       (cmd, ["/d", "/c", "python.exe console.py"]),
+                       (pwsh, ["-NoProfile", "-Command", "& python.exe console.py; exit $LASTEXITCODE"])]:
+        run(prog, args, (a,))
     tmp = Path(run(python, ["-c","import os; assert os.getenv('TMP')==os.getenv('TEMP'); p=os.getenv('TMP'); open(p+'/file','w'); print(p)"], (a,)).stdout.decode().strip())
     assert tmp.parent.name == "portcanvas-sandbox" and not tmp.exists()
     run(cmd, ["/d","/c","echo hello>inside"], (a,))
@@ -50,6 +58,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["WCS_TEST_ROOT"]) as base:
         if not roots:
             run(pwsh, ["-NoProfile","-Command",r"Set-Content ..\B\inside yes"], (b,))
             assert (b/"inside").is_file()
+    run(cmd, ["/d","/c",r"del ..\B\inside"], (a,))
+    assert (b/"inside").is_file()
+    run(cmd, ["/d","/c","echo forbidden>outside"], (),False)
+    run(python, ["-c","import os; open(os.environ['TEMP']+'/ro','w')"], (),False)
     victim.unlink()
     run(cmd, ["/d","/c","del inside"],(a,))
     assert not (a/"inside").exists()
@@ -57,6 +69,9 @@ with tempfile.TemporaryDirectory(dir=os.environ["WCS_TEST_ROOT"]) as base:
     assert p.returncode==7 and len(p.stdout)==len(p.stderr)==262144
     p=run(cmd,["/c","echo unsafe"],[Path(tempfile.gettempdir())],False)
     assert "overlap" in json.loads(p.stderr)["sandboxError"]
+    for root in [Path(os.environ["USERPROFILE"]), Path(a.anchor), tmp.parent]:
+        p=run(cmd,["/c","echo unsafe"],[root],False)
+        assert "sandboxError" in json.loads(p.stderr)
     child="import time; time.sleep(3); open('escaped','w')"
     p=run(python,["-c",f"import sys,subprocess,time;subprocess.Popen([sys.executable,'-c',{child!r}]);open('started','w');time.sleep(10)"],(a,),False,2)
     assert "timeout" in json.loads(p.stderr)["sandboxError"] and (a/"started").exists()
