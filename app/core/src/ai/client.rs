@@ -120,6 +120,7 @@ pub struct Exchange {
 
 #[derive(Clone)]
 pub struct RuntimeContext {
+    pub sandbox: Option<super::sandbox::Policy>,
     pub workspace: Option<PathBuf>,
     pub permission: Permission,
     pub device: Option<RuntimeDevice>,
@@ -145,6 +146,7 @@ impl RuntimeContext {
             "workspace": self.workspace.as_deref().map(|p| p.display().to_string())
                 .unwrap_or_else(|| "No local workspace is open".into()),
             "os": local_os(),
+            "local_kernel_sandbox": self.sandbox.as_ref().map(|p|p.summary()).unwrap_or(json!("disabled")),
             "shell": local_shell(),
             "local_time": chrono::Local::now().to_rfc3339(),
             "permission": match self.permission {

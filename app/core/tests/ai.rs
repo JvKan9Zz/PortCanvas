@@ -22,6 +22,68 @@ fn test_dir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").expect("isolated test root")).unwrap()
 }
 
+#[tokio::test]
+async fn sandbox_defaults_and_missing_component_fail_closed() -> Result<()> {
+    use portcanvas_core::ai::{sandbox, Skills};
+    let mut old = serde_json::to_value(Config::default())?;
+    assert_eq!(old.as_object_mut().unwrap().remove("localKernelSandbox"), Some(json!(false)));
+    assert!(!serde_json::from_value::<Config>(old)?.local_kernel_sandbox);
+    let dir = test_dir();
+    let root = dir.path();
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(root.to_owned()), devices: None, references: vec![],
+    };
+    let policy = sandbox::Policy::new(Permission::Full, Some(root), std::iter::empty());
+    let req = ToolRequest::RunLocalCommand { command: "echo forbidden > marker".into(), cwd: None, timeout_seconds: None };
+    let result = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+        &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&policy)).await;
+    assert!(result.is_err() && !root.join("marker").exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn sandbox_import_execute_remove() -> Result<()> {
+    use portcanvas_core::ai::{sandbox, Skills};
+    let Some(exe) = std::env::var_os("WCS_TEST_SANDBOX") else { return Ok(()) };
+    let dir = test_dir();
+    let root = dir.path();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace)?;
+    // Python-created temporary parents can grant OWNER RIGHTS without a normal user ACE.
+    let user = std::env::var("USERNAME")?;
+    assert!(std::process::Command::new("icacls.exe").arg(&workspace)
+        .args(["/grant", &format!("{user}:(OI)(CI)F")]).output()?.status.success());
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    let d = &context.diagnostics;
+    sandbox::import(d, Path::new(&exe)).await?;
+    let bad = root.join("PortCanvasSandbox.exe");
+    fs::write(&bad, "invalid")?;
+    assert!(sandbox::import(d, &bad).await.is_err());
+    assert!(sandbox::imported(d));
+    let policy = sandbox::Policy::new(Permission::Full, Some(&workspace), std::iter::empty());
+    fs::write(root.join("keep"), "keep")?;
+    for (command, allowed) in [
+        ("Set-Content inside yes -ErrorAction Stop", true),
+        ("Set-Content ../outside no -ErrorAction Stop", false),
+        ("Remove-Item ../keep -ErrorAction Stop", false),
+        ("del ../keep", false),
+    ] {
+        let req = ToolRequest::RunLocalCommand {command: command.into(), cwd: None, timeout_seconds: None};
+        let result = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+            &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&policy)).await;
+        assert_eq!(result.is_ok(), allowed, "{command}: {result:?}");
+    }
+    assert!(workspace.join("inside").exists() && root.join("keep").exists() && !root.join("outside").exists());
+    sandbox::remove(d)?;
+    assert!(!sandbox::imported(d) && sandbox::find(d).is_err());
+    Ok(())
+}
+
 #[test]
 fn sessions_inherit_defaults_and_preserve_overrides() -> Result<()> {
     let dir = test_dir();
@@ -325,6 +387,9 @@ async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<(
         channel.name = "test channel".into();
         channel.model = "test-model".into();
         let client = client.clone().with_runtime(RuntimeContext {
+            sandbox: Some(portcanvas_core::ai::sandbox::Policy::new(
+                Permission::Smart, Some(Path::new("/workspace")), std::iter::empty())),
+
             workspace: Some(std::path::PathBuf::from("/workspace")),
             permission: Permission::Smart,
             skills: Vec::new(),
@@ -340,7 +405,7 @@ async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<(
             &CancellationToken::new(), |_| {}).await?;
         let (_, body) = server.await??;
         let request = body.to_string();
-        for value in ["<runtime_context>", "test channel", "test-model", "reasoning_effort",
+        for value in ["<runtime_context>", "local_kernel_sandbox", "workspace-write", "writableRoots", "test channel", "test-model", "reasoning_effort",
                       "local_time", "Smart approval", "/workspace", "/home/robot", "device.example:22"] {
             assert!(request.contains(value), "{protocol:?} missing {value}");
         }

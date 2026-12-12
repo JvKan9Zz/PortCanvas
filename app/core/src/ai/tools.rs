@@ -445,6 +445,19 @@ impl ToolRequest {
         tracker: &std::sync::Mutex<TurnFileTracker>,
         cancel: &CancellationToken,
     ) -> Result<String> {
+        self.execute_local_with_sandbox(context, skills, permission, approved, tracker, cancel, None).await
+    }
+
+    pub async fn execute_local_with_sandbox(
+        &self,
+        context: &ToolContext,
+        skills: &super::Skills,
+        permission: Permission,
+        approved: bool,
+        tracker: &std::sync::Mutex<TurnFileTracker>,
+        cancel: &CancellationToken,
+        sandbox: Option<&super::sandbox::Policy>,
+    ) -> Result<String> {
         use super::local_exec::{self, FileAction};
         self.authorize(permission, approved, None)?;
         ensure!(
@@ -456,7 +469,7 @@ impl ToolRequest {
         let action = match self {
             Self::RunLocalCommand { command, cwd, timeout_seconds } => {
                 return local_exec::run(&context.diagnostics, base, command, cwd.as_deref(),
-                    *timeout_seconds, cancel, tracker).await;
+                    *timeout_seconds, cancel, tracker, sandbox).await;
             }
             Self::ReadSkill { name, reference } => return skills.read(name, reference.as_deref()),
             Self::ListLocalFiles { path } => FileAction::List(path),

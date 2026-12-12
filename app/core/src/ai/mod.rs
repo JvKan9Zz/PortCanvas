@@ -5,6 +5,7 @@ mod diagnostics;
 mod diff;
 mod remote;
 mod local_exec;
+pub mod sandbox;
 mod skills;
 mod store;
 mod tools;

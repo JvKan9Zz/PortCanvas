@@ -154,18 +154,6 @@ unsafe fn grant(path: &Path, write: PSID, world: PSID, low: PSID) -> Result<()> 
     if !has(d, ACCESS_ALLOWED_ACE_TYPE, MODIFY, write)? {
         entries.push(entry(write, GRANT_ACCESS, MODIFY, BOTH))
     }
-    if !entries.is_empty() {
-        let acl = merge(d, &entries)?;
-        status(SetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            acl.0.cast(),
-            null(),
-        ))?;
-    }
     if !has(
         s,
         SYSTEM_MANDATORY_LABEL_ACE_TYPE,
@@ -190,6 +178,18 @@ unsafe fn grant(path: &Path, write: PSID, world: PSID, low: PSID) -> Result<()> 
             null_mut(),
             null(),
             acl,
+        ))?;
+    }
+    if !entries.is_empty() {
+        let acl = merge(d, &entries)?;
+        status(SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl.0.cast(),
+            null(),
         ))?;
     }
     Ok(())

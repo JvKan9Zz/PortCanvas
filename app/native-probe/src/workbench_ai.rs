@@ -5,7 +5,7 @@ use crate::workbench_ui::{
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
-        commands::{invocation, Builtin, SlashCommand},
+        sandbox, commands::{invocation, Builtin, SlashCommand},
         context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval, ApprovalReview,
         Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
         FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice, ApprovalAudit, SessionGrant,
@@ -2390,6 +2390,13 @@ impl Controller {
         Ok(true)
     }
 
+    fn sandbox_policy(&self, id: Id, permission: Permission, workspace: Option<&Path>) -> Option<sandbox::Policy> {
+        let state = self.state.lock().unwrap();
+        state.config.local_kernel_sandbox.then(|| sandbox::Policy::new(
+            permission, workspace, state.session_grants.get(&id).into_iter().flatten(),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn chat(
         &self,
@@ -2453,6 +2460,7 @@ impl Controller {
             let skills = self.skills(context.workspace.as_deref());
             self.append(id, Message::assistant("", ""))?;
             let response = client.clone().with_runtime(RuntimeContext {
+                sandbox: self.sandbox_policy(id, permission, context.workspace.as_deref()),
                 workspace: context.workspace.clone(),
                 permission,
                 device,
@@ -2852,7 +2860,8 @@ impl Controller {
             } else {
                 Skills::default()
             };
-            return request.execute_local(&local, &skills, permission, approved, &file_tracker, cancel)
+            let policy = self.sandbox_policy(id, permission, local.workspace.as_deref());
+            return request.execute_local_with_sandbox(&local, &skills, permission, approved, &file_tracker, cancel, policy.as_ref())
                 .await.map(WorkbenchOutput::text);
         }
         if request.is_web() {

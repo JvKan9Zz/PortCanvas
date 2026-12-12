@@ -567,11 +567,20 @@ fn find_pwsh() -> Option<PathBuf> {
 }
 
 fn shell_command(script: &str) -> tokio::process::Command {
+    shell_at(script, false)
+}
+
+fn shell_at(script: &str, sandboxed: bool) -> tokio::process::Command {
+    #[cfg(not(windows))]
+    let _ = sandboxed;
     #[cfg(windows)]
     {
         let mut command = if let Some(path) = find_pwsh() {
+            let enter = if sandboxed {
+                "Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop; "
+            } else { "" };
             let wrapped = format!(
-                "$PSStyle.OutputRendering='PlainText'; $OutputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); {script}"
+                "$PSStyle.OutputRendering='PlainText'; $OutputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); {enter}{script}"
             );
             let mut cmd = tokio::process::Command::new(path);
             cmd.args([
@@ -792,6 +801,7 @@ pub(super) async fn run(
     timeout: Option<u64>,
     cancel: &CancellationToken,
     tracker: &std::sync::Mutex<TurnFileTracker>,
+    sandbox: Option<&super::sandbox::Policy>,
 ) -> Result<String> {
     ensure!(!cancel.is_cancelled(), "请求已停止。");
     let trimmed = command.trim();
@@ -806,6 +816,12 @@ pub(super) async fn run(
         false,
     )?;
     ensure!(cwd.is_dir(), "本机命令需要有效目录。");
+
+    let component = if sandbox.is_some() {
+        let path = super::sandbox::find(diagnostics)?;
+        super::sandbox::probe(&path).await?;
+        Some(path)
+    } else { None };
 
     // Fast, zero-shell bounded path for simple file inspection/copy/delete commands.
     let mut process = if let Ok(tokens) = words(trimmed) {
@@ -835,11 +851,35 @@ pub(super) async fn run(
             ("cp" | "copy" | "copy-item", [source, destination])
                 if !source.starts_with('-') && !destination.starts_with('-') =>
             {
-                return apply(FileAction::Copy(&target(source), &target(destination)));
+                if sandbox.is_some() {
+                    let src = file_path(diagnostics, &target(source), base, false)?;
+                    let dst = file_path(diagnostics, &target(destination), base, true)?;
+                    super::diagnostics::ensure_editable_path(&dst)?;
+                    ensure!(src.is_file() && !dst.is_dir(), "复制仅支持普通文件。");
+                    #[cfg(windows)]
+                    ensure!(find_pwsh().is_some(), "沙箱文件命令需要 PowerShell 7。");
+                    shell_at(&format!("Copy-Item -LiteralPath '{}' -Destination '{}' -ErrorAction Stop",
+                        src.display().to_string().replace('\'', "''"), dst.display().to_string().replace('\'', "''")), true)
+                } else {
+                    return apply(FileAction::Copy(&target(source), &target(destination)));
+                }
             }
             ("rm" | "del" | "remove-item", [path]) if !path.starts_with('-') => {
-                return apply(FileAction::Delete(&target(path)));
+                if sandbox.is_some() {
+                    let dst = file_path(diagnostics, &target(path), base, false)?;
+                    super::diagnostics::ensure_editable_path(&dst)?;
+                    ensure!(dst.is_file(), "删除仅支持普通文件。");
+                    #[cfg(windows)]
+                    ensure!(find_pwsh().is_some(), "沙箱文件命令需要 PowerShell 7。");
+                    shell_at(&format!("Remove-Item -LiteralPath '{}' -ErrorAction Stop",
+                        dst.display().to_string().replace('\'', "''")), true)
+                } else {
+                    return apply(FileAction::Delete(&target(path)));
+                }
             }
+            #[cfg(windows)]
+            ("pwd" | "get-location", []) if sandbox.is_some() && find_pwsh().is_some() =>
+                shell_at("(Get-Location).Path", true),
             ("pwd" | "get-location", []) => cwd_command(),
             ("python" | "rustc" | "cargo" | "node", [arg]) if readonly(trimmed) => {
                 let path = executable(&name).context("未找到指定的本机工具。")?;
@@ -880,22 +920,38 @@ pub(super) async fn run(
                     None => bail!("未找到指定的本机工具：{tool}"),
                 };
             }
-            _ => shell_command(trimmed),
+            _ => shell_at(trimmed, sandbox.is_some()),
         }
     } else {
-        shell_command(trimmed)
+        shell_at(trimmed, sandbox.is_some())
     };
 
     // Inherit the application's environment. Never load a workspace .env for PATH or proxies.
+    let request = if let (Some(policy), Some(path)) = (sandbox, component) {
+        let (helper, payload) = policy.wrap(&path, &process, &cwd, timeout.unwrap_or(30).clamp(1, 1800))?;
+        process = helper;
+        Some(payload)
+    } else {
+        process.current_dir(&cwd);
+        None
+    };
     process
-        .current_dir(&cwd)
-        .stdin(Stdio::null())
+        .stdin(if request.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     let mut child = process.spawn().context("无法启动本机命令进程。")?;
     let mut tree_guard = ProcessTreeGuard::attach(&child);
+    if let Some(payload) = request {
+        use tokio::io::AsyncWriteExt;
+        let mut input = child.stdin.take().context("无法连接沙箱组件。")?;
+        tokio::select! {
+            _ = cancel.cancelled() => bail!("请求已停止。"),
+            result = tokio::time::timeout(Duration::from_secs(5), input.write_all(&payload)) =>
+                result.context("沙箱请求超时。")??,
+        }
+    }
     let stdout_task = child
         .stdout
         .take()

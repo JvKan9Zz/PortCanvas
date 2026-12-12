@@ -169,6 +169,8 @@ pub struct Config {
     pub default_workspace: Option<PathBuf>,
     pub default_permission: Permission,
     pub ai_auto_review: bool,
+    #[serde(default, alias = "local_kernel_sandbox")]
+    pub local_kernel_sandbox: bool,
     pub skills: super::SkillSettings,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
@@ -182,6 +184,7 @@ impl Default for Config {
             default_workspace: None,
             default_permission: Permission::default(),
             ai_auto_review: false,
+            local_kernel_sandbox: false,
             skills: super::SkillSettings::default(),
             reasoning_effort: ReasoningEffort::default(),
         }
