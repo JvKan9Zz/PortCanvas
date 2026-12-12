@@ -39,8 +39,8 @@ with tempfile.TemporaryDirectory(dir=os.environ["WCS_TEST_ROOT"]) as base:
     check_console.write_text("import ctypes as c; k=c.windll.kernel32; k.GetConsoleWindow.restype=c.c_void_p; "
                              "assert not c.windll.user32.IsWindowVisible(c.c_void_p(k.GetConsoleWindow()))")
     for prog, args in [(python, ["console.py"]),
-                       (cmd, ["/d", "/c", "python.exe console.py"]),
-                       (pwsh, ["-NoProfile", "-Command", "& python.exe console.py; exit $LASTEXITCODE"])]:
+                       (cmd, ["/d", "/s", "/c", f'""{python}" console.py"']),
+                       (pwsh, ["-NoProfile", "-Command", "& '" + python.replace("'", "''") + "' console.py; exit $LASTEXITCODE"])]:
         run(prog, args, (a,))
     tmp = Path(run(python, ["-c","import os; assert os.getenv('TMP')==os.getenv('TEMP'); p=os.getenv('TMP'); open(p+'/file','w'); print(p)"], (a,)).stdout.decode().strip())
     assert tmp.parent.name == "portcanvas-sandbox" and not tmp.exists()

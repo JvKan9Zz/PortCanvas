@@ -1,4 +1,5 @@
 {
+  "组件不可用，本机 AI 命令已阻止。可关闭沙箱或修复组件后刷新。": "Component unavailable. Local AI commands are blocked. Turn off the sandbox or repair the component and refresh.",
   "严格内核沙箱（独立组件）": "Strict kernel sandbox (separate component)",
   "严格内核沙箱（仅限本机 AI 命令）": "Strict kernel sandbox for local AI commands only",
   "默认关闭，保持原有行为。开启后，独立组件通过 Windows 受限令牌、Low 完整性和 NTFS ACL 将写入限制在工作区、信任目录和私有临时目录。": "Off by default. When enabled, a separate component uses Windows restricted tokens, Low integrity and NTFS ACLs to limit writes to the workspace, trusted folders and a private temporary folder.",

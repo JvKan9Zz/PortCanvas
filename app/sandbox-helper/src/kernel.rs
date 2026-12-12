@@ -447,10 +447,24 @@ pub fn run(r: Request) -> Result<i32> {
             .chain(std::iter::once(&tmp.path().to_owned()))
             .zip(&sids[1..])
         {
-            grant(p, s.0, sids[0].0, low.0).map_err(|e| format!("directory ACL: {e}"))?;
+            grant(p, s.0, sids[0].0, low.0).map_err(|e| {
+                if e.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error)
+                    == Some(ERROR_ACCESS_DENIED as i32)
+                {
+                    if p == tmp.path() {
+                        return "无法设置沙箱临时目录权限。请检查当前用户对临时目录的访问权限。".to_owned();
+                    }
+                    return format!(
+                        "无法设置工作区或信任目录「{}」的沙箱权限。请在文件夹“属性 → 安全”中确认当前用户有权修改权限和完整性标签。可为该目录单独授予当前用户“完全控制”，或在“设置 → 技能”中关闭严格内核沙箱。",
+                        p.display().to_string().trim_start_matches(r"\\?\")
+                    );
+                }
+                format!("directory ACL: {e}")
+            })?;
         }
         launch(r, token.as_raw_handle()).map_err(|e| format!("restricted process: {e}").into())
     };
-    tmp.close()?;
+    // A transient file lock during cleanup must not replace the command result.
+    let _ = tmp.close();
     result
 }

@@ -994,6 +994,15 @@ pub(super) async fn run(
     };
 
     let mut text = decode_output_bytes(&stdout_bytes);
+    if sandbox.is_some() && wait_result.code() == Some(125) && stdout_bytes.is_empty() {
+        if let Ok(error) = serde_json::from_slice::<serde_json::Value>(&stderr_bytes) {
+            if error["protocol"] == 1 {
+                if let Some(message) = error["sandboxError"].as_str() {
+                    bail!("内核沙箱执行失败。{}", redact(message).chars().take(1024).collect::<String>());
+                }
+            }
+        }
+    }
     let stderr_text = decode_output_bytes(&stderr_bytes);
     if !stderr_text.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {

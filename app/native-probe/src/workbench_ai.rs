@@ -1097,7 +1097,10 @@ impl Controller {
         if ui.get_sandbox_busy() { return; }
         let d = match self.services.ai_diagnostics() {
             Ok(d) => d,
-            Err(e) => return self.settings_action(ui, Err(e)),
+            Err(e) => {
+                ui.set_sandbox_enabled(self.state.lock().unwrap().config.local_kernel_sandbox);
+                return self.settings_action(ui, Err(e));
+            }
         };
         ui.set_sandbox_busy(true);
         ui.set_sandbox_status("正在自检…".into());
@@ -4535,6 +4538,25 @@ mod tests {
             reverting: Arc::default(),
             feed_cache: Arc::default(),
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_sandbox_can_be_disabled_and_stays_off() -> Result<()> {
+        let fixture = test_controller(&Config {
+            local_kernel_sandbox: true,
+            ..Config::default()
+        }, &[])?;
+        let ui = Workbench::new()?;
+        let controller = Controller::install(&ui, fixture.services.clone(),
+            fixture.runtime.clone(), fixture.jobs.clone())?;
+        ui.set_sandbox_enabled(true);
+        ui.set_sandbox_ready(false);
+        ui.invoke_set_sandbox(false);
+        assert!(!ui.get_sandbox_enabled());
+        assert!(!controller.services.ai_store.config()?.local_kernel_sandbox);
+        assert!(!controller.state.lock().unwrap().config.local_kernel_sandbox);
+        Ok(())
     }
 
     fn test_channel() -> Config {

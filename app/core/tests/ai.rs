@@ -79,6 +79,13 @@ async fn sandbox_import_execute_remove() -> Result<()> {
         assert_eq!(result.is_ok(), allowed, "{command}: {result:?}");
     }
     assert!(workspace.join("inside").exists() && root.join("keep").exists() && !root.join("outside").exists());
+    // A rejected root must expose the helper's diagnostic without a raw JSON envelope.
+    let denied = sandbox::Policy::new(Permission::Full, Some(&std::env::temp_dir()), std::iter::empty());
+    let req = ToolRequest::RunLocalCommand { command: "echo forbidden > marker".into(), cwd: None, timeout_seconds: None };
+    let error = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+        &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&denied)).await.unwrap_err().to_string();
+    assert!(error.contains("内核沙箱执行失败") && !error.contains("sandboxError"), "{error}");
+    assert!(!workspace.join("marker").exists());
     sandbox::remove(d)?;
     assert!(!sandbox::imported(d) && sandbox::find(d).is_err());
     Ok(())

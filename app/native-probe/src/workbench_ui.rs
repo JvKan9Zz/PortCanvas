@@ -1243,13 +1243,13 @@ slint::slint! {
                                 CheckBox {
                                     text:root.tr("严格内核沙箱（仅限本机 AI 命令）",root.english);
                                     checked<=>root.sandbox-enabled;
-                                    enabled:root.can-interact&&!root.sandbox-busy&&root.sandbox-ready;
+                                    enabled:root.can-interact&&!root.sandbox-busy&&(root.sandbox-ready||root.sandbox-enabled);
                                     toggled=>{root.set-sandbox(self.checked);}
                                 }
                                 Text {text:root.tr("默认关闭，保持原有行为。开启后，独立组件通过 Windows 受限令牌、Low 完整性和 NTFS ACL 将写入限制在工作区、信任目录和私有临时目录。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
                                 Text {text:root.tr("仅支持 NTFS，不限制读取和联网，不影响手动终端或板端 SSH。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
                                 if root.sandbox-path!="":Text {text:root.sandbox-path;font-size:11px;color:AppColors.muted;overflow:elide;min-width:0px;}
-                                if !root.sandbox-ready&&root.sandbox-supported:Text {text:root.tr("请导入可信组件或刷新状态后再启用。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
+                                if !root.sandbox-ready&&root.sandbox-supported:Text {text:root.tr(root.sandbox-enabled?"组件不可用，本机 AI 命令已阻止。可关闭沙箱或修复组件后刷新。":"请导入可信组件或刷新状态后再启用。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
                                 HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
                                     ActionButton {height:30px;text:root.tr("导入组件…",root.english);enabled:root.sandbox-supported&&root.can-interact&&!root.sandbox-busy;clicked=>{root.import-sandbox();}}
                                     if root.sandbox-imported:ActionButton {height:30px;text:root.tr("移除组件",root.english);enabled:root.can-interact&&!root.sandbox-busy;clicked=>{root.remove-sandbox();}}
