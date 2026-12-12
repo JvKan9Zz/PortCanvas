@@ -248,6 +248,13 @@ fn start_connect(
         });
     }));
 }
+pub(super) fn choose_sandbox(ui: &Workbench) -> Option<std::path::PathBuf> {
+    ui.window().with_winit_window(|window| {
+        rfd::FileDialog::new().set_parent(window)
+            .add_filter("PortCanvasSandbox.exe", &["exe"]).pick_file()
+    }).flatten()
+}
+
 pub(super) fn text(source: &str, english: bool) -> String {
     if source.is_empty() {
         return String::new();

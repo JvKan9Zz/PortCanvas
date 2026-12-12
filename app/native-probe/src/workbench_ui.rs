@@ -233,6 +233,17 @@ slint::slint! {
         in property <[AiSkillRow]> ai-skill-dirs;
         in-out property <bool> ai-auto-review;
         callback ai-set-auto-review(bool);
+        in property <bool> sandbox-ready;
+        in property <bool> sandbox-supported;
+        in property <bool> sandbox-imported;
+        in property <bool> sandbox-busy;
+        in-out property <bool> sandbox-enabled;
+        in property <string> sandbox-path;
+        in property <string> sandbox-status;
+        callback set-sandbox(bool);
+        callback import-sandbox();
+        callback remove-sandbox();
+        callback refresh-sandbox();
         in property <[AiSkillRow]> ai-skill-rows;
         in property <int> ai-skill-count;
         callback ai-refresh-skills();
@@ -1216,6 +1227,34 @@ slint::slint! {
                                 Text {
                                     text:root.tr("开启后，在「智能审批」模式下遇普通跨目录写入或非破坏性本机命令时先由无工具独立复核；判拒绝或复核异常自动降级为人工审批。",root.english);
                                     font-size:11.5px;color:AppColors.muted;wrap:word-wrap;
+                                }
+                            }
+                        }
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:12px;spacing:7px;
+                                HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    Text {text:root.tr("严格内核沙箱（独立组件）",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                                    Rectangle {background:transparent;horizontal-stretch:1;}
+                                    Rectangle {preferred-width:sandbox-badge.preferred-width + 16px;height:22px;border-radius:11px;horizontal-stretch:0;
+                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                        sandbox-badge:=Text {x:8px;height:parent.height;text:root.tr(root.sandbox-status,root.english);vertical-alignment:center;font-size:11px;color:root.sandbox-ready?AppColors.accent:AppColors.muted;}
+                                    }
+                                }
+                                CheckBox {
+                                    text:root.tr("严格内核沙箱（仅限本机 AI 命令）",root.english);
+                                    checked<=>root.sandbox-enabled;
+                                    enabled:root.can-interact&&!root.sandbox-busy&&root.sandbox-ready;
+                                    toggled=>{root.set-sandbox(self.checked);}
+                                }
+                                Text {text:root.tr("默认关闭，保持原有行为。开启后，独立组件通过 Windows 受限令牌、Low 完整性和 NTFS ACL 将写入限制在工作区、信任目录和私有临时目录。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
+                                Text {text:root.tr("仅支持 NTFS，不限制读取和联网，不影响手动终端或板端 SSH。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
+                                if root.sandbox-path!="":Text {text:root.sandbox-path;font-size:11px;color:AppColors.muted;overflow:elide;min-width:0px;}
+                                if !root.sandbox-ready&&root.sandbox-supported:Text {text:root.tr("请导入可信组件或刷新状态后再启用。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
+                                HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    ActionButton {height:30px;text:root.tr("导入组件…",root.english);enabled:root.sandbox-supported&&root.can-interact&&!root.sandbox-busy;clicked=>{root.import-sandbox();}}
+                                    if root.sandbox-imported:ActionButton {height:30px;text:root.tr("移除组件",root.english);enabled:root.can-interact&&!root.sandbox-busy;clicked=>{root.remove-sandbox();}}
+                                    ActionButton {height:30px;text:root.tr("刷新状态",root.english);enabled:root.sandbox-supported&&root.can-interact&&!root.sandbox-busy;clicked=>{root.refresh-sandbox();}}
+                                    Rectangle {horizontal-stretch:1;background:transparent;}
                                 }
                             }
                         }

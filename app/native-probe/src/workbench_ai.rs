@@ -638,6 +638,13 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
 }
 
+enum SandboxAction {
+    Check,
+    Import(PathBuf),
+    Remove,
+    Enable,
+}
+
 #[derive(Clone)]
 pub struct Controller {
     ui: slint::Weak<Workbench>,
@@ -786,7 +793,25 @@ impl Controller {
         });
         on!(on_ai_delete_session, |c, ui, id| c
             .ui_action(&ui, c.delete_session(&ui, &id)));
-        on!(on_ai_refresh_skills, |c, ui| c.refresh_skills(&ui));
+        on!(on_ai_refresh_skills, |c, ui| {
+            c.refresh_skills(&ui);
+            c.show_sandbox(&ui);
+        });
+        on!(on_refresh_sandbox, |c, ui| c.manage_sandbox(&ui, SandboxAction::Check));
+        on!(on_import_sandbox, |c, ui| {
+            if let Some(path) = crate::workbench::choose_sandbox(&ui) {
+                c.manage_sandbox(&ui, SandboxAction::Import(path));
+            }
+        });
+        on!(on_remove_sandbox, |c, ui| c.manage_sandbox(&ui, SandboxAction::Remove));
+        on!(on_set_sandbox, |c, ui, enabled| {
+            if enabled {
+                c.manage_sandbox(&ui, SandboxAction::Enable);
+            } else {
+                c.settings_action(&ui, c.save_sandbox(false));
+                c.show_sandbox(&ui);
+            }
+        });
         on!(on_ai_set_auto_review, |c, ui, enabled| {
             let result = (|| {
                 let mut state = c.state.lock().unwrap();
@@ -1037,6 +1062,76 @@ impl Controller {
         self.services.ai_store.save_config(&config)?;
         state.config = config;
         Ok(())
+    }
+
+    fn save_sandbox(&self, enabled: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.config.clone();
+        next.local_kernel_sandbox = enabled;
+        self.services.ai_store.save_config(&next)?;
+        state.config = next;
+        Ok(())
+    }
+
+    fn show_sandbox(&self, ui: &Workbench) {
+        if ui.get_sandbox_busy() { return; }
+        let enabled = self.state.lock().unwrap().config.local_kernel_sandbox;
+        ui.set_sandbox_enabled(enabled);
+        ui.set_sandbox_supported(cfg!(windows));
+        if !cfg!(windows) {
+            ui.set_sandbox_status("当前平台暂不支持".into());
+            return;
+        }
+        if enabled {
+            self.manage_sandbox(ui, SandboxAction::Check);
+        } else if let Ok(d) = self.services.ai_diagnostics() {
+            let path = sandbox::find(&d).ok();
+            ui.set_sandbox_imported(sandbox::imported(&d));
+            ui.set_sandbox_ready(path.is_some());
+            ui.set_sandbox_status(if path.is_some() { "启用时自检" } else { "未安装组件" }.into());
+            ui.set_sandbox_path(path.unwrap_or_default().to_string_lossy().as_ref().into());
+        }
+    }
+
+    fn manage_sandbox(&self, ui: &Workbench, action: SandboxAction) {
+        if ui.get_sandbox_busy() { return; }
+        let d = match self.services.ai_diagnostics() {
+            Ok(d) => d,
+            Err(e) => return self.settings_action(ui, Err(e)),
+        };
+        ui.set_sandbox_busy(true);
+        ui.set_sandbox_status("正在自检…".into());
+        let c = self.clone();
+        self.spawn(async move {
+            let operation = match &action {
+                SandboxAction::Import(path) => sandbox::import(&d, path).await,
+                SandboxAction::Remove => sandbox::remove(&d),
+                _ => Ok(()),
+            };
+            let path = sandbox::find(&d);
+            let health = match &path {
+                Ok(p) => sandbox::probe(p).await,
+                Err(_) => Err(anyhow::anyhow!("未安装组件")),
+            };
+            let ready = health.is_ok();
+            let result = operation.and_then(|_| match action {
+                SandboxAction::Remove if !ready => c.save_sandbox(false),
+                SandboxAction::Enable => health.and_then(|_| c.save_sandbox(true)),
+                _ => health,
+            });
+            let imported = sandbox::imported(&d);
+            let _ = c.ui.clone().upgrade_in_event_loop(move |ui| {
+                ui.set_sandbox_busy(false);
+                ui.set_sandbox_ready(ready);
+                ui.set_sandbox_imported(imported);
+                ui.set_sandbox_enabled(c.state.lock().unwrap().config.local_kernel_sandbox);
+                ui.set_sandbox_status(if ready { "已就绪" } else if path.is_ok() {
+                    "组件自检失败"
+                } else { "未安装组件" }.into());
+                ui.set_sandbox_path(path.unwrap_or_default().to_string_lossy().as_ref().into());
+                c.settings_action(&ui, result);
+            });
+        });
     }
 
     fn refresh_skills(&self, ui: &Workbench) {
