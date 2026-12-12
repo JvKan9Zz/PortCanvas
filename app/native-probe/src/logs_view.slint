@@ -97,7 +97,7 @@ export component LogsView inherits VerticalBox {
                     }
                 }
                 if root.rows.length>0:Rectangle {background:transparent;vertical-stretch:1;
-                    log-list:=ListView {width:parent.width;height:parent.height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                    log-list:=ListView {x:0px;width:max(0px,parent.width - log-bar.width);height:parent.height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                     for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
                         LogSelectionBox {x:12px;y:10px;width:24px;selected:record.checked;enabled:root.enabled&&record.removable;accessible-label:root.tr("选择日志 "+record.command,root.english);toggled=>{root.toggle(record.id,self.checked);}}
                         VerticalBox {x:42px;y:12px;width:parent.width - 58px;height:parent.height - 24px;padding:0px;spacing:6px;
@@ -113,7 +113,7 @@ export component LogsView inherits VerticalBox {
                         accessible-role:list-item;accessible-label:record.command;accessible-action-default=>{root.select(record.id);}
                     }
                 }
-                    SlimScrollbar {x:parent.width - self.width;height:log-list.visible-height;
+                    log-bar:=SlimScrollbar {x:parent.width - self.width;height:log-list.visible-height;
                         enabled:root.enabled;extent:log-list.viewport-height;page:log-list.visible-height;
                         offset:-log-list.viewport-y;moved(value)=>{log-list.viewport-y=-value;}}
                 }
@@ -147,7 +147,7 @@ export component LogsView inherits VerticalBox {
                 }
                 if root.selected:Rectangle {vertical-stretch:1;background:transparent;
                     SlimScrollView {x:16px;y:14px;width:max(0px,parent.width - 32px);height:max(0px,parent.height - 28px);viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                    detail-content:=VerticalBox {x:0px;y:0px;width:parent.width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
+                    detail-content:=VerticalBox {x:0px;y:0px;width:parent.visible-width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
                         Rectangle {height:42px;vertical-stretch:0;border-radius:10px;background:AppColors.inset;
                             Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
                         }

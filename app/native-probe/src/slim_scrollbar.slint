@@ -13,6 +13,17 @@ export component SlimScrollbar inherits Rectangle {
     property <length> thumb-y: root.travel * clamp(root.offset / max(1px, root.limit), 0, 1);
     property <length> grip: 0px;
     property <bool> dragging: false;
+    property <bool> scrolling: false;
+    changed offset => { root.show-thumb(); }
+    function show-thumb() {
+        root.scrolling = true;
+        hide-delay.restart();
+    }
+    hide-delay := Timer {
+        interval: 800ms;
+        running: root.scrolling;
+        triggered => { root.scrolling = false; }
+    }
     width: 12px;
     visible: root.limit > 0px && root.page > 0px && root.height > 0px;
     background: transparent;
@@ -34,16 +45,15 @@ export component SlimScrollbar inherits Rectangle {
         if root.enabled { root.moved(clamp(value, 0px, root.limit)); }
     }
     Rectangle {
+        visible: root.scrolling || hit.pressed;
         x: parent.width - self.width - 1px;
         y: root.thumb-y;
         width: hit.has-hover || root.dragging || keys.has-focus ? 8px : 6px;
         height: root.thumb-height;
         border-radius: min(self.height, self.width) / 2;
         background: AppColors.high-contrast ? AppColors.ink
-            : AppColors.effective-dark
-                ? rgba(214, 232, 253, hit.has-hover || root.dragging || keys.has-focus ? 0.68 : 0.30)
-                : rgba(44, 63, 92, hit.has-hover || root.dragging || keys.has-focus ? 0.66 : 0.27);
-        animate width, background { duration: AppColors.motion ? 120ms : 0ms; }
+            : AppColors.effective-dark ? rgba(214, 232, 253, 0.68) : rgba(44, 63, 92, 0.66);
+        animate width { duration: AppColors.motion ? 120ms : 0ms; }
     }
     keys := FocusScope {
         enabled: root.enabled && root.visible;
@@ -59,7 +69,7 @@ export component SlimScrollbar inherits Rectangle {
     }
     hit := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: MouseCursor.pointer;
+        mouse-cursor: root.scrolling || self.pressed ? MouseCursor.pointer : MouseCursor.default;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                 keys.focus();
@@ -68,7 +78,12 @@ export component SlimScrollbar inherits Rectangle {
                 else { root.set-offset(root.offset + (self.mouse-y < root.thumb-y ? -root.page : root.page)); }
             }
         }
-        changed pressed => { if !self.pressed { root.dragging = false; } }
+        changed pressed => {
+            if !self.pressed {
+                root.dragging = false;
+                root.show-thumb();
+            }
+        }
         moved => {
             if root.dragging && root.travel > 0px {
                 root.set-offset(root.limit * ((self.mouse-y - root.grip) / root.travel));
@@ -88,15 +103,18 @@ export component SlimScrollView inherits Rectangle {
     in property <ScrollBarPolicy> horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
     in property <ScrollBarPolicy> vertical-scrollbar-policy: ScrollBarPolicy.always-off;
     out property <bool> vertical-overflow: root.viewport-height > root.visible-height;
+    // A stable gutter keeps wrapping independent of vertical overflow.
     scroll := ScrollView {
-        width: parent.width;
+        x: 0px;
+        width: max(0px, parent.width - bar.width);
         height: parent.height;
         horizontal-scrollbar-policy: root.horizontal-scrollbar-policy;
         vertical-scrollbar-policy: always-off;
         @children
     }
-    SlimScrollbar {
+    bar := SlimScrollbar {
         x: parent.width - self.width;
+        y: 0px;
         height: scroll.visible-height;
         extent: scroll.viewport-height;
         page: scroll.visible-height;

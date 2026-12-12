@@ -1,4 +1,4 @@
-import {SlimScrollView} from "slim_scrollbar.slint";
+import {SlimScrollView, SlimScrollbar} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
 import {ContextMenu} from "context_menu.slint";
@@ -1940,13 +1940,13 @@ component AiFeedScrollView inherits Rectangle {
     property <bool> preview-visible: root.show-timeline && root.active-turn-idx >= 0 && root.active-turn-idx < root.feed.length;
     property <length> preview-w: min(304px, max(180px, root.width - 56px));
     property <WindowDragRegion> preview-region: root.preview-visible ? {
-        x: (root.absolute-position.x + max(10px, root.width - root.preview-w - 48px)) / 1px,
+        x: (root.absolute-position.x + max(10px, feed-scroll.width - root.preview-w - 48px)) / 1px,
         y: (root.absolute-position.y + clamp(root.active-turn-rail-y - 36px, 10px, max(10px, root.height - root.bottom-inset - 90px))) / 1px,
         width: root.preview-w / 1px,
         height: 84
     } : {x:0, y:0, width:0, height:0};
     property <WindowDragRegion> scroll-btn-region: root.away-from-bottom ? {
-        x: (root.absolute-position.x + root.width - 42px) / 1px,
+        x: (root.absolute-position.x + feed-scroll.width - 42px) / 1px,
         y: (root.absolute-position.y + root.height - root.bottom-inset - 42px) / 1px,
         width: 34,
         height: 34
@@ -2021,7 +2021,8 @@ component AiFeedScrollView inherits Rectangle {
     }
 
     feed-scroll:= ScrollView {
-        width: parent.width;
+        x: 0px;
+        width: max(0px, parent.width - (root.feed.length > 0 ? feed-bar.width : 0px));
         height: parent.height;
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, feed-content.preferred-height);
@@ -2219,6 +2220,20 @@ component AiFeedScrollView inherits Rectangle {
         );
     }
 
+    feed-bar:= SlimScrollbar {
+        x: parent.width - self.width;
+        y: 0px;
+        height: max(0px, feed-scroll.visible-height - root.bottom-inset);
+        enabled: root.enabled;
+        page: self.height;
+        extent: root.feed.length > 0 ? self.height - root.bottom-y : self.height;
+        offset: -feed-scroll.viewport-y;
+        moved(position) => {
+            feed-scroll.viewport-y = -position;
+            root.auto-follow = -position <= root.bottom-y + 20px;
+        }
+    }
+
     // GPT-style right-edge history message timeline rail:
     // - At rest: uniform compact short dashes (8px) whose thickness reflects each turn's task duration,
     //   with only the active scrolled-to turn highlighted brightly.
@@ -2245,7 +2260,7 @@ component AiFeedScrollView inherits Rectangle {
         property <length> wave-center-y: root.active-turn-idx >= 0
             ? root.active-turn-tick-y
             : self.prox-y;
-        x: parent.width - 42px;
+        x: feed-scroll.width - 42px;
         width: 40px;
         height: min(self.avail-h, max(12px, self.list-h + self.pad-y * 2));
         y: max(10px, (self.avail-h - self.height) / 2 + 6px);
@@ -2434,7 +2449,7 @@ component AiFeedScrollView inherits Rectangle {
             : "";
         width: root.preview-w;
         height: min(104px, preview-col.preferred-height);
-        x: max(10px, parent.width - self.width - 48px);
+        x: max(10px, feed-scroll.width - self.width - 48px);
         y: clamp(
             root.active-turn-rail-y + 6px - self.height / 2,
             10px,
@@ -2522,7 +2537,7 @@ component AiFeedScrollView inherits Rectangle {
 
     // Floating 50% Liquid Glass scroll-to-bottom button (independent polarity over its own bottom-right region)
     if root.away-from-bottom: scroll-bottom-btn:= Rectangle {
-        x: parent.width - 42px;
+        x: feed-scroll.width - 42px;
         y: parent.height - root.bottom-inset - 42px;
         width: 34px;
         height: 34px;
@@ -4058,14 +4073,13 @@ export component AiView inherits Rectangle {
 
                     // Multi-line input
                     composer-panel := Rectangle {
-                        property <bool> overflow: composer-measure.preferred-height + 14px > 124px;
                         height: min(124px, max(48px, composer-measure.preferred-height + 14px));
                         vertical-stretch: 0;
                         background: transparent;
                         composer-measure := TextInput {
                             visible: false;
                             enabled: false;
-                            width: max(0px, parent.width - 8px);
+                            width: composer-scroll.visible-width;
                             text: root.draft;
                             wrap: word-wrap;
                             single-line: false;
@@ -4125,7 +4139,7 @@ export component AiView inherits Rectangle {
                                     changed focus-ticket => { self.focus(); }
                                     x: 0px;
                                     y: 4px;
-                                    width: max(0px, parent.width - (composer-panel.overflow ? 10px : 0px));
+                                    width: parent.width;
                                     height: parent.height - 8px;
                                     text <=> root.draft;
                                     enabled: root.enabled;
@@ -4691,8 +4705,10 @@ export component AiConfigModalBody inherits VerticalBox {
         }
     }
 
-    SlimScrollView {
+    ScrollView {
         vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
         viewport-width: self.visible-width;
         viewport-height: cfg-body.preferred-height;
 
@@ -4700,7 +4716,7 @@ export component AiConfigModalBody inherits VerticalBox {
             padding-left: 0px;
             padding-top: 0px;
             padding-bottom: 0px;
-            padding-right: 14px;
+            padding-right: 0px;
             spacing: 12px;
 
             // Current session workspace override

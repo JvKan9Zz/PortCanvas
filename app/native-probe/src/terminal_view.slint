@@ -285,7 +285,7 @@ export component TerminalView inherits Rectangle {
         min-height:120px;vertical-stretch:1;background:#181c24;border-radius:13px;
         border-width:1px;border-color:#53657f;clip:true;
     terminal-scroll:=ScrollView {
-        x:2px;y:2px;width:parent.width - 4px;height:parent.height - (root.horizontal-lines?14px:4px);
+        x:2px;y:2px;width:max(0px,parent.width - 4px - history-bar.width);height:parent.height - (root.horizontal-lines?14px:4px);
         viewport-width:root.horizontal-lines?max(self.visible-width,240*9px+16px):self.visible-width;
         viewport-height:self.visible-height;
         horizontal-scrollbar-policy:always-off;
@@ -350,7 +350,7 @@ export component TerminalView inherits Rectangle {
         }
     }
     }
-    SlimScrollbar {
+    history-bar:= SlimScrollbar {
         x: parent.width - self.width - 2px;
         y: 2px;
         height: max(0px, parent.height - (root.horizontal-lines ? 20px : 4px));

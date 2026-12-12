@@ -55,7 +55,7 @@ export component FilePane inherits Rectangle {
         VerticalLayout {alignment:center;horizontal-stretch:1;LineEdit {label:root.tr(root.remote?"远端目录":"本地目录",root.english);text<=>root.path;enabled:root.enabled;accepted=>{root.action("go");}}}
         VerticalLayout {alignment:center;horizontal-stretch:0;DesktopTool {width:32px;height:32px;show-text:false;label:root.tr("转到",root.english);icon:@image-url("icons/go.svg");enabled:root.enabled;clicked=>{root.action("go");}}}
     }
-    HorizontalBox {height:32px;vertical-stretch:0;padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:0px;spacing:6px;
+    HorizontalBox {height:32px;vertical-stretch:0;padding-left:12px;padding-right:12px + file-bar.width;padding-top:0px;padding-bottom:0px;spacing:6px;
         CheckBox {accessible-label:root.tr("全选",root.english);checked:root.rows.length>0&&root.selected-count==root.rows.length;indeterminate:root.selected-count>0&&root.selected-count<root.rows.length;enabled:root.enabled&&root.rows.length>0;toggled=>{root.all(self.checked);}width:28px;horizontal-stretch:0;}
         Rectangle {width:16px;horizontal-stretch:0;background:transparent;}
         Text {text:root.tr("名称",root.english);color:AppColors.ink;vertical-alignment:center;min-width:0px;preferred-width:0px;horizontal-stretch:1;}
@@ -63,7 +63,7 @@ export component FilePane inherits Rectangle {
         if !root.compact:Text {text:root.tr("修改时间",root.english);color:AppColors.ink;vertical-alignment:center;width:92px;horizontal-stretch:0;horizontal-alignment:right;}
     }
     Rectangle {background:transparent;border-width:root.drop-active?2px:0px;border-color:AppColors.edge;
-        list:=ListView {x:1px;y:1px;width:parent.width - 2px;height:parent.height - 2px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+        list:=ListView {x:1px;y:1px;width:max(0px,parent.width - 2px - file-bar.width);height:parent.height - 2px;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
             for row[index] in root.rows:item:=Rectangle {
                 height:40px;background:row.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
                 border-width:root.drop-active&&root.drop-row==index?2px:0px;border-color:AppColors.edge;
@@ -87,14 +87,14 @@ export component FilePane inherits Rectangle {
                     if !root.compact:Text {height:parent.height;text:row.modified;color:AppColors.muted;vertical-alignment:center;width:92px;horizontal-stretch:0;overflow:elide;horizontal-alignment:right;}
                 }
                 Rectangle {y:parent.height - 1px;width:parent.width;height:1px;background:AppColors.edge;}
-                row-touch:=TouchArea {x:42px;width:parent.width - 36px;enabled:root.enabled;
+                row-touch:=TouchArea {x:42px;width:max(0px,parent.width - 42px);enabled:root.enabled;
                     pointer-event(event)=>{if event.kind==PointerEventKind.down{item.additive=event.modifiers.control;item.range=event.modifiers.shift;}}
                     clicked=>{keys.focus();root.choose(index,item.additive,item.range);}
                     double-clicked=>{root.open(index);}
                 }
             }
         }
-        SlimScrollbar {x:parent.width - self.width - 1px;y:1px;height:list.visible-height;
+        file-bar:=SlimScrollbar {x:parent.width - self.width - 1px;y:1px;height:list.visible-height;
             enabled:root.enabled;extent:list.viewport-height;page:list.visible-height;
             offset:-list.viewport-y;moved(value)=>{list.viewport-y=-value;}}
 

@@ -1179,7 +1179,7 @@ export component DeclarativeView inherits Rectangle {
             content-host:= Rectangle {
             x: 0px;
             y: 0px;
-            width: parent.width;
+            width: parent.visible-width;
             preferred-height: self.stacked
                 ? stack-box.preferred-height
                 : max(left-box.preferred-height, right-box.preferred-height);
