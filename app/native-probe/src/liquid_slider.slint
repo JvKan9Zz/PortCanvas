@@ -13,8 +13,13 @@ export component LiquidSlider inherits Rectangle {
     preferred-height:38px;min-height:38px;min-width:64px;horizontal-stretch:1;vertical-stretch:0;
     background:transparent;forward-focus:keys;
 
+    property <bool> holding:false;
     property <bool> dragging:false;
     property <float> start-value:0;
+    out property <bool> is-holding:root.holding;
+    out property <bool> is-dragging:root.dragging;
+    out property <float> active-morph:root.thumb-morph;
+    changed enabled=>{if !root.enabled&&root.holding{root.holding=false;root.dragging=false;root.set-value(root.start-value);}}
     property <float> raw-fraction:max(0,min(1,(root.value - root.minimum)/max(0.001,root.maximum - root.minimum)));
     property <float> visual-fraction:root.raw-fraction;
     animate visual-fraction {duration:AppColors.motion&&!root.dragging?190ms:0ms;easing:cubic-bezier(0.25,0.88,0.32,1);}
@@ -22,8 +27,8 @@ export component LiquidSlider inherits Rectangle {
     // Liquid Glass UI v2.3.0: thumb expands into a crystal refractive lens both while held
     // AND while gliding across the track after a click (`travelling`), settling cleanly at rest.
     property <bool> travelling:abs(root.visual-fraction - root.raw-fraction)>0.035;
-    property <float> thumb-morph:AppColors.motion&&root.enabled&&(touch.pressed||root.travelling)?1.0:0.0;
-    animate thumb-morph {duration:AppColors.motion?(touch.pressed?135ms:245ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
+    property <float> thumb-morph:AppColors.motion&&root.enabled&&(root.holding||root.travelling)?1.0:0.0;
+    animate thumb-morph {duration:AppColors.motion?(root.holding?135ms:245ms):0ms;easing:root.holding?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
     property <length> track-pad:23px;
     property <length> track-w:max(1px,root.width - root.track-pad*2);
@@ -109,12 +114,15 @@ export component LiquidSlider inherits Rectangle {
     touch:=TouchArea {enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
-            if event.button==PointerEventButton.left{
-                if event.kind==PointerEventKind.down{keys.focus();root.start-value=root.value;root.dragging=false;root.position(self.mouse-x);}
-                if event.kind==PointerEventKind.up{root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
-                if event.kind==PointerEventKind.cancel{root.dragging=false;root.set-value(root.start-value);}
+            // Slint emits Cancel with PointerEventButton.other (i-slint-core input_items.rs);
+            // handle Cancel before filtering left-button events so gesture cancellation always rolls back!
+            if event.kind==PointerEventKind.cancel{
+                if root.holding{root.holding=false;root.dragging=false;root.set-value(root.start-value);}
+            } else if event.button==PointerEventButton.left{
+                if event.kind==PointerEventKind.down{keys.focus();root.holding=true;root.start-value=root.value;root.dragging=false;root.position(self.mouse-x);}
+                if event.kind==PointerEventKind.up&&root.holding{root.holding=false;root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
             }
         }
-        moved=>{if self.pressed{root.dragging=true;root.position(self.mouse-x);}}
+        moved=>{if self.pressed&&root.holding{root.dragging=true;root.position(self.mouse-x);}}
     }
 }

@@ -1739,3 +1739,114 @@ mod windows_font_tests {
             .expect("Consolas + registered fallbacks must cover fullwidth CJK punctuation");
     }
 }
+
+#[cfg(all(test, windows))]
+mod phase2_control_tests {
+    use slint::{
+        platform::{PointerEventButton, WindowEvent},
+        ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel,
+    };
+    use std::{
+        cell::Cell,
+        rc::Rc,
+    };
+
+    slint::slint! {
+        import {AppColors} from "action_button.slint";
+        import {LiquidSlider} from "liquid_slider.slint";
+        import {SegmentedChoice} from "settings_controls.slint";
+
+        export component CancelHarness inherits Window {
+            width: 320px;
+            height: 120px;
+            in-out property <float> slider-value: 30;
+            in-out property <int> seg-index: 0;
+            in property <[string]> seg-model: ["A", "B", "C"];
+            out property <bool> slider-holding: slider.is-holding;
+            out property <bool> slider-dragging: slider.is-dragging;
+            out property <float> slider-morph: slider.active-morph;
+            out property <bool> seg-holding: seg.is-holding;
+            out property <bool> seg-dragging: seg.is-dragging;
+            out property <float> seg-morph: seg.active-morph;
+            callback slider-released(float);
+            callback seg-selected(int);
+            init => { AppColors.motion = false; }
+
+            slider:= LiquidSlider {
+                x: 0px; y: 10px; width: 320px; height: 38px;
+                minimum: 0; maximum: 100; step: 1;
+                value <=> root.slider-value;
+                released(v) => { root.slider-released(v); }
+            }
+            seg:= SegmentedChoice {
+                x: 0px; y: 64px; width: 320px; height: 38px;
+                model: root.seg-model;
+                current-index: root.seg-index;
+                selected(i) => { root.seg-index = i; root.seg-selected(i); }
+            }
+        }
+    }
+
+    #[test]
+    fn slider_and_segmented_choice_roll_back_cleanly_on_other_cancel() {
+        crate::run_on_slint_test_thread(|| {
+            let harness = CancelHarness::new().expect("harness window");
+            harness.set_seg_model(ModelRc::new(VecModel::from(vec![
+                SharedString::from("A"),
+                SharedString::from("B"),
+                SharedString::from("C"),
+            ])));
+            let released = Rc::new(Cell::new(0usize));
+            let selected = Rc::new(Cell::new(0usize));
+            {
+                let released = released.clone();
+                harness.on_slider_released(move |_| released.set(released.get() + 1));
+            }
+            {
+                let selected = selected.clone();
+                harness.on_seg_selected(move |_| selected.set(selected.get() + 1));
+            }
+            let win = harness.window();
+            win.dispatch_event(WindowEvent::Resized {
+                size: LogicalSize::new(320.0, 120.0),
+            });
+
+            // 1) LiquidSlider: left press -> drag move -> PointerExited (emits Other+Cancel in i-slint-core)
+            assert_eq!(harness.get_slider_value(), 30.0);
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(110.0, 29.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_slider_holding(), "slider must enter holding on left down");
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(240.0, 29.0),
+            });
+            assert!(harness.get_slider_dragging(), "slider must enter dragging on move");
+            assert!(harness.get_slider_value() > 60.0, "slider value should preview during drag");
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert_eq!(harness.get_slider_value(), 30.0, "Other+Cancel must restore pre-drag value");
+            assert!(!harness.get_slider_holding(), "holding must clear on Other+Cancel");
+            assert!(!harness.get_slider_dragging(), "dragging must clear on Other+Cancel");
+            assert_eq!(harness.get_slider_morph(), 0.0, "lens must retract to static on Other+Cancel");
+            assert_eq!(released.get(), 0, "Other+Cancel must not commit released callback");
+
+            // 2) SegmentedChoice: left press -> drag across segments -> PointerExited (Other+Cancel)
+            assert_eq!(harness.get_seg_index(), 0);
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(40.0, 83.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_seg_holding(), "segmented choice must enter holding on left down");
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(260.0, 83.0),
+            });
+            assert!(harness.get_seg_dragging(), "segmented choice must enter dragging on move");
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert_eq!(harness.get_seg_index(), 0, "Other+Cancel must preserve original segment index");
+            assert!(!harness.get_seg_holding(), "holding must clear on Other+Cancel");
+            assert!(!harness.get_seg_dragging(), "dragging must clear on Other+Cancel");
+            assert_eq!(harness.get_seg_morph(), 0.0, "lens must retract to static on Other+Cancel");
+            assert_eq!(selected.get(), 0, "Other+Cancel must not commit selected callback");
+        });
+    }
+}

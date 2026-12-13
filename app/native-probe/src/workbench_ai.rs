@@ -4549,16 +4549,20 @@ mod tests {
             local_kernel_sandbox: true,
             ..Config::default()
         }, &[])?;
-        let ui = Workbench::new()?;
-        let controller = Controller::install(&ui, fixture.services.clone(),
-            fixture.runtime.clone(), fixture.jobs.clone())?;
-        ui.set_sandbox_enabled(true);
-        ui.set_sandbox_ready(false);
-        ui.invoke_set_sandbox(false);
-        assert!(!ui.get_sandbox_enabled());
-        assert!(!controller.services.ai_store.config()?.local_kernel_sandbox);
-        assert!(!controller.state.lock().unwrap().config.local_kernel_sandbox);
-        Ok(())
+        let services = fixture.services.clone();
+        let runtime = fixture.runtime.clone();
+        let jobs = fixture.jobs.clone();
+        crate::run_on_slint_test_thread(move || -> Result<()> {
+            let ui = Workbench::new()?;
+            let controller = Controller::install(&ui, services, runtime, jobs)?;
+            ui.set_sandbox_enabled(true);
+            ui.set_sandbox_ready(false);
+            ui.invoke_set_sandbox(false);
+            assert!(!ui.get_sandbox_enabled());
+            assert!(!controller.services.ai_store.config()?.local_kernel_sandbox);
+            assert!(!controller.state.lock().unwrap().config.local_kernel_sandbox);
+            Ok(())
+        })
     }
 
     fn test_channel() -> Config {

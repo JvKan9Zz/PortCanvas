@@ -147,7 +147,7 @@ slint::slint! {
         out property <bool> select-popup-open:SelectPopup.opened;
         out property <bool> context-menu-dark-backdrop:ContextMenu.opened&&ContextMenu.dark-backdrop;
         function sync-adaptive-surface(){AppColors.adaptive-surface-dark=root.painted-dialog!=0&&root.painted-dialog!=14?root.dialog-on-dark:root.secondary-overlay-open?root.settings-on-dark:root.work-on-dark;}
-        changed secondary-overlay-open=>{root.sync-adaptive-surface();}
+        changed secondary-overlay-open=>{if root.secondary-overlay-open{SelectPopup.opened=false;ContextMenu.opened=false;}root.sync-adaptive-surface();}
         changed painted-dialog=>{root.sync-adaptive-surface();}
         out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion&&root.settings-open?200ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
@@ -835,7 +835,7 @@ slint::slint! {
                 session-workspace:root.ai-session-workspace;session-workspace-name:root.ai-session-workspace-name;
                 install-dir-summary:root.ai-install-dir-summary;
                 model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;
-                model-confirmation-open:root.ai-switch-model-open||root.settings-open||root.dialog-kind!=0||root.page!=10;
+                model-confirmation-open:root.secondary-overlay-open||root.page!=10;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;

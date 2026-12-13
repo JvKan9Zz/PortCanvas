@@ -32,7 +32,11 @@ pub struct SpringState {
 /// underdamped harmonic otherwise). Preserves `(x, v)` cleanly across mid-flight retargets
 /// and returns `false` once completely settled so callers stop timers (0.0% idle CPU).
 pub fn step_spring(state: &mut SpringState, target: f32, omega: f32, zeta: f32, dt: f32) -> bool {
-    let dt = dt.clamp(0.001, 0.05);
+    let scale = target.abs().max(1.0);
+    if !dt.is_finite() || dt <= 0.0 {
+        return !((state.x - target).abs() < 5e-4 * scale && state.v.abs() < 5e-3 * scale);
+    }
+    let dt = dt.clamp(1e-4, 0.05);
     let omega = omega.max(0.01);
     let zeta = zeta.max(0.0);
     let x0 = state.x - target;
@@ -50,7 +54,6 @@ pub fn step_spring(state: &mut SpringState, target: f32, omega: f32, zeta: f32, 
         state.x = target + e * (x0 * cos + b * sin);
         state.v = e * ((b * wd - zeta * omega * x0) * cos - (x0 * wd + zeta * omega * b) * sin);
     }
-    let scale = target.abs().max(1.0);
     if (state.x - target).abs() < 5e-4 * scale && state.v.abs() < 5e-3 * scale {
         state.x = target;
         state.v = 0.0;
@@ -62,7 +65,7 @@ pub fn step_spring(state: &mut SpringState, target: f32, omega: f32, zeta: f32, 
 /// Smooth iOS-style rubber-band resistance beyond bounds (`0 < resistance < 1`).
 #[inline]
 pub fn rubber_band(offset: f32, limit: f32, resistance: f32) -> f32 {
-    if limit <= 0.0 {
+    if !offset.is_finite() || !limit.is_finite() || !resistance.is_finite() || limit <= 0.0 || resistance <= 0.0 {
         return 0.0;
     }
     let sign = if offset < 0.0 { -1.0 } else { 1.0 };
@@ -915,8 +918,9 @@ pub fn sample_card_luma_color(bg_rgb: [u8; 3], dark_theme: bool, opacity: f32) -
     (eff_y, if eff_y > 0.18 { 1.0 } else { 0.0 })
 }
 
-/// Exact multi-layer overlay backdrop compositor matching the real GPU stack:
-/// 1) Underlying workbench glass (`base_opacity * 0.65` with panel `wb_tint_srgb`),
+/// Approximate multi-layer overlay backdrop compositor for CPU ink polarity sampling:
+/// 1) Underlying workbench glass (`base_opacity * 0.65` conservative area-weighted coverage
+///    accounting for ~35% bare wallpaper gutters beneath floating overlays, using `wb_tint_srgb`),
 /// 2) Optional overlay dim scrim (`scrim_rgb` at `scrim_alpha`, e.g. 13% `#233450` for Settings/AI,
 ///    28.2% `#000000` for general dialogs, or 0% for popups/context menus directly over workbench),
 /// 3) Fixed 50% `card` material-control overlay (`raised_tint_srgb`, `0.5442` light / `0.5849` dark),
@@ -996,7 +1000,7 @@ pub fn sample_overlay_luma_rgba(
     let wb_tint_mix = glass_tint_mix_surface((base_opacity * 0.65).clamp(0.0, 1.0), dark_theme, false);
     let modal_tint_mix = glass_card_tint_mix(0.50, dark_theme);
     let extra_popup_mix = if extra_popup_layer { modal_tint_mix } else { 0.0 };
-    let blur_smooth = smoothstep01(glass_blur_mix(0.25).max(0.58) / 0.48);
+    let blur_smooth = smoothstep01(glass_blur_mix(0.25).max(0.96) / 0.48);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -1635,7 +1639,15 @@ mod tests {
         assert!(v_before > 1.0);
         step_spring(&mut rev, 0.0, 16.0, 0.60, 1.0 / 60.0);
         assert!(rev.v < v_before, "reversal decelerates continuously from existing velocity");
+        // Zero/negative dt must not advance state; non-positive resistance must stay finite & 0.
+        let mut frozen = SpringState { x: 0.25, v: 3.0 };
+        assert!(step_spring(&mut frozen, 1.0, 16.0, 0.8, 0.0));
+        assert_eq!((frozen.x, frozen.v), (0.25, 3.0));
+        assert!(step_spring(&mut frozen, 1.0, 16.0, 0.8, -0.016));
+        assert_eq!((frozen.x, frozen.v), (0.25, 3.0));
         assert!(rubber_band(50.0, 10.0, 0.55) > 0.0 && rubber_band(50.0, 10.0, 0.55) < 10.0);
+        assert_eq!(rubber_band(50.0, 10.0, 0.0), 0.0);
+        assert_eq!(rubber_band(50.0, 10.0, -0.5), 0.0);
     }
 
     #[test]

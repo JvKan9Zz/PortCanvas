@@ -315,6 +315,8 @@ pub struct WinitWindowAdapter {
     window: corelib::api::Window,
     pub(crate) self_weak: Weak<Self>,
     pending_redraw: Cell<bool>,
+    #[cfg(enable_accesskit)]
+    pending_focus_sync: Cell<bool>,
     color_scheme: OnceCell<Pin<Box<Property<ColorScheme>>>>,
     constraints: Cell<corelib::window::LayoutConstraints>,
     /// Indicates if the window is shown, from the perspective of the API user.
@@ -384,6 +386,8 @@ impl WinitWindowAdapter {
             window: corelib::api::Window::new(self_weak.clone() as _),
             self_weak: self_weak.clone(),
             pending_redraw: Default::default(),
+            #[cfg(enable_accesskit)]
+            pending_focus_sync: Cell::new(false),
             color_scheme: Default::default(),
             constraints: Default::default(),
             shown: Default::default(),
@@ -1481,7 +1485,20 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
+            self.pending_focus_sync.set(false);
             a.handle_focus_item_change();
+        } else if !self.pending_focus_sync.replace(true) {
+            let weak = self.self_weak.clone();
+            corelib::timers::Timer::single_shot(Default::default(), move || {
+                if let Some(adapter) = weak.upgrade() {
+                    adapter.pending_focus_sync.set(false);
+                    if let Some(cell) = adapter.accesskit_adapter() {
+                        if let Ok(mut a) = cell.try_borrow_mut() {
+                            a.handle_focus_item_change();
+                        }
+                    }
+                }
+            });
         }
     }
 

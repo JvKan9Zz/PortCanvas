@@ -256,32 +256,35 @@ vec3 applyCardDomeLighting(vec3 col, vec2 p, vec2 hs, float dark_f, int card_mod
         * (dome_sky * dome_center * mix(0.038, 0.058, dark_f));
 }
 
-// Per-pixel strictly monotonic C1 soft-knee WCAG legibility veil on frosted workbench shells (`card_mode == 0`):
-// Uses polynomial smooth-max / smooth-min whose derivative lies strictly in [0, 1] everywhere
-// (zero luminance inversion / solarization on high-contrast wallpaper grid lines!), leaves 0% crystal
-// mode, active droplets (`cm > 0`), and balanced wallpaper pixels 100% untouched, and smoothly shields
-// extreme dark corners (under charcoal ink) or blinding bright/yellow patches (under white ink).
+// Per-pixel C1 soft-knee WCAG legibility veil on frosted workbench shells (`card_mode == 0`):
+// Uses polynomial smooth-max / smooth-min whose derivative lies in [0, 1] everywhere (non-decreasing,
+// zero luminance inversion on high-contrast wallpaper grid lines), leaves 0% crystal mode, active
+// droplets (`cm > 0`), and balanced wallpaper pixels 100% untouched, and smoothly shields extreme
+// dark corners (under charcoal ink) or blinding bright/yellow patches (under white ink).
 vec3 applyInkContrastGuard(vec3 col, float raw_op, float cm, int ink_l, int card_mode) {
     if (card_mode != 0 || raw_op <= 0.08 || cm >= 0.15) return col;
     float guard = smoothstep(0.08, 0.25, raw_op) * (1.0 - smoothstep(0.0, 0.15, cm));
-    float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    const vec3 luma_w = vec3(0.2126, 0.7152, 0.0722);
+    float y = dot(col, luma_w);
     if (ink_l == 0) {
         const float floor_y = 0.57;
         const float k = 0.14;
         float h = max(1.0 - abs(y - floor_y) / k, 0.0);
         float target_y = max(y, floor_y) + 0.25 * k * h * h;
-        if (target_y <= y + 0.0005) return col;
-        vec3 light_veil = vec3(0.973, 0.984, 1.0);
-        float lift = clamp((target_y - y) / max(0.985 - y, 0.05), 0.0, 0.85) * guard;
+        if (target_y <= y) return col;
+        const vec3 light_veil = vec3(0.973, 0.984, 1.0);
+        float veil_y = dot(light_veil, luma_w);
+        float lift = clamp((target_y - y) / max(veil_y - y, 0.05), 0.0, 0.85) * guard;
         return mix(col, light_veil, lift);
     } else {
         const float ceil_y = 0.36;
         const float k = 0.14;
         float h = max(1.0 - abs(y - ceil_y) / k, 0.0);
         float target_y = min(y, ceil_y) - 0.25 * k * h * h;
-        if (target_y >= y - 0.0005) return col;
-        vec3 dark_veil = vec3(0.106, 0.118, 0.141);
-        float damp = clamp((y - target_y) / max(y - 0.116, 0.05), 0.0, 0.85) * guard;
+        if (target_y >= y) return col;
+        const vec3 dark_veil = vec3(0.106, 0.118, 0.141);
+        float veil_y = dot(dark_veil, luma_w);
+        float damp = clamp((y - target_y) / max(y - veil_y, 0.05), 0.0, 0.85) * guard;
         return mix(col, dark_veil, damp);
     }
 }
@@ -300,7 +303,7 @@ void main() {
     // Pre-SDF iGPU ULTRA-FAST PATH (~85% of panel pixels): strictly inside the flat interior
     // (hs - abs(p) >= bevel + 1.5), alpha == 1.0, shadow == 0, and bevel == 0 — skips all
     // transcendental pow() SDF evaluations, cutout tests, and bevel/Fresnel math completely!
-    if (fallback_mode == 0 && cutout_alpha <= 0.001 && clarity_morph < 0.01 && pillness < 0.05) {
+    if (fallback_mode == 0 && cutout_alpha <= 0.001 && clarity_morph <= 0.0001 && pillness < 0.05) {
         vec2 inset_d = hs - abs(p);
         if (inset_d.x >= bevel + 1.5 && inset_d.y >= bevel + 1.5) {
             float a = clamp(opacity, 0.0, 1.0) * ((is_card != 0) ? 0.50 : 1.0);

@@ -37,6 +37,10 @@ export component SegmentedChoice inherits Rectangle {
     property <length> segment:(root.width - root.seg-pad*2)/root.count;
     property <bool> holding:false;
     property <bool> dragging:false;
+    out property <bool> is-holding:root.holding;
+    out property <bool> is-dragging:root.dragging;
+    out property <float> active-morph:root.morph;
+    changed enabled=>{if !root.enabled{root.holding=false;root.dragging=false;}}
     property <length> hold-cx:root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment;
     property <length> target-cx:root.holding?root.hold-cx:(root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment);
     property <length> pill-cx:root.target-cx;
@@ -102,19 +106,19 @@ export component SegmentedChoice inherits Rectangle {
         enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
-            if event.button==PointerEventButton.left{
+            // Slint emits Cancel with PointerEventButton.other; handle Cancel before button filtering!
+            if event.kind==PointerEventKind.cancel{
+                if root.holding||root.dragging{root.holding=false;root.dragging=false;}
+            } else if event.button==PointerEventButton.left{
                 if event.kind==PointerEventKind.down{
                     root.holding=true;
                     root.dragging=false;
                     root.hold-cx=root.clamp-cx(self.mouse-x);
-                } else if event.kind==PointerEventKind.up{
+                } else if event.kind==PointerEventKind.up&&root.holding{
                     let idx=root.x-to-idx(self.mouse-x);
                     root.holding=false;
                     root.dragging=false;
                     if idx!=root.current-index{root.selected(idx);}
-                } else if event.kind==PointerEventKind.cancel{
-                    root.holding=false;
-                    root.dragging=false;
                 }
             }
         }
