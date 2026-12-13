@@ -1,0 +1,47 @@
+import {AppColors} from "action_button.slint";
+
+// iPhone Dynamic Island-inspired optical alignment & asymmetric margin compensation
+// for all capsule-shaped buttons, badges, tags, pickers, and floating toasts.
+//
+// 1. Concentric End-Cap Geometry: A capsule of height H has semicircular ends of radius R = H / 2.
+//    Icons, status dots, and circular close controls sit concentrically inside the end arc
+//    (`R_inner = max(2px, R_outer - inset)`), eliminating visual pinching and hollow outer gaps.
+// 2. Optical Asymmetric Padding: Curved end-caps visually intrude on vertical glyph stems.
+//    - Pure icon capsule: 1:1 concentric center.
+//    - Leading icon/dot + text: tighter concentric icon side (`pad-icon`), generous trailing
+//      text margin (`pad-text`, +3..4px compensation).
+//    - Text + trailing icon/chevron: mirror asymmetric compensation (`pad-text` left, `pad-icon` right).
+//    - Pure text capsule: symmetric optical breathing (`pad-pure-text`).
+// 3. Optical Vertical Midline: Aligns Windows (`Microsoft YaHei UI`) and macOS (`PingFang SC`)
+//    CJK/Latin cap-height centers cleanly with geometric SVG icons.
+export global CapsuleMetrics {
+    public pure function radius(w: length, h: length) -> length {
+        return min(w, h) / 2;
+    }
+
+    public pure function concentric(outer-r: length, inset: length) -> length {
+        return max(2px, outer-r - inset);
+    }
+
+    public pure function pad-icon(h: length, icon-size: length) -> length {
+        return clamp(round(((h - icon-size) * 0.52 + 2px) / 1px) * 1px, 7px, 12px);
+    }
+
+    public pure function pad-dot(h: length, dot-size: length) -> length {
+        return clamp(round(((h - dot-size) * 0.44) / 1px) * 1px, 9px, 15px);
+    }
+
+    public pure function pad-text(h: length) -> length {
+        return clamp(round((h * 0.45) / 1px) * 1px, 11px, 16px);
+    }
+
+    public pure function pad-pure-text(h: length) -> length {
+        return clamp(round((h * 0.42) / 1px) * 1px, 9px, 16px);
+    }
+
+    public pure function gap(h: length) -> length {
+        return h <= 24px ? 5px : h <= 32px ? 6px : 7px;
+    }
+
+    out property <length> text-y-nudge: AppColors.macos ? 0px : -0.5px;
+}

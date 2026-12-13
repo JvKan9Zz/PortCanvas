@@ -1,5 +1,6 @@
 import {Palette,VerticalBox,HorizontalBox} from "std-widgets.slint";
 import {AppColors} from "action_button.slint";
+import {CapsuleMetrics} from "capsule_metrics.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {ContinuousOutline} from "continuous_outline.slint";
 export struct WindowDragRegion {x:float,y:float,width:float,height:float}
@@ -72,8 +73,8 @@ export component NavButton inherits Rectangle {
     property <float> press-morph:AppColors.motion&&!root.shared-selection&&root.enabled&&touch.pressed?1.0:0.0;
     animate press-morph {duration:AppColors.motion?(touch.pressed?95ms:220ms):0ms;easing:cubic-bezier(0.22,1.35,0.36,1);}
     property <bool> press-crystal:AppColors.inline-glass&&!AppColors.high-contrast&&!root.shared-selection&&root.press-morph>0.01;
-    property <color> icon-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f066:AppColors.muted.with-alpha(0.45)):root.surface-dark?(root.selected?#ffffff:#e2ecfb):(root.selected?AppColors.accent:rgb(30,41,59));
-    property <color> text-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f080:AppColors.muted.with-alpha(0.6)):root.surface-dark?(root.selected?#ffffff:#e2ecfb):(root.selected?AppColors.accent:rgb(37,50,71));
+    property <color> icon-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f066:AppColors.muted.with-alpha(0.45)):root.surface-dark?(root.selected?#ffffff:#eef4ff):(root.selected?AppColors.accent-ink:rgb(15,23,42));
+    property <color> text-color:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):!root.enabled?(root.surface-dark?#e2e8f080:AppColors.muted.with-alpha(0.6)):root.surface-dark?(root.selected?#ffffff:#eef4ff):(root.selected?AppColors.accent-ink:rgb(15,23,42));
     background:root.shared-selection||root.press-crystal?transparent:(touch.pressed||root.selected?AppColors.soft:transparent);
     out property <float> press-scale:AppColors.motion&&!root.shared-selection&&root.enabled&&touch.pressed?1.06:1.0;
     animate press-scale {duration:AppColors.motion?(touch.pressed?110ms:260ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.45,0.36,1):cubic-bezier(0.20,1.38,0.35,1);}
@@ -137,9 +138,14 @@ export component DeviceListItem inherits Rectangle {
 export component ConnectionBadge inherits Rectangle {
     in property <string> text;in property <int> phase;
     in property <bool> surface-dark:AppColors.effective-dark;
-    property <color> tone:AppColors.high-contrast?Palette.foreground:root.phase==2?(root.surface-dark?#86efac:#15803d):root.phase==3?(root.surface-dark?#fca5a5:AppColors.danger):(root.surface-dark?#e2e8f0:AppColors.muted);
-    preferred-width:caption.preferred-width + 30px;height:28px;preferred-height:28px;horizontal-stretch:0;vertical-stretch:0;
-    border-radius:14px;border-width:1px;border-color:root.tone.with-alpha(root.surface-dark?0.24:0.18);background:AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.22 + 0.36 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(!root.surface-dark?(root.phase==2?rgba(240,253,244,0.34 + 0.48 * AppColors.eff-op):root.phase==3?rgba(255,241,242,0.34 + 0.48 * AppColors.eff-op):rgba(255,255,255,0.28 + 0.48 * AppColors.eff-op)):root.tone.with-alpha(0.14))):root.tone.with-alpha(root.surface-dark?0.12:0.07);
-    Rectangle {x:10px;y:(parent.height - 5px)/2;width:5px;height:5px;border-radius:3px;background:root.tone;}
-    caption:=Text {x:21px;width:parent.width - 29px;height:parent.height;text:root.text;font-size:12px;font-weight:AppColors.medium-weight;color:root.tone;vertical-alignment:center;}
+    property <color> tone:AppColors.high-contrast?Palette.foreground:root.phase==2?(root.surface-dark?#86efac:#15803d):root.phase==3?(root.surface-dark?#fca5a5:AppColors.danger):(root.surface-dark?#f8fafc:#1e293b);
+    // Dynamic Island concentric dot + asymmetric right text margin (+3px compensation).
+    property <length> dot-size:6px;
+    property <length> pad-left:CapsuleMetrics.pad-dot(self.height,root.dot-size);
+    property <length> pad-right:CapsuleMetrics.pad-text(self.height);
+    property <length> cap-gap:CapsuleMetrics.gap(self.height);
+    preferred-width:caption.preferred-width + root.pad-left + root.dot-size + root.cap-gap + root.pad-right;height:28px;preferred-height:28px;horizontal-stretch:0;vertical-stretch:0;
+    border-radius:CapsuleMetrics.radius(self.width,self.height);border-width:1px;border-color:root.tone.with-alpha(root.surface-dark?0.26:0.20);background:AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(27,30,36,0.44 + 0.34 * AppColors.eff-op):rgba(255,255,255,0.58 + 0.30 * AppColors.eff-op)):(!root.surface-dark?(root.phase==2?rgba(240,253,244,0.60 + 0.32 * AppColors.eff-op):root.phase==3?rgba(255,241,242,0.60 + 0.32 * AppColors.eff-op):rgba(255,255,255,0.58 + 0.32 * AppColors.eff-op)):rgba(15,23,42,0.48 + 0.18 * AppColors.eff-op))):root.tone.with-alpha(root.surface-dark?0.12:0.07);
+    Rectangle {x:root.pad-left;y:(parent.height - root.dot-size)/2;width:root.dot-size;height:root.dot-size;border-radius:root.dot-size/2;background:root.tone;}
+    caption:=Text {x:root.pad-left + root.dot-size + root.cap-gap;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - root.pad-left - root.dot-size - root.cap-gap - root.pad-right);height:parent.height;text:root.text;font-size:12px;font-weight:AppColors.medium-weight;color:root.tone;vertical-alignment:center;}
 }

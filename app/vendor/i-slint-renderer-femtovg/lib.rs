@@ -119,6 +119,7 @@ pub struct LiquidGlassSurface {
     pub opacity: f32,       // 0.0 .. 1.0
     pub quality: i32,       // 0 = Perf, 1 = Balanced, 2 = Full
     pub backdrop_kind: i32, // 0 = Wallpaper, 1 = LiveUI readability guardrail
+    pub surface_mode: i32,  // 0 = workbench (full range), 1 = card/overlay (0..0.50 optical range)
     pub press_boost: f32,   // 1.0 resting, >1.0 pressed/sliding swell
     pub clarity_morph: f32, // 0.0 resting .. 1.0 active crystal morph
     pub dispersion: f32,    // 0.0 resting, ~0.06..0.09 active morph

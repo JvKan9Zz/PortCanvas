@@ -9,9 +9,9 @@ use portcanvas_native_probe::{
     effects_policy::{Responsiveness, SystemEffects},
     glass_model::Rect,
     liquid_physics::{
-        sample_overlay_luma_color, sample_overlay_luma_rgba, sample_settings_luma_color,
-        sample_settings_luma_rgba, sample_surface_luma_color, sample_surface_luma_rgba,
-        AdaptiveInkState, FluidAxis,
+        glass_surface_tint_rgb, sample_card_luma_color, sample_overlay_luma_color,
+        sample_overlay_luma_rgba, sample_settings_luma_color, sample_settings_luma_rgba,
+        sample_surface_luma_color, sample_surface_luma_rgba, AdaptiveInkState, FluidAxis,
     },
 };
 #[cfg(windows)]
@@ -1071,8 +1071,8 @@ impl Controller {
                 });
                 let pop_sample = popup_rect.map(|rect| {
                     if popup_dark_backdrop {
-                        // Context menu over dark `#161a20` log viewer terminal surface.
-                        sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
+                        // Context menu over dark `#161a20` log viewer terminal surface (v2.3.0 card 50%).
+                        sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
                     } else {
                         sample_overlay_luma_rgba(
                             bytes,
@@ -1187,7 +1187,7 @@ impl Controller {
                 let m = sample_surface_luma_color(bg_rgb, tint_rgb, base_opacity);
                 let pop_sample = popup_rect.map(|_| {
                     if popup_dark_backdrop {
-                        sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
+                        sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
                     } else {
                         sample_overlay_luma_color(
                             bg_rgb,
@@ -1233,7 +1233,7 @@ impl Controller {
             let m = sample_surface_luma_color(bg_rgb, tint_rgb, base_opacity);
             let pop_sample = popup_rect.map(|_| {
                 if popup_dark_backdrop {
-                    sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
+                    sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
                 } else {
                     sample_overlay_luma_color(
                         bg_rgb,
@@ -1769,12 +1769,13 @@ impl Controller {
         self.last_frame_quality.set(quality);
         let base_opacity = self.render_opacity.get().clamp(0.0, 1.0);
         let dark_theme = ui.get_material_tint().red() < 128;
-        let tint_rgb = if dark_theme {
-            [19u8, 28, 43]
-        } else {
-            [242u8, 247, 255]
-        };
+        // Liquid Glass UI v2.3.0 surface hierarchy:
+        // - Workbench panels: #F8FBFF (light) / #1B1E24 (dark)
+        // - Raised overlays & floating docks: #FFFFFF (light) / #252931 (dark)
+        let tint_rgb = glass_surface_tint_rgb(dark_theme, false);
+        let raised_tint_rgb = glass_surface_tint_rgb(dark_theme, true);
         let tint = tint_rgb.map(|c| c as f32 / 255.0);
+        let raised_tint = raised_tint_rgb.map(|c| c as f32 / 255.0);
 
         let win_phys = ui.window().size();
         let win_size = win_phys.to_logical(ui.window().scale_factor());
@@ -1866,6 +1867,8 @@ impl Controller {
                     shadow_elevation: f32,
                     opacity: f32,
                     backdrop_kind: i32,
+                    surface_mode: i32,
+                    surface_tint: [f32; 3],
                     press_boost: f32,
                     clarity_morph: f32,
                     dispersion: f32,
@@ -1879,10 +1882,11 @@ impl Controller {
                 opacity,
                 quality,
                 backdrop_kind,
+                surface_mode,
                 press_boost,
                 clarity_morph,
                 dispersion,
-                tint,
+                tint: surface_tint,
                 legacy_v086: false,
                 clip_to_scissor: false,
                 cutout_local: None, // Never punch through parent glass to raw wallpaper!
@@ -1893,8 +1897,11 @@ impl Controller {
             })
         };
 
-        // Fixed 50% opacity for Settings & all secondary modals/popups/context menus (independent of slider).
+        // Fixed 50% card material-control tier for Settings & all secondary modals/popups/menus/toasts
+        // (maps once to a=0.25 -> exact 0.5442 light / 0.5849 dark tint, independent of workspace slider).
         const SECONDARY_MODAL_OPACITY: f32 = 0.50;
+        const MODE_WORKBENCH: i32 = 0;
+        const MODE_CARD: i32 = 1;
         // Unified default 5-tier Liquid Glass shadow elevation scale (L0 inset = 0.0):
         // L1 Base Shell (1.0) < L2 Active Crystal (1.6) < L3 Floating Dock (2.4)
         // < L3+ Popover/Menu/Tooltip (2.95) < L4 Top-Level Modal (3.8).
@@ -1922,25 +1929,26 @@ impl Controller {
         };
 
         // Inline FemtoVG Liquid Glass Slot Table (matched by sentinel rgba(7, 13, slot_id, 1/255)):
-        // 0: L1 Base shell panels (nav, header, work, terminal, fullscreen floating toolbars)
-        // 1: L4 Settings modal panel (fixed 50% Liquid Glass over blurred workbench, cached when settled)
-        // 2: L4 Dialogs, QuickConnect, AI modals, terminal rename (fixed 50% modal elevation)
-        // 3: L3 Scroll-through floating UI docks (AI bottom composer, queued tray, desktop toolbar)
+        // 0: L1 Base shell panels (workbench profile, #F8FBFF / #1B1E24, shared full-window cache)
+        // 1: L4 Settings modal panel (card 50% profile, #FFFFFF / #252931, cached across open/settled)
+        // 2: L4 Dialogs, QuickConnect, AI modals, terminal rename (card 50% profile, #FFFFFF / #252931)
+        // 3: L3 Scroll-through floating UI docks (AI composer dock, queued tray, raised tint)
         // 4: L2 Left nav rail active vertical jelly crystal bubble
         // 5: L2 Settings sidebar active vertical jelly crystal bubble
         // 6: L2 iOS 26/27 LiquidSlider active crystal refracting thumb
         // 7: L2 SegmentedChoice active crystal sliding pill
         // 8: L2 Interactive button (ActionButton / DesktopTool / NavButton) press clarity lens
-        // 9: L3+ Floating popovers, context menus, dropdowns, tooltips, FAB, preview card, toast (fixed 50%)
+        // 9: L3+ Floating popovers, menus, dropdowns, tooltips, FAB, preview card, toast (card 50%)
+        // 10: L2 CheckBox clear overhanging refractive glass cap
         let slots = [
             // Slot 0 (L1): Primary wallpaper shell panels (shared full-window GPU backdrop cache!)
-            make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
-            // Slot 1 (L4): Settings modal panel (fixed 50% opacity, cached across fade-in & settled!)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
-            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (fixed 50%)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
+            make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, MODE_WORKBENCH, tint, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
+            // Slot 1 (L4): Settings modal panel (v2.3.0 fixed 50% card profile, cached across glide & settled!)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
+            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (v2.3.0 fixed 50% card profile)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
             // Slot 3 (L3): Scroll-through floating UI docks (AI composer dock & queued tray)
-            make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
+            make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, MODE_WORKBENCH, raised_tint, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
             // Slot 4 (L2): Active left nav rail vertical crystal slider bubble
             make(
                 16.0 + nav_m * 14.0,
@@ -1948,6 +1956,8 @@ impl Controller {
                 nav_m * SHADOW_ELEV_L2_CRYSTAL,
                 base_opacity,
                 0,
+                MODE_WORKBENCH,
+                tint,
                 nav_m * 1.44,
                 nav_m,
                 nav_m * 0.09,
@@ -1962,6 +1972,8 @@ impl Controller {
                 set_m * SHADOW_ELEV_L2_CRYSTAL,
                 SECONDARY_MODAL_OPACITY,
                 0,
+                MODE_CARD,
+                raised_tint,
                 set_m * 1.42,
                 set_m,
                 set_m * 0.085,
@@ -1970,13 +1982,15 @@ impl Controller {
                 settings_ink_light,
             ),
             // Slot 6 (L2): Active iOS 26/27 LiquidSlider crystal thumb (auto-pill: corner_radius = -1.0)
-            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
             // Slot 7 (L2): Active SegmentedChoice crystal sliding pill (auto-pill: corner_radius = -1.0)
-            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
             // Slot 8 (L2): Active interactive button press clarity lens (inherits exact Slint border-radius)
-            make(0.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
-            // Slot 9 (L3+): Floating popovers / menus / dropdowns / tooltips / FAB / preview / toast (fixed 50%)
-            make(0.0, 36.0, SHADOW_ELEV_L3_POPOVER, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, popup_ink_light),
+            make(0.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
+            // Slot 9 (L3+): Floating popovers / menus / dropdowns / tooltips / FAB / preview / toast (v2.3.0 card 50%)
+            make(0.0, 36.0, SHADOW_ELEV_L3_POPOVER, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, popup_ink_light),
+            // Slot 10 (L2): CheckBox clear overhanging refractive glass cap (inherits cap border-radius)
+            make(0.0, 10.0, 1.15, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.24, 0.85, 0.05, 0, 0, work_ink_light),
         ];
         set_liquid_glass_surfaces(&slots);
 
@@ -2105,6 +2119,9 @@ mod tests {
         // Dedicated Slot 9 (L3+ Popovers / ContextMenu / ToolHint / Toast): independent polarities
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x49, 1), Some((9, Some(false))));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC9, 1), Some((9, Some(true))));
+        // Dedicated Slot 10 (L2 CheckBox overhanging clear glass cap): independent polarities
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x4A, 1), Some((10, Some(false))));
+        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xCA, 1), Some((10, Some(true))));
         // Legacy sentinels without override bit fall back to slot spec
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x00, 1), Some((0, None)));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x02, 1), Some((2, None)));

@@ -14,11 +14,15 @@ export component LiquidSlider inherits Rectangle {
     background:transparent;forward-focus:keys;
 
     property <bool> dragging:false;
+    property <float> start-value:0;
     property <float> raw-fraction:max(0,min(1,(root.value - root.minimum)/max(0.001,root.maximum - root.minimum)));
     property <float> visual-fraction:root.raw-fraction;
     animate visual-fraction {duration:AppColors.motion&&!root.dragging?190ms:0ms;easing:cubic-bezier(0.25,0.88,0.32,1);}
 
-    property <float> thumb-morph:AppColors.motion&&root.enabled&&touch.pressed?1.0:0.0;
+    // Liquid Glass UI v2.3.0: thumb expands into a crystal refractive lens both while held
+    // AND while gliding across the track after a click (`travelling`), settling cleanly at rest.
+    property <bool> travelling:abs(root.visual-fraction - root.raw-fraction)>0.035;
+    property <float> thumb-morph:AppColors.motion&&root.enabled&&(touch.pressed||root.travelling)?1.0:0.0;
     animate thumb-morph {duration:AppColors.motion?(touch.pressed?135ms:245ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
     property <length> track-pad:23px;
@@ -76,6 +80,15 @@ export component LiquidSlider inherits Rectangle {
         opacity:root.gpu-thumb?clamp(1.0 - root.thumb-morph,0.0,1.0):1.0;
     }
 
+    // Keyboard focus contour following the capsule thumb.
+    if keys.has-focus&&root.enabled:Rectangle {
+        x:root.thumb-cx - root.thumb-w/2 - 3px;
+        y:(parent.height - root.thumb-h)/2 - 3px;
+        width:root.thumb-w + 6px;height:root.thumb-h + 6px;
+        border-radius:min(self.width,self.height)/2;
+        border-width:2px;border-color:AppColors.accent;background:transparent;
+    }
+
     // Slot 6: Active swollen crystal-clear Liquid Glass thumb refracting the track junction!
     if root.gpu-thumb&&root.thumb-morph>0.005:Rectangle {
         x:root.thumb-cx - root.thumb-w/2;
@@ -97,8 +110,9 @@ export component LiquidSlider inherits Rectangle {
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
             if event.button==PointerEventButton.left{
-                if event.kind==PointerEventKind.down{keys.focus();root.dragging=false;root.position(self.mouse-x);}
-                if event.kind==PointerEventKind.up||event.kind==PointerEventKind.cancel{root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
+                if event.kind==PointerEventKind.down{keys.focus();root.start-value=root.value;root.dragging=false;root.position(self.mouse-x);}
+                if event.kind==PointerEventKind.up{root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
+                if event.kind==PointerEventKind.cancel{root.dragging=false;root.set-value(root.start-value);}
             }
         }
         moved=>{if self.pressed{root.dragging=true;root.position(self.mouse-x);}}

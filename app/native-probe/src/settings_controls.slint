@@ -42,7 +42,10 @@ export component SegmentedChoice inherits Rectangle {
     property <length> pill-cx:root.target-cx;
     animate pill-cx {duration:AppColors.motion&&!root.dragging?330ms:0ms;easing:cubic-bezier(0.30,0.78,0.22,1);}
 
-    property <float> morph:AppColors.motion&&root.enabled&&root.holding?1.0:0.0;
+    // Liquid Glass UI v2.3.0: activate crystal droplet both while held AND while travelling
+    // across segments on click (`travelling`), settling cleanly into the resting inset pill.
+    property <bool> travelling:abs(root.pill-cx - root.target-cx)>3px;
+    property <float> morph:AppColors.motion&&root.enabled&&(root.holding||root.travelling)?1.0:0.0;
     animate morph {duration:AppColors.motion?(root.holding?145ms:310ms):0ms;easing:root.holding?cubic-bezier(0.22,1.18,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
     property <length> pill-w:root.segment + 12px * root.morph;
@@ -72,9 +75,10 @@ export component SegmentedChoice inherits Rectangle {
     // Single unified centered label layer ALWAYS behind the Slot 7 crystal bubble!
     for label[index] in root.model:item:=Rectangle {
         x:root.seg-pad + index*root.segment;y:0px;width:root.segment;height:parent.height;
-        background:transparent;border-width:0px;
+        background:transparent;border-width:keys.has-focus?2px:0px;border-color:AppColors.accent;
+        border-radius:min(self.width,self.height)/2;
         Text {
-            x:2px;y:0px;width:parent.width - 4px;height:parent.height;
+            x:6px;y:AppColors.macos?0px:-0.5px;width:parent.width - 12px;height:parent.height;
             text:label;font-size:12px;
             font-weight:index==root.visual-index?AppColors.medium-weight:AppColors.body-weight;
             color:index==root.visual-index?AppColors.ink:AppColors.muted;
@@ -103,11 +107,14 @@ export component SegmentedChoice inherits Rectangle {
                     root.holding=true;
                     root.dragging=false;
                     root.hold-cx=root.clamp-cx(self.mouse-x);
-                } else if event.kind==PointerEventKind.up||event.kind==PointerEventKind.cancel{
+                } else if event.kind==PointerEventKind.up{
                     let idx=root.x-to-idx(self.mouse-x);
                     root.holding=false;
                     root.dragging=false;
                     if idx!=root.current-index{root.selected(idx);}
+                } else if event.kind==PointerEventKind.cancel{
+                    root.holding=false;
+                    root.dragging=false;
                 }
             }
         }

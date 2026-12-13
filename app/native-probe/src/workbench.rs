@@ -1482,7 +1482,7 @@ mod round13_tests {
         glass_model::Rect,
         liquid_physics::{
             sample_overlay_luma_color, sample_overlay_luma_rgba, sample_surface_luma_color,
-            AdaptiveInkState,
+            sample_surface_luma_rgba, AdaptiveInkState,
         },
     };
 
@@ -1614,13 +1614,47 @@ mod round13_tests {
                 rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }
-        // Dark-tinted 50% glass over a split top-black / bottom-white wallpaper at 0% main glass,
-        // and Light-tinted 50% glass over a split top-black / bottom-white wallpaper:
-        let dark_tint = [28u8, 32, 38];
+        let light_tint = [248u8, 251, 255];
+        let dark_tint = [27u8, 30, 36];
         let win = (1200.0_f32, 800.0_f32);
         let crop = [0.0, 0.0, 1.0, 1.0];
         let top_preview = Rect { x: 860.0, y: 120.0, width: 300.0, height: 84.0 };
         let bottom_btn = Rect { x: 1158.0, y: 690.0, width: 34.0, height: 34.0 };
+
+        // 1) Independent per-region sampling on clear 0% glass over top-black / bottom-white split
+        //    must produce opposite polarities (top -> light ink, bottom -> charcoal ink).
+        let (top_surf_m, top_surf_bf) = sample_surface_luma_rgba(
+            &rgba,
+            (w, h),
+            crop,
+            win,
+            top_preview,
+            light_tint,
+            0.0,
+            0.0,
+        );
+        let (bot_surf_m, bot_surf_bf) = sample_surface_luma_rgba(
+            &rgba,
+            (w, h),
+            crop,
+            win,
+            bottom_btn,
+            light_tint,
+            0.0,
+            0.0,
+        );
+        assert!(
+            AdaptiveInkState::new(false).update(top_surf_m, top_surf_bf, true, now),
+            "top region over black half must use light ink"
+        );
+        assert!(
+            !AdaptiveInkState::new(false).update(bot_surf_m, bot_surf_bf, true, now),
+            "bottom region over white half must use dark ink"
+        );
+
+        // 2) v2.3.0 fixed 50% card overlays (`0.5849` dark #252931): both rects still sample
+        //    strictly independent region luminances (`bot_m > top_m * 4`), while the raised dark
+        //    card tint keeps dark-theme floating surfaces authentically smoked obsidian (white ink).
         let (top_m, top_bf) = sample_overlay_luma_rgba(
             &rgba,
             (w, h),
@@ -1645,10 +1679,18 @@ mod round13_tests {
             0.0,
             false,
         );
-        let preview_on_dark = AdaptiveInkState::new(false).update(top_m, top_bf, true, now);
-        let scroll_btn_on_dark = AdaptiveInkState::new(false).update(bot_m, bot_bf, true, now);
-        assert!(preview_on_dark, "top preview over black half must use light ink");
-        assert!(!scroll_btn_on_dark, "bottom scroll button over white half must use dark ink");
+        assert!(
+            bot_m > top_m * 4.0,
+            "independent floating rects must sample distinct backdrop regions (top={top_m:.3}, bot={bot_m:.3})"
+        );
+        assert!(
+            AdaptiveInkState::new(false).update(top_m, top_bf, true, now),
+            "top dark card-50% preview over black half must use light ink"
+        );
+        assert!(
+            AdaptiveInkState::new(false).update(bot_m, bot_bf, true, now),
+            "bottom dark card-50% scroll button stays smoked obsidian with light ink"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import {SlimScrollView, SlimScrollbar} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {CapsuleMetrics} from "capsule_metrics.slint";
 import {ContextMenu} from "context_menu.slint";
 import {FormInput} from "form_input.slint";
 import {SelectBox} from "select_box.slint";
@@ -88,20 +89,23 @@ export struct AiFetchedModelItem {
 component AiPill inherits Rectangle {
     in property <string> text;
     in property <color> tone: AppColors.muted;
-    preferred-width: pill-label.preferred-width + 14px;
-    max-width: pill-label.preferred-width + 14px;
+    property <length> pad-x: CapsuleMetrics.pad-pure-text(self.height);
+    preferred-width: pill-label.preferred-width + root.pad-x * 2;
+    max-width: pill-label.preferred-width + root.pad-x * 2;
     height: 22px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 7px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     background: root.tone.with-alpha(0.12);
     pill-label:= Text {
-        x: 7px;
-        width: parent.width - 14px;
+        x: root.pad-x;
+        y: CapsuleMetrics.text-y-nudge;
+        width: max(0px, parent.width - root.pad-x * 2);
         height: parent.height;
         text: root.text;
         font-size: 11px;
         color: root.tone;
+        horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
@@ -2602,14 +2606,16 @@ component AiModelEffortPicker inherits Rectangle {
     pure callback tr(string, bool) -> string;
     callback select-model(int);
     callback set-effort(int);
+    callback opening();
 
     property <bool> popup-open: false;
+    property <bool> ext-select-open: SelectPopup.opened;
     property <float> star-phase: 0.0;
     property <int> effort-clamped: clamp(root.reasoning-effort, 0, 3);
-    property <color> effort-color: root.effort-clamped == 0 ? #4d93f8
-        : root.effort-clamped == 1 ? #6b7cf6
-        : root.effort-clamped == 2 ? #9366f7
-        : AppColors.dark ? #c084fc : #7c3aed;
+    property <color> effort-color: root.effort-clamped == 0 ? (AppColors.effective-dark ? #7dd3fc : #2563eb)
+        : root.effort-clamped == 1 ? (AppColors.effective-dark ? #a5b4fc : #4f46e5)
+        : root.effort-clamped == 2 ? (AppColors.effective-dark ? #c4b5fd : #7c3aed)
+        : AppColors.effective-dark ? #d8b4fe : #6d28d9;
     property <string> effort-label: root.effort-clamped == 0 ? root.tr("低", root.english)
         : root.effort-clamped == 1 ? root.tr("中", root.english)
         : root.effort-clamped == 2 ? root.tr("高", root.english)
@@ -2617,16 +2623,23 @@ component AiModelEffortPicker inherits Rectangle {
     property <length> list-height: min(176px, max(36px, root.model-options.length * 32px + 8px));
     property <length> popup-height: root.list-height + 1px + 84px + 12px;
     changed confirmation-open => {
-        if root.confirmation-open && root.popup-open {
+        if root.confirmation-open {
+            root.popup-open = false;
+            model-popup.close();
+        }
+    }
+    changed ext-select-open => {
+        if root.ext-select-open {
             root.popup-open = false;
             model-popup.close();
         }
     }
 
     height: 32px;
+    preferred-width: model-caption.preferred-width + CapsuleMetrics.pad-dot(self.height, 6px) + 6px + CapsuleMetrics.gap(self.height) * 2 + 11px + CapsuleMetrics.pad-icon(self.height, 11px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     border-width: 1px;
     border-color: root.popup-open ? AppColors.accent.with-alpha(0.55) : picker-touch.has-hover ? AppColors.accent.with-alpha(0.32) : AppColors.edge;
     background: !root.enabled ? AppColors.inset
@@ -2640,6 +2653,8 @@ component AiModelEffortPicker inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if root.enabled {
+            SelectPopup.opened = false;
+            root.opening();
             root.popup-open = true;
             model-popup.show();
         }
@@ -2658,11 +2673,11 @@ component AiModelEffortPicker inherits Rectangle {
     }
 
     HorizontalBox {
-        padding-left: 9px;
-        padding-right: 7px;
+        padding-left: CapsuleMetrics.pad-dot(root.height, 6px);
+        padding-right: CapsuleMetrics.pad-icon(root.height, 11px);
         padding-top: 0px;
         padding-bottom: 0px;
-        spacing: 5px;
+        spacing: CapsuleMetrics.gap(root.height);
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -2674,8 +2689,9 @@ component AiModelEffortPicker inherits Rectangle {
                 animate background { duration: AppColors.motion ? 180ms : 0ms; }
             }
         }
-        Text {
+        model-caption:= Text {
             horizontal-stretch: 1;
+            y: CapsuleMetrics.text-y-nudge;
             text: root.current-index >= 0 && root.current-index < root.model-options.length
                 ? root.model-options[root.current-index]
                 : root.tr("选择模型", root.english);
@@ -2701,6 +2717,8 @@ component AiModelEffortPicker inherits Rectangle {
     picker-touch:= TouchArea {
         enabled: root.enabled;
         clicked => {
+            SelectPopup.opened = false;
+            root.opening();
             root.popup-open = true;
             model-popup.show();
         }
@@ -2728,6 +2746,7 @@ component AiModelEffortPicker inherits Rectangle {
             focus-changed-event => {
                 if !self.has-focus {
                     root.popup-open = false;
+                    model-popup.close();
                 }
             }
             key-pressed(event) => {
@@ -2787,7 +2806,7 @@ component AiModelEffortPicker inherits Rectangle {
                                         width: 12px;
                                         height: 12px;
                                         source: @image-url("icons/check.svg");
-                                        colorize: AppColors.accent;
+                                        colorize: AppColors.effective-dark ? #93c5fd : AppColors.accent;
                                     }
                                 }
                             }
@@ -3388,7 +3407,7 @@ export component AiView inherits Rectangle {
                 Rectangle {
                     height: 36px;
                     vertical-stretch: 0;
-                    border-radius: 10px;
+                    border-radius: CapsuleMetrics.radius(self.width, self.height);
                     background: !root.enabled ? AppColors.inset
                         : new-chat-touch.pressed ? AppColors.accent.darker(1.2)
                         : new-chat-touch.has-hover ? AppColors.accent.darker(1.1)
@@ -3399,8 +3418,11 @@ export component AiView inherits Rectangle {
                     accessible-enabled: root.enabled;
                     accessible-action-default => { if root.enabled { root.new-session(); root.composer-focus-ticket += 1; } }
                     HorizontalBox {
-                        padding: 0px;
-                        spacing: 6px;
+                        padding-left: CapsuleMetrics.pad-icon(36px, 15px);
+                        padding-right: CapsuleMetrics.pad-text(36px);
+                        padding-top: 0px;
+                        padding-bottom: 0px;
+                        spacing: CapsuleMetrics.gap(36px);
                         alignment: center;
                         VerticalLayout {
                             alignment: center;
@@ -3413,6 +3435,7 @@ export component AiView inherits Rectangle {
                             }
                         }
                         Text {
+                            y: CapsuleMetrics.text-y-nudge;
                             text: root.tr("新建对话", root.english);
                             font-size: 12px;
                             font-weight: AppColors.bold-weight;
@@ -3592,7 +3615,7 @@ export component AiView inherits Rectangle {
                 Rectangle {
                     height: 36px;
                     vertical-stretch: 0;
-                    border-radius: 10px;
+                    border-radius: CapsuleMetrics.radius(self.width, self.height);
                     border-width: 1px;
                     border-color: api-cfg-touch.has-hover ? AppColors.accent.with-alpha(0.35) : AppColors.edge;
                     background: !root.enabled ? AppColors.inset
@@ -3606,11 +3629,11 @@ export component AiView inherits Rectangle {
                     accessible-enabled: root.enabled;
                     accessible-action-default => { if root.enabled { root.config-open = !root.config-open; } }
                     HorizontalBox {
-                        padding-left: 10px;
-                        padding-right: 10px;
+                        padding-left: CapsuleMetrics.pad-icon(36px, 15px);
+                        padding-right: CapsuleMetrics.pad-text(36px);
                         padding-top: 0px;
                         padding-bottom: 0px;
-                        spacing: 7px;
+                        spacing: CapsuleMetrics.gap(36px);
                         alignment: center;
                         VerticalLayout {
                             alignment: center;
@@ -3623,6 +3646,7 @@ export component AiView inherits Rectangle {
                             }
                         }
                         Text {
+                            y: CapsuleMetrics.text-y-nudge;
                             text: root.tr("API 与工作区", root.english);
                             font-size: 12px;
                             font-weight: AppColors.bold-weight;
@@ -4009,19 +4033,21 @@ export component AiView inherits Rectangle {
                             spacing: 6px;
                             height: 30px;
                             for att in root.attachments: Rectangle {
-                                preferred-width: att-inner.preferred-width + 16px;
+                                property <length> lead-pad: CapsuleMetrics.pad-icon(28px, 13px);
+                                property <length> trail-pad: 6px;
+                                preferred-width: att-inner.preferred-width + self.lead-pad + self.trail-pad;
                                 height: 28px;
                                 horizontal-stretch: 0;
-                                border-radius: 9px;
+                                border-radius: CapsuleMetrics.radius(self.width, self.height);
                                 border-width: 1px;
                                 border-color: AppColors.edge;
                                 background: AppColors.inset;
                                 att-inner:= HorizontalBox {
-                                    x: 8px;
-                                    width: parent.width - 16px;
+                                    x: parent.lead-pad;
+                                    width: max(0px, parent.width - parent.lead-pad - parent.trail-pad);
                                     height: parent.height;
                                     padding: 0px;
-                                    spacing: 6px;
+                                    spacing: CapsuleMetrics.gap(28px);
                                     VerticalLayout {
                                         alignment: center;
                                         horizontal-stretch: 0;
@@ -4033,12 +4059,14 @@ export component AiView inherits Rectangle {
                                         }
                                     }
                                     Text {
+                                        y: CapsuleMetrics.text-y-nudge;
                                         text: att.name;
                                         font-size: 11px;
                                         color: AppColors.ink;
                                         vertical-alignment: center;
                                     }
                                     if att.detail != "": Text {
+                                        y: CapsuleMetrics.text-y-nudge;
                                         text: att.detail;
                                         font-size: 10px;
                                         color: AppColors.muted;
@@ -4050,7 +4078,7 @@ export component AiView inherits Rectangle {
                                         Rectangle {
                                             width: 16px;
                                             height: 16px;
-                                            border-radius: 8px;
+                                            border-radius: CapsuleMetrics.concentric(14px, 6px);
                                             background: rm-att.has-hover ? AppColors.danger.with-alpha(0.16) : transparent;
                                             Image {
                                                 x: 3px;
@@ -4215,6 +4243,7 @@ export component AiView inherits Rectangle {
                                 if composer-dock.popup-open && composer-dock.attachments-menu {
                                     composer-dock.close-popup();
                                 } else {
+                                    SelectPopup.opened = false;
                                     composer-input.focus();
                                     composer-dock.open-popup([
                                         root.tr("上传文件或图片", root.english),
@@ -4228,7 +4257,7 @@ export component AiView inherits Rectangle {
                         AiModelEffortPicker {
                             english: root.english;
                             enabled: root.enabled && !root.streaming && root.model-options.length > 0;
-                            width: root.ultra-tight-bar ? (root.roomy-compact-bar ? 144px : 94px) : root.tight-bar ? 166px : 200px;
+                            width: root.ultra-tight-bar ? (root.roomy-compact-bar ? 144px : 94px) : root.tight-bar ? 166px : clamp(self.preferred-width, 200px, 280px);
                             model-options: root.model-options;
                             current-index: root.model-option-index;
                             confirmation-open: root.model-confirmation-open;
@@ -4236,6 +4265,7 @@ export component AiView inherits Rectangle {
                             tr(s, e) => { return root.tr(s, e); }
                             select-model(idx) => { root.select-model-option(idx); }
                             set-effort(lv) => { root.set-reasoning-effort(lv); }
+                            opening => { composer-dock.close-popup(); }
                         }
 
                         SelectBox {
@@ -4427,10 +4457,10 @@ export component AiView inherits Rectangle {
                         }
 
                         if !root.streaming && root.ultra-tight-bar: Rectangle {
-                            width: 34px;
+                            width: 32px;
                             height: 32px;
                             horizontal-stretch: 0;
-                            border-radius: 10px;
+                            border-radius: CapsuleMetrics.radius(self.width, self.height);
                             border-width: 1px;
                             border-color: AppColors.edge;
                             property <bool> can-send: root.enabled && (root.draft != "" || root.attachments.length > 0);
@@ -4439,7 +4469,7 @@ export component AiView inherits Rectangle {
                                 : compact-send-touch.has-hover ? AppColors.accent.darker(1.1)
                                 : AppColors.accent;
                             Image {
-                                x: 9px;
+                                x: 8px;
                                 y: 8px;
                                 width: 16px;
                                 height: 16px;

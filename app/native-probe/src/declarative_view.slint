@@ -1,6 +1,7 @@
 import {SlimScrollView} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {CapsuleMetrics} from "capsule_metrics.slint";
 import {CheckBox} from "check_box.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {FormInput as LineEdit} from "form_input.slint";
@@ -113,19 +114,22 @@ component DeclPill inherits Rectangle {
         : root.tone == 1 ? AppColors.accent-ink
         : root.tone == 3 ? AppColors.danger
         : AppColors.muted;
-    preferred-width: lbl.preferred-width + 16px;
+    property <length> pad-x: CapsuleMetrics.pad-pure-text(self.height);
+    preferred-width: lbl.preferred-width + root.pad-x * 2;
     height: 22px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 11px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     background: root.fg.with-alpha(0.12);
     lbl:= Text {
-        x: 8px;
-        width: parent.width - 16px;
+        x: root.pad-x;
+        y: CapsuleMetrics.text-y-nudge;
+        width: max(0px, parent.width - root.pad-x * 2);
         height: parent.height;
         text: root.text;
         font-size: 11px;
         color: root.fg;
+        horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
