@@ -71,17 +71,17 @@ export component LiquidSwitch inherits Rectangle {
         running:AppColors.motion&&root.sim-active;
         triggered=>{
             let target=root.holding?root.drag-pos:(root.checked?1.0:0.0);
-            let k=root.holding?540.0:360.0;
-            let d=root.holding?36.0:28.0;
+            let k=root.holding?620.0:480.0;
+            let d=root.holding?46.0:40.0;
             root.vel=root.vel+((target - root.pos)*k - root.vel*d)*0.016;
-            root.pos=clamp(root.pos + root.vel*0.016, -0.06, 1.06);
-            let want-s=1.0 + min(0.34, abs(root.vel)*0.065) + (root.holding?0.05:0.0);
-            root.stretch-vel=root.stretch-vel+((want-s - root.stretch-x)*340.0 - root.stretch-vel*15.5)*0.016;
-            root.stretch-x=clamp(root.stretch-x + root.stretch-vel*0.016, 0.82, 1.38);
+            root.pos=clamp(root.pos + root.vel*0.016, -0.01, 1.01);
+            let want-s=1.0 + min(0.07, abs(root.vel)*0.014);
+            root.stretch-vel=root.stretch-vel+((want-s - root.stretch-x)*440.0 - root.stretch-vel*38.0)*0.016;
+            root.stretch-x=clamp(root.stretch-x + root.stretch-vel*0.016, 0.96, 1.08);
             if !root.holding {
-                root.rubber-x=root.rubber-x*0.72;
+                root.rubber-x=root.rubber-x*0.65;
                 if abs(root.rubber-x)<0.05 { root.rubber-x=0.0; }
-                if abs(root.pos - target)<0.002&&abs(root.vel)<0.02&&abs(root.stretch-x - 1.0)<0.004&&abs(root.stretch-vel)<0.04&&abs(root.rubber-x)<0.05 {
+                if abs(root.pos - target)<0.002&&abs(root.vel)<0.02&&abs(root.stretch-x - 1.0)<0.003&&abs(root.stretch-vel)<0.04&&abs(root.rubber-x)<0.05 {
                     root.pos=target;
                     root.vel=0.0;
                     root.stretch-x=1.0;
@@ -95,20 +95,20 @@ export component LiquidSwitch inherits Rectangle {
 
     property <float> visual-pos:AppColors.motion?root.pos:(root.checked?1.0:0.0);
     property <float> eff-sx:AppColors.motion?root.stretch-x:1.0;
-    property <float> eff-sy:1.0/sqrt(max(0.74,root.eff-sx));
-    property <bool> travelling:AppColors.motion&&(abs(root.pos - (root.checked?1.0:0.0))>0.04||abs(root.vel)>0.28);
+    property <float> eff-sy:1.0/sqrt(max(0.92,root.eff-sx));
+    property <bool> travelling:AppColors.motion&&(abs(root.pos - (root.checked?1.0:0.0))>0.06||abs(root.vel)>0.45);
     property <float> knob-morph:AppColors.motion&&root.enabled&&(root.holding||root.travelling)?1.0:0.0;
-    animate knob-morph {duration:AppColors.motion?(root.holding?105ms:145ms):0ms;easing:root.holding?cubic-bezier(0.22,1.25,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
+    animate knob-morph {duration:AppColors.motion?(root.holding?90ms:130ms):0ms;easing:cubic-bezier(0.25,0.92,0.32,1);}
 
     property <length> sw-w:54px;
     property <length> sw-h:28px;
     property <length> sw-x:root.text==""?(root.width - root.sw-w)/2:(root.width - root.sw-w);
     property <length> sw-y:(root.height - root.sw-h)/2;
-    property <length> knob-w:(32px + 12px * root.knob-morph) * root.eff-sx;
-    property <length> knob-h:(22px + 8px * root.knob-morph) * root.eff-sy;
+    property <length> knob-w:(32px + 5px * root.knob-morph) * root.eff-sx;
+    property <length> knob-h:(22px + 3px * root.knob-morph) * root.eff-sy;
     property <length> travel-min:root.sw-x + 3px + 16px;
     property <length> travel-max:root.sw-x + root.sw-w - 3px - 16px;
-    property <length> knob-cx:root.travel-min + clamp(root.visual-pos, -0.06, 1.06) * (root.travel-max - root.travel-min) + root.rubber-x * 1px;
+    property <length> knob-cx:root.travel-min + clamp(root.visual-pos, -0.01, 1.01) * (root.travel-max - root.travel-min) + root.rubber-x * 1px;
     property <bool> gpu-knob:AppColors.inline-glass&&!AppColors.high-contrast&&root.enabled;
 
     function commit-toggle(next:bool){
@@ -221,10 +221,10 @@ export component LiquidSwitch inherits Rectangle {
                 let raw=(self.mouse-x - root.travel-min)/max(1px,root.travel-max - root.travel-min);
                 if abs(raw - (root.start-checked?1.0:0.0))>0.12 { root.dragging=true; }
                 root.drag-pos=clamp(raw, 0.0, 1.0);
-                // Smooth iOS rubber-band resistance beyond 0..1 track endpoints.
+                // Subtle tight iOS rubber-band resistance beyond 0..1 track endpoints.
                 let over=raw<0.0?raw:(raw>1.0?(raw - 1.0):0.0);
                 let sgn=over<0.0?-1.0:1.0;
-                root.rubber-x=over==0.0?0.0:sgn*(1.0 - 1.0/(abs(over)*1.8 + 1.0))*4.5;
+                root.rubber-x=over==0.0?0.0:sgn*(1.0 - 1.0/(abs(over)*2.2 + 1.0))*1.8;
                 if AppColors.motion { root.sim-active=true; }
             }
         }

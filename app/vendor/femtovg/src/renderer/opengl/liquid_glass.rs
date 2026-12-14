@@ -79,6 +79,19 @@ void main() {
         sum += texture(source, clamp_uv(u + vec2(h.x, -h.y)));
         sum += texture(source, clamp_uv(u - vec2(h.x, -h.y)));
         pixel = sum * 0.125;
+    } else if (mode == 2) {
+        // Exact 9-tap separable 2D binomial Gaussian ([1,2,1] x [1,2,1] / 16):
+        // isotropic bell curve with strong center peak (zero hollow-ring or Orton double-vision!).
+        vec4 sum = texture(source, clamp_uv(u)) * 4.0;
+        sum += (texture(source, clamp_uv(u + vec2(-h.x, 0.0)))
+              + texture(source, clamp_uv(u + vec2( h.x, 0.0)))
+              + texture(source, clamp_uv(u + vec2(0.0, -h.y)))
+              + texture(source, clamp_uv(u + vec2(0.0,  h.y)))) * 2.0;
+        sum += texture(source, clamp_uv(u + vec2(-h.x, -h.y)))
+             + texture(source, clamp_uv(u + vec2( h.x, -h.y)))
+             + texture(source, clamp_uv(u + vec2(-h.x,  h.y)))
+             + texture(source, clamp_uv(u + vec2( h.x,  h.y)));
+        pixel = sum * 0.0625;
     } else {
         vec4 sum = texture(source, clamp_uv(u + vec2(-h.x * 2.0, 0.0)));
         sum += texture(source, clamp_uv(u + vec2(-h.x, h.y))) * 2.0;
@@ -199,12 +212,18 @@ vec3 sampleDispersionTap(vec2 s_uv, float blur_mix) {
     return mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
 }
 
-// Perceptual single-curve optical frost mix (0% = 0.0 crystal clear, 19% = 0.49 airy frost,
-// 30% = 0.66 silky Apple frost, 50%+ = 0.86+ lush frost; UI popups/modals keep >= 0.86 frost).
+// Optical blur weight:
+// - Workbench wallpaper (`bg_kind == 0`) uses true progressive-radius `blurred` (continuous sigma
+//   from ~1.1px at 5% to ~6.7px at 100%), so hand off cleanly to 100% pure `blurred` by 10%
+//   opacity -> completely eliminates sharp+blur Orton double-vision / halo AND halves iGPU fetches!
+// - Raised UI popups/modals (`bg_kind >= 1`) preserve >= 0.84 frosted guardrail.
 float computeBlurMix(float amount, int bg_kind) {
+    if (bg_kind == 0) {
+        return smoothstep(0.0, 0.10, amount) * 0.92;
+    }
     float p_b = (amount > 0.0001) ? pow(amount, 0.72) : 0.0;
     float base_blur = smoothstep(0.0, 0.62, p_b) * 0.92;
-    float ui_guardrail = (bg_kind == 1) ? 0.86 : ((bg_kind == 2) ? 0.84 : 0.0);
+    float ui_guardrail = (bg_kind == 1) ? 0.86 : 0.84;
     return max(base_blur, ui_guardrail);
 }
 
@@ -259,20 +278,20 @@ vec3 applyGlassDomeLighting(vec3 col, vec2 p, vec2 hs, float a, float dark_f, in
     vec2 np = clamp(p / max(hs, vec2(1.0)), vec2(-1.0), vec2(1.0));
     float dome_sky = smoothstep(-0.85, 0.95, -np.y * 0.78 - np.x * 0.32);
     float dome_center = clamp(1.0 - dot(np, np) * 0.28, 0.0, 1.0);
-    float base_lift = (card_mode != 0) ? mix(0.055, 0.048, dark_f) : mix(0.040, 0.034, dark_f);
+    float base_lift = (card_mode != 0) ? mix(0.055, 0.048, dark_f) : mix(0.024, 0.022, dark_f);
     col += mix(vec3(1.0), vec3(0.78, 0.90, 1.0), dark_f)
         * (dome_sky * dome_center * base_lift * (1.0 - cm * 0.35));
 
     // Directional 3D volumetric glass dome curvature: subtle top-left sky catch & gentle lower-right depth.
     float relief = ((card_mode != 0)
         ? mix(0.65, 1.0, smoothstep(0.04, 0.45, a))
-        : (0.30 + 0.36 * smoothstep(0.04, 0.75, a))) * (1.0 - cm * 0.55);
+        : (0.28 + 0.32 * smoothstep(0.04, 0.75, a))) * (1.0 - cm * 0.55);
     vec2 tilt = np * (0.35 + 0.65 * np * np);
     vec3 n = normalize(vec3(tilt, 1.0));
     float light = dot(n.xy, vec2(-0.52, -0.85));
     float sky = pow(max(dot(n, normalize(vec3(-0.42, -0.78, 1.0))), 0.0), 9.0);
-    col *= 1.0 - relief * max(-light, 0.0) * ((card_mode != 0) ? 0.065 : 0.055);
-    col = mix(col, vec3(1.0), relief * sky * mix((card_mode != 0) ? 0.20 : 0.12, (card_mode != 0) ? 0.11 : 0.06, dark_f));
+    col *= 1.0 - relief * max(-light, 0.0) * ((card_mode != 0) ? 0.065 : 0.050);
+    col = mix(col, vec3(1.0), relief * sky * mix((card_mode != 0) ? 0.20 : 0.055, (card_mode != 0) ? 0.11 : 0.045, dark_f));
     return col;
 }
 
@@ -534,7 +553,7 @@ void main() {
         // Smooth radial lens pull so cards, modals & panels show unmistakable continuous edge
         // curvature without pinching dark wallpaper contours or creating an interior crease.
         float rr_pull = pow(u, mix(3.2, 2.5, pillness)) * ((quality == 2) ? 1.0 : 0.65);
-        float pull_cap = (backdrop_kind == 2) ? min(bevel * 0.50, 17.0) : ((is_card != 0) ? min(bevel * 0.36, 12.0) : min(bevel * 0.26, 9.0));
+        float pull_cap = (backdrop_kind == 2) ? min(bevel * 0.50, 17.0) : ((is_card != 0) ? min(bevel * 0.36, 12.0) : min(bevel * 0.18, 6.5));
         vec2 radial_pull = -grad * (rr_pull * pull_cap * settle_att);
         refract_px += radial_pull;
 
@@ -556,12 +575,13 @@ void main() {
         // - Sharp UI menus (`backdrop_kind == 1`, SelectPopup/ContextMenu): frosted Kawase bevel (zero text smear!).
         // - Pre-softened L4 modals (`backdrop_kind == 2`, Settings/Dialogs): clear curved optical bevel so
         //   soft-focus beams & contours visibly hook, refract, and rainbow-disperse around the 24px rim!
-        // - Workbench wallpaper panels (`backdrop_kind == 0`): gently sharpened rim for clean contour bend.
+        // - Workbench wallpaper panels (`backdrop_kind == 0`): matched progressive single-radius blur_mix
+        //   (zero sharp+blur Orton halo and zero unsharp-mask ringing on high-contrast curved edges!).
         float edge_blur = (backdrop_kind == 1)
             ? mix(blur_mix, blur_mix * 0.60, smoothstep(0.28, 0.98, u))
             : ((backdrop_kind == 2)
                 ? blur_mix * (1.0 - smoothstep(0.14, 0.94, u) * 0.93)
-                : blur_mix * (1.0 - smoothstep(0.26, 0.98, u) * 0.42));
+                : blur_mix);
         vec3 g_ref = sampleBackdrop(sample_uv, edge_blur, u);
 
         if (u > 0.18) {
@@ -585,7 +605,7 @@ void main() {
                 ? max(edge_blur, 0.62)
                 : ((backdrop_kind == 2)
                     ? max(edge_blur * 0.60, 0.14)
-                    : max(edge_blur * 0.68, 0.24));
+                    : edge_blur);
             float r_ch = sampleDispersionTap(sample_uv + d_uv, disp_blur).r;
             float b_ch = sampleDispersionTap(sample_uv - d_uv, disp_blur).b;
             disp_delta = clamp(vec3(r_ch - g_ref.r, 0.0, b_ch - g_ref.b), vec3(-0.30), vec3(0.30));
@@ -611,7 +631,11 @@ void main() {
     // Preserves vivid edge bending & rainbow caustics across 0%..100% with zero ring on solid backgrounds.
     if (quality >= 1) {
         float bevel_env = smoothstep(0.16, 0.96, u) * settle_att;
-        float carry_scale = (backdrop_kind == 2) ? 0.78 : ((quality == 2) ? 0.56 : 0.34);
+        float carry_scale = (backdrop_kind == 2)
+            ? 0.78
+            : ((backdrop_kind == 1)
+                ? ((quality == 2) ? 0.42 : 0.28)
+                : ((quality == 2) ? 0.22 : 0.16));
         float carry_extra = tint_mix * carry_scale;
         float prism_w = mix(1.0, (quality == 2) ? 0.88 : 0.55, tint_mix);
         color += refract_delta * (carry_extra * bevel_env);
@@ -819,8 +843,9 @@ struct CachedBackdrop {
     source_alloc: (u32, u32),
     blur_tex: <glow::Context as HasContext>::Texture,
     blur_alloc: (u32, u32),
-    // (cache_key, cap_x0, gl_cap_y0, cap_w, cap_h, quality, has_blur)
-    valid_key: Option<(u64, i32, i32, u32, u32, i32, bool)>,
+    // (cache_key, cap_x0, gl_cap_y0, cap_w, cap_h, quality, blur_key)
+    // blur_key: 0 = unblurred, 1..=101 = workbench progressive opacity %, 200 = overlay blur.
+    valid_key: Option<(u64, i32, i32, u32, u32, i32, u8)>,
     blur_valid: (u32, u32),
 }
 
@@ -1658,6 +1683,14 @@ impl LiquidGlassEngine {
             && spec.quality > 0
             && (eff_opacity > 0.005 || spec.backdrop_kind >= 1)
             && cm < 0.96;
+        let blur_key: u8 = if !need_blur {
+            0
+        } else if spec.backdrop_kind >= 1 {
+            200
+        } else {
+            1 + (eff_opacity.clamp(0.0, 1.0) * 100.0).round() as u8
+        };
+        let wp_shallow_blur = spec.backdrop_kind == 0 && eff_opacity <= 0.45;
 
         // Persistent caches (Slot 1 wallpaper, Slot 2 Settings overlay) read directly from `read_fbo`
         // (parent/screen target even during opacity fade-in!), avoiding 20x redundant blits & blurs!
@@ -1759,7 +1792,7 @@ impl LiquidGlassEngine {
                 && (!need_blur
                     || matches!(
                         cache_ref.valid_key,
-                        Some((_, _, _, _, _, q, true)) if q == spec.quality
+                        Some((_, _, _, _, _, q, bk)) if q == spec.quality && bk == blur_key
                     ));
 
             if exact_blur_match {
@@ -1854,7 +1887,7 @@ impl LiquidGlassEngine {
                         safe_alloc,
                     )
                 } else if need_blur {
-                    let out_dim = if spec.quality == 2 { d1 } else { d2 };
+                    let out_dim = if spec.quality == 2 || wp_shallow_blur { d1 } else { d2 };
                     if out_dim.0 > cache.blur_alloc.0 || out_dim.1 > cache.blur_alloc.1 {
                         let aw = round_up_64(out_dim.0.max(cache.blur_alloc.0));
                         let ah = round_up_64(out_dim.1.max(cache.blur_alloc.1));
@@ -1876,62 +1909,173 @@ impl LiquidGlassEngine {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let is_ui_card = spec.backdrop_kind >= 1 && spec.surface_mode != 0;
-                    let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                        (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
+                    let stride_s = (0.5 * (cap_w as f32 / d1.0.max(1) as f32)).max(0.75);
+                    if spec.backdrop_kind == 0 {
+                        // True progressive-radius single optical blur for workbench wallpaper:
+                        // - 1%..45% (`wp_shallow_blur`): tight half-res `d1` 9-tap Gaussian (NO 1/4-res
+                        //   giant halo; ~2.1px clean optical frost at 30%, ZERO Orton double-vision!).
+                        // - 45%..100%: C0-continuous 3-pass `d1 -> d2 -> d1` ramp (~2.7px -> ~6.7px).
+                        if wp_shallow_blur {
+                            let t = (eff_opacity / 0.45).clamp(0.0, 1.0);
+                            if spec.quality == 2 {
+                                let k1 = (0.45 + 0.80 * t) * stride_s;
+                                let k2 = 0.15 + 1.35 * t;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    cache.source_tex,
+                                    (cap_w, cap_h),
+                                    cache.source_alloc,
+                                    self.blur_down1,
+                                    d1,
+                                    0,
+                                    k1,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down1,
+                                    d1,
+                                    self.blur_d1_alloc,
+                                    cache.blur_tex,
+                                    d1,
+                                    2,
+                                    k2,
+                                );
+                                self.stats.frame_blur_passes += 2;
+                                self.stats.total_blur_passes += 2;
+                            } else {
+                                let k1_bal = (0.50 + 0.95 * t) * stride_s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    cache.source_tex,
+                                    (cap_w, cap_h),
+                                    cache.source_alloc,
+                                    cache.blur_tex,
+                                    d1,
+                                    2,
+                                    k1_bal,
+                                );
+                                self.stats.frame_blur_passes += 1;
+                                self.stats.total_blur_passes += 1;
+                            }
+                        } else {
+                            let s = ((eff_opacity - 0.45) / 0.55).clamp(0.0, 1.0);
+                            if spec.quality == 2 {
+                                let k_d1 = (1.25 + 0.35 * s) * stride_s;
+                                let k_d2 = 0.48 + 1.12 * s;
+                                let k_u1 = 0.60 + 1.45 * s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    cache.source_tex,
+                                    (cap_w, cap_h),
+                                    cache.source_alloc,
+                                    self.blur_down1,
+                                    d1,
+                                    0,
+                                    k_d1,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down1,
+                                    d1,
+                                    self.blur_d1_alloc,
+                                    self.blur_down2,
+                                    d2,
+                                    0,
+                                    k_d2,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down2,
+                                    d2,
+                                    self.blur_d2_alloc,
+                                    cache.blur_tex,
+                                    d1,
+                                    2,
+                                    k_u1,
+                                );
+                                self.stats.frame_blur_passes += 3;
+                                self.stats.total_blur_passes += 3;
+                            } else {
+                                let k_bal = (0.95 + 0.95 * s) * stride_s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    cache.source_tex,
+                                    (cap_w, cap_h),
+                                    cache.source_alloc,
+                                    cache.blur_tex,
+                                    d2,
+                                    2,
+                                    k_bal,
+                                );
+                                self.stats.frame_blur_passes += 1;
+                                self.stats.total_blur_passes += 1;
+                            }
+                        }
                     } else {
-                        (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
-                    };
-                    if spec.quality == 2 {
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            cache.source_tex,
-                            (cap_w, cap_h),
-                            cache.source_alloc,
-                            self.blur_down1,
-                            d1,
-                            0,
-                            k_d1,
-                        );
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.blur_down1,
-                            d1,
-                            self.blur_d1_alloc,
-                            self.blur_down2,
-                            d2,
-                            0,
-                            k_d2,
-                        );
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.blur_down2,
-                            d2,
-                            self.blur_d2_alloc,
-                            cache.blur_tex,
-                            d1,
-                            1,
-                            k_u1,
-                        );
-                        self.stats.frame_blur_passes += 3;
-                        self.stats.total_blur_passes += 3;
-                    } else {
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            cache.source_tex,
-                            (cap_w, cap_h),
-                            cache.source_alloc,
-                            cache.blur_tex,
-                            d2,
-                            0,
-                            k_bal,
-                        );
-                        self.stats.frame_blur_passes += 1;
-                        self.stats.total_blur_passes += 1;
+                        let is_ui_card = spec.surface_mode != 0;
+                        let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
+                            (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
+                        } else {
+                            (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
+                        };
+                        if spec.quality == 2 {
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                cache.source_tex,
+                                (cap_w, cap_h),
+                                cache.source_alloc,
+                                self.blur_down1,
+                                d1,
+                                0,
+                                k_d1,
+                            );
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.blur_down1,
+                                d1,
+                                self.blur_d1_alloc,
+                                self.blur_down2,
+                                d2,
+                                0,
+                                k_d2,
+                            );
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.blur_down2,
+                                d2,
+                                self.blur_d2_alloc,
+                                cache.blur_tex,
+                                d1,
+                                1,
+                                k_u1,
+                            );
+                            self.stats.frame_blur_passes += 3;
+                            self.stats.total_blur_passes += 3;
+                        } else {
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                cache.source_tex,
+                                (cap_w, cap_h),
+                                cache.source_alloc,
+                                cache.blur_tex,
+                                d2,
+                                0,
+                                k_bal,
+                            );
+                            self.stats.frame_blur_passes += 1;
+                            self.stats.total_blur_passes += 1;
+                        }
                     }
                     cache.blur_valid = out_dim;
                     cache.valid_key = Some((
@@ -1941,7 +2085,7 @@ impl LiquidGlassEngine {
                         cap_w,
                         cap_h,
                         spec.quality,
-                        true,
+                        blur_key,
                     ));
                     (
                         cache.source_tex,
@@ -1958,7 +2102,7 @@ impl LiquidGlassEngine {
                         cap_w,
                         cap_h,
                         spec.quality,
-                        false,
+                        0,
                     ));
                     (
                         cache.source_tex,
@@ -2015,69 +2159,180 @@ impl LiquidGlassEngine {
                     safe_alloc,
                 )
             } else {
-                // 2. Local sub-rect Dual-Kawase blur pyramid (only when this surface needs blur!).
+                // 2. Local sub-rect blur pyramid (only when this surface needs blur!).
                 let (bt, bv, ba) = if need_blur {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let is_ui_card = spec.backdrop_kind >= 1 && spec.surface_mode != 0;
-                    let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                        (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
+                    let stride_s = (0.5 * (cap_w as f32 / d1.0.max(1) as f32)).max(0.75);
+                    if spec.backdrop_kind == 0 {
+                        if wp_shallow_blur {
+                            let t = (eff_opacity / 0.45).clamp(0.0, 1.0);
+                            if spec.quality == 2 {
+                                let k1 = (0.45 + 0.80 * t) * stride_s;
+                                let k2 = 0.15 + 1.35 * t;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.capture_tex,
+                                    (cap_w, cap_h),
+                                    self.capture_alloc,
+                                    self.blur_down1,
+                                    d1,
+                                    0,
+                                    k1,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down1,
+                                    d1,
+                                    self.blur_d1_alloc,
+                                    self.blur_up1,
+                                    d1,
+                                    2,
+                                    k2,
+                                );
+                                self.stats.frame_blur_passes += 2;
+                                self.stats.total_blur_passes += 2;
+                                (self.blur_up1, d1, self.blur_up1_alloc)
+                            } else {
+                                let k1_bal = (0.50 + 0.95 * t) * stride_s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.capture_tex,
+                                    (cap_w, cap_h),
+                                    self.capture_alloc,
+                                    self.blur_down1,
+                                    d1,
+                                    2,
+                                    k1_bal,
+                                );
+                                self.stats.frame_blur_passes += 1;
+                                self.stats.total_blur_passes += 1;
+                                (self.blur_down1, d1, self.blur_d1_alloc)
+                            }
+                        } else {
+                            let s = ((eff_opacity - 0.45) / 0.55).clamp(0.0, 1.0);
+                            if spec.quality == 2 {
+                                let k_d1 = (1.25 + 0.35 * s) * stride_s;
+                                let k_d2 = 0.48 + 1.12 * s;
+                                let k_u1 = 0.60 + 1.45 * s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.capture_tex,
+                                    (cap_w, cap_h),
+                                    self.capture_alloc,
+                                    self.blur_down1,
+                                    d1,
+                                    0,
+                                    k_d1,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down1,
+                                    d1,
+                                    self.blur_d1_alloc,
+                                    self.blur_down2,
+                                    d2,
+                                    0,
+                                    k_d2,
+                                );
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.blur_down2,
+                                    d2,
+                                    self.blur_d2_alloc,
+                                    self.blur_up1,
+                                    d1,
+                                    2,
+                                    k_u1,
+                                );
+                                self.stats.frame_blur_passes += 3;
+                                self.stats.total_blur_passes += 3;
+                                (self.blur_up1, d1, self.blur_up1_alloc)
+                            } else {
+                                let k_bal = (0.95 + 0.95 * s) * stride_s;
+                                Self::run_blur_pass(
+                                    &self.gl,
+                                    &self.u_blur,
+                                    self.capture_tex,
+                                    (cap_w, cap_h),
+                                    self.capture_alloc,
+                                    self.blur_down2,
+                                    d2,
+                                    2,
+                                    k_bal,
+                                );
+                                self.stats.frame_blur_passes += 1;
+                                self.stats.total_blur_passes += 1;
+                                (self.blur_down2, d2, self.blur_d2_alloc)
+                            }
+                        }
                     } else {
-                        (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
-                    };
-                    if spec.quality == 2 {
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.capture_tex,
-                            (cap_w, cap_h),
-                            self.capture_alloc,
-                            self.blur_down1,
-                            d1,
-                            0,
-                            k_d1,
-                        );
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.blur_down1,
-                            d1,
-                            self.blur_d1_alloc,
-                            self.blur_down2,
-                            d2,
-                            0,
-                            k_d2,
-                        );
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.blur_down2,
-                            d2,
-                            self.blur_d2_alloc,
-                            self.blur_up1,
-                            d1,
-                            1,
-                            k_u1,
-                        );
-                        self.stats.frame_blur_passes += 3;
-                        self.stats.total_blur_passes += 3;
-                        (self.blur_up1, d1, self.blur_up1_alloc)
-                    } else {
-                        Self::run_blur_pass(
-                            &self.gl,
-                            &self.u_blur,
-                            self.capture_tex,
-                            (cap_w, cap_h),
-                            self.capture_alloc,
-                            self.blur_down2,
-                            d2,
-                            0,
-                            k_bal,
-                        );
-                        self.stats.frame_blur_passes += 1;
-                        self.stats.total_blur_passes += 1;
-                        (self.blur_down2, d2, self.blur_d2_alloc)
+                        let is_ui_card = spec.surface_mode != 0;
+                        let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
+                            (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
+                        } else {
+                            (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
+                        };
+                        if spec.quality == 2 {
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.capture_tex,
+                                (cap_w, cap_h),
+                                self.capture_alloc,
+                                self.blur_down1,
+                                d1,
+                                0,
+                                k_d1,
+                            );
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.blur_down1,
+                                d1,
+                                self.blur_d1_alloc,
+                                self.blur_down2,
+                                d2,
+                                0,
+                                k_d2,
+                            );
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.blur_down2,
+                                d2,
+                                self.blur_d2_alloc,
+                                self.blur_up1,
+                                d1,
+                                1,
+                                k_u1,
+                            );
+                            self.stats.frame_blur_passes += 3;
+                            self.stats.total_blur_passes += 3;
+                            (self.blur_up1, d1, self.blur_up1_alloc)
+                        } else {
+                            Self::run_blur_pass(
+                                &self.gl,
+                                &self.u_blur,
+                                self.capture_tex,
+                                (cap_w, cap_h),
+                                self.capture_alloc,
+                                self.blur_down2,
+                                d2,
+                                0,
+                                k_bal,
+                            );
+                            self.stats.frame_blur_passes += 1;
+                            self.stats.total_blur_passes += 1;
+                            (self.blur_down2, d2, self.blur_d2_alloc)
+                        }
                     }
                 } else {
                     (self.capture_tex, (cap_w, cap_h), self.capture_alloc)
