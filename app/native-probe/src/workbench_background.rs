@@ -178,6 +178,15 @@ impl Controller {
             let c = c.clone();
             move || c.sync()
         });
+        ui.on_bg_window_resized({
+            let c = c.clone();
+            move || {
+                if let Some(ui) = c.ui.upgrade() {
+                    let size = ui.window().size();
+                    c.sync_window_size(size.width, size.height);
+                }
+            }
+        });
         ui.on_bg_action({
             let c = c.clone();
             move |action| match action.as_str() {
@@ -812,6 +821,7 @@ impl Controller {
         self.last_window_size.set((width, height));
         let Some(ui) = self.ui.upgrade() else { return };
         let win_aspect = width as f64 / height as f64;
+        let mut changed = false;
         if let Some(c) = self.saved.borrow().as_ref() {
             if c.width > 0 && c.height > 0 {
                 let raw = self.saved_crop.get().unwrap_or(Crop {
@@ -823,6 +833,7 @@ impl Controller {
                 let adapted =
                     geometry::adapt_to_window(c.width as f64 / c.height as f64, win_aspect, raw);
                 set_saved_crop(&ui, adapted);
+                changed = true;
             }
         }
         if let Some(d) = self.draft.borrow_mut().as_mut() {
@@ -831,7 +842,13 @@ impl Controller {
                 d.ratio = win_aspect / src_aspect;
                 d.crop = geometry::adapt_to_window(src_aspect, win_aspect, d.crop);
                 set_crop(&ui, d.crop);
+                changed = true;
             }
+        }
+        if changed {
+            // Ensure Slint immediately re-evaluates Image `source-clip-*` and wallpaper GPU cache
+            // even on single-shot maximize/restore events triggered during BeforeRendering!
+            ui.window().request_redraw();
         }
     }
     pub fn flush(&self) {

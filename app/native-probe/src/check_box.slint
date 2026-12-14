@@ -21,8 +21,8 @@ export component CheckBox inherits Rectangle {
     property <bool> cap-gpu:AppColors.inline-glass&&!AppColors.high-contrast&&root.enabled&&(root.press-morph>0.01||touch.has-hover||(root.stroke-phase>0.01&&root.stroke-phase<0.99));
     property <length> cap-size:20px + 3.6px * root.press-morph;
 
-    // Keyboard focus contour following the squircle silhouette.
-    if keys.has-focus&&root.enabled:Rectangle {
+    // Keyboard focus contour following the squircle silhouette (:focus-visible).
+    if AppColors.keyboard-focus&&keys.has-focus&&root.enabled:Rectangle {
         x:root.well-x - 2.5px;y:root.well-y - 2.5px;width:23px;height:23px;
         border-radius:7.5px;border-width:2px;border-color:AppColors.accent;background:transparent;
     }
@@ -69,6 +69,6 @@ export component CheckBox inherits Rectangle {
     }
 
     caption:=Text {visible:root.text!="";x:26px;y:AppColors.macos?0px:-0.5px;width:parent.width - 26px;height:parent.height;text:root.text;font-size:13px;color:root.enabled?AppColors.ink:AppColors.muted.with-alpha(0.6);vertical-alignment:center;}
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.toggle();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled;mouse-cursor:MouseCursor.pointer;clicked=>{keys.focus();root.toggle();}}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.toggle();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled;mouse-cursor:MouseCursor.pointer;clicked=>{AppColors.keyboard-focus=false;root.toggle();}}
 }

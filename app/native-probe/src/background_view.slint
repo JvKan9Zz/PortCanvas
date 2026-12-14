@@ -6,21 +6,34 @@ export component BackgroundSettings inherits VerticalBox {
     in property <bool> english;in property <bool> enabled;in property <bool> busy;in property <bool> cancellable;
     in property <image> frame;in property <bool> has-frame;in property <color> color;
     in property <int> source-width;in property <int> source-height;
+    in property <float> window-aspect:1.5;
     in property <float> crop-x;in property <float> crop-y;in property <float> crop-width:1;in property <float> crop-height:1;
     in-out property <string> hex;in-out property <float> volume;
     in property <string> status;in property <string> error;
     pure callback tr(string,bool)->string;callback action(string);callback controls();callback picker-position(float,float);
     in property <int> focus-ticket;changed focus-ticket=>{color-trigger.focus();}
-    padding:0px;spacing:12px;
-    Text {text:root.tr("背景",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
-    Rectangle {height:78px;vertical-stretch:0;background:root.has-frame?transparent:root.color;border-radius:12px;border-width:1px;border-color:AppColors.effective-dark?rgba(255,255,255,0.14):AppColors.edge;clip:true;
-        if root.has-frame:Image {
-            property <int> cx: clamp(round(root.crop-x*root.source-width), 0, max(0, root.source-width - 1));
-            property <int> cy: clamp(round(root.crop-y*root.source-height), 0, max(0, root.source-height - 1));
-            source:root.frame;width:parent.width;height:parent.height;image-fit:cover;
-            source-clip-x:self.cx;source-clip-y:self.cy;
-            source-clip-width:clamp(round(root.crop-width*root.source-width), 1, max(1, root.source-width - self.cx));
-            source-clip-height:clamp(round(root.crop-height*root.source-height), 1, max(1, root.source-height - self.cy));
+    padding:0px;spacing:10px;
+    Text {text:root.tr("背景",root.english);font-size:17px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
+    // Window-proportioned full-composition preview box inside airy translucent glass frame (zero clipping!)
+    Rectangle {height:122px;vertical-stretch:0;background:root.has-frame?(AppColors.dark?rgba(255,255,255,0.06):rgba(255,255,255,0.28)):root.color;border-radius:14px;border-width:1px;border-color:AppColors.edge;clip:true;
+        if root.has-frame:Rectangle {
+            property <length> pad:6px;
+            property <length> avail-w:max(1px,parent.width - self.pad*2);
+            property <length> avail-h:max(1px,parent.height - self.pad*2);
+            property <length> box-w:min(self.avail-w, self.avail-h * root.window-aspect);
+            property <length> box-h:self.box-w / max(0.5, root.window-aspect);
+            x:(parent.width - self.box-w)/2;y:(parent.height - self.box-h)/2;
+            width:self.box-w;height:self.box-h;
+            border-radius:10px;clip:true;
+            border-width:1px;border-color:AppColors.dark?rgba(255,255,255,0.18):rgba(15,23,42,0.14);
+            Image {
+                property <int> cx: clamp(round(root.crop-x*root.source-width), 0, max(0, root.source-width - 1));
+                property <int> cy: clamp(round(root.crop-y*root.source-height), 0, max(0, root.source-height - 1));
+                source:root.frame;width:parent.width;height:parent.height;image-fit:cover;
+                source-clip-x:self.cx;source-clip-y:self.cy;
+                source-clip-width:clamp(round(root.crop-width*root.source-width), 1, max(1, root.source-width - self.cx));
+                source-clip-height:clamp(round(root.crop-height*root.source-height), 1, max(1, root.source-height - self.cy));
+            }
         }
     }
     HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
@@ -30,7 +43,7 @@ export component BackgroundSettings inherits VerticalBox {
             function open(){root.picker-position(self.absolute-position.x/1px,self.absolute-position.y/1px);root.action("picker");}
             forward-focus:color-focus;accessible-role:button;accessible-label:root.tr("背景颜色",root.english);accessible-action-default=>{self.open();}
             color-focus:=FocusScope {enabled:root.enabled&&!root.busy;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{color-trigger.open();return accept;}return reject;}}
-            TouchArea {enabled:root.enabled&&!root.busy;clicked=>{color-focus.focus();color-trigger.open();}}
+            TouchArea {enabled:root.enabled&&!root.busy;clicked=>{AppColors.keyboard-focus=false;color-trigger.open();}}
         }
         Rectangle {horizontal-stretch:1;background:transparent;}
         Button {text:root.tr("选择图片",root.english);enabled:root.enabled&&!root.busy;clicked=>{root.action("image");}}

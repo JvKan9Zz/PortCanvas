@@ -111,7 +111,7 @@ uniform float dpi_scale;          // Physical px per logical px
 uniform vec3 tint;                // Theme tint RGB
 uniform int quality;              // 0 = Perf, 1 = Balanced, 2 = Full
 uniform float opacity;            // 0.0 .. 1.0 raw controller value
-uniform int backdrop_kind;        // 0 = Wallpaper, 1 = LiveUI guardrail
+uniform int backdrop_kind;        // 0 = Wallpaper, 1 = LiveUI popup/menu, 2 = Pre-softened L4 modal
 uniform int is_card;              // 0 = workbench (full range), 1 = card/overlay (0..0.50 optical range)
 uniform int blur_valid_flag;      // 1 only when `blurred` holds a current valid blur texture
 uniform int ink_light;            // 1 = light/white foreground ink on this panel, 0 = dark charcoal ink
@@ -165,7 +165,7 @@ vec3 sampleBackdrop(vec2 s_uv, float blur_mix, float rim_u) {
     }
     vec3 sharp = texture(source, cu).rgb;
     vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-    float kw = smoothstep(0.02, 0.92, blur_mix);
+    float kw = clamp(blur_mix / 0.92, 0.0, 1.0);
     // Balanced tier (and Full tier once Kawase dominates at blur_mix >= 0.48) skips the 2 micro-taps
     // to slash fragment memory bandwidth on iGPUs while keeping C1-continuous blur progression!
     if (quality < 2 || blur_mix >= 0.48) {
@@ -188,15 +188,24 @@ vec3 sampleBackdrop(vec2 s_uv, float blur_mix, float rim_u) {
 
 vec3 sampleDispersionTap(vec2 s_uv, float blur_mix) {
     vec2 cu = clampCapUv(s_uv);
-    if (blur_mix <= 0.06) {
+    if (blur_mix <= 0.04) {
         return texture(source, cu).rgb;
     }
-    if (blur_mix >= 0.88) {
+    if (blur_mix >= 0.90) {
         return texture(blurred, capToBlurUv(cu)).rgb;
     }
     vec3 sharp = texture(source, cu).rgb;
     vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-    return mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
+    return mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
+}
+
+// Perceptual single-curve optical frost mix (0% = 0.0 crystal clear, 19% = 0.49 airy frost,
+// 30% = 0.66 silky Apple frost, 50%+ = 0.86+ lush frost; UI popups/modals keep >= 0.86 frost).
+float computeBlurMix(float amount, int bg_kind) {
+    float p_b = (amount > 0.0001) ? pow(amount, 0.72) : 0.0;
+    float base_blur = smoothstep(0.0, 0.62, p_b) * 0.92;
+    float ui_guardrail = (bg_kind == 1) ? 0.86 : ((bg_kind == 2) ? 0.84 : 0.0);
+    return max(base_blur, ui_guardrail);
 }
 
 vec3 boostSaturation(vec3 c, float sat) {
@@ -216,77 +225,55 @@ vec3 protectExtremeGlare(vec3 c, float strength) {
 
 // Liquid Glass UI v2.3.0 exact card vs workbench material curves (shared across Pre-SDF fast path,
 // flat interior fast path, and bevel path for strict zero-seam C0/C1 continuity).
+// - Workbench shells (`card_mode == 0`): crystal-luminous low-tint light glass (`0.16` at 30%) and
+//   smoked obsidian dark glass, NEVER chalky white fog.
+// - Raised cards / modals / menus (`card_mode != 0`): translucent luminous glass (`0.36` light /
+//   `0.60` dark at 50% overlay control — airy Glass-Lab-2.3 light tint + WCAG-safe dark obsidian).
 float computeTintMix(float a, float dark_f, int card_mode) {
     if (card_mode != 0) {
-        float anchor = (dark_f > 0.5) ? 0.62 : 0.58;
-        float end_t = (dark_f > 0.5) ? 0.92 : 0.91;
-        float slope_t = (end_t - anchor) / 0.70;
-        if (a >= 0.30) {
-            return anchor + (a - 0.30) * slope_t;
-        }
-        float f = a / 0.30;
-        return anchor * f + (anchor - 0.30 * slope_t) * f * (1.0 - f);
+        float t_norm = smoothstep(0.0, 1.0, clamp(a * 4.0, 0.0, 1.0));
+        return mix(0.36, 0.60, dark_f) * t_norm;
     }
     if (dark_f > 0.5) {
-        float p_dark = (a > 0.0001) ? pow(a, 1.12) : 0.0;
-        return min(0.06 + 0.74 * p_dark + 0.30 * a * (1.0 - a), 0.84);
+        float p_dark = (a > 0.0001) ? pow(a, 1.02) : 0.0;
+        return min(0.06 + 0.78 * p_dark + 0.34 * a * (1.0 - a), 0.86);
     }
-    float p_light = (a > 0.0001) ? pow(a, 1.25) : 0.0;
-    return 0.04 + 0.70 * p_light;
+    float p_light = (a > 0.0001) ? pow(a, 1.32) : 0.0;
+    return 0.03 + 0.64 * p_light;
 }
 
-// Luminous milk-glass saturation curve: keeps light frosted glass glowing warmly with underlying
-// colors instead of washing grey, while keeping dark smoked obsidian restrained and glare-guarded.
+// Luminous glass vibrancy curve (Glass-Lab-2.3): boosts underlying backdrop chroma so light glass
+// glows like real crystal optics instead of washing into flat grey fog.
 float computeRestSaturation(float amount, float dark_f, int card_mode) {
     if (dark_f > 0.5) {
-        return mix(1.12, 1.04, amount);
+        return mix(1.22, 1.12, amount);
     }
-    float peak = (card_mode != 0) ? 1.36 : 1.32;
-    return mix(1.14, peak, smoothstep(0.15, 0.75, amount));
+    float peak = (card_mode != 0) ? 1.54 : 1.50;
+    return mix(1.32, peak, smoothstep(0.05, 0.70, amount));
 }
 
-// Broad normalized-coordinate skylight on raised card overlays (independent of SDF depth,
-// so it adds organic face volume and crisp dark-mode lift without any inset frame or bevel seam).
-vec3 applyCardDomeLighting(vec3 col, vec2 p, vec2 hs, float dark_f, int card_mode) {
-    if (card_mode == 0) return col;
-    vec2 np = p / max(hs, vec2(1.0));
+// Broad normalized-coordinate skylight + 3D directional glass dome relief (Glass-Lab-2.3):
+// Strictly independent of SDF depth `d`, so Pre-SDF fast path, flat interior, and curved bevel
+// share identical volumetric shading with zero inner-frame seam!
+vec3 applyGlassDomeLighting(vec3 col, vec2 p, vec2 hs, float a, float dark_f, int card_mode, float cm) {
+    vec2 np = clamp(p / max(hs, vec2(1.0)), vec2(-1.0), vec2(1.0));
     float dome_sky = smoothstep(-0.85, 0.95, -np.y * 0.78 - np.x * 0.32);
     float dome_center = clamp(1.0 - dot(np, np) * 0.28, 0.0, 1.0);
-    return col + mix(vec3(1.0), vec3(0.78, 0.90, 1.0), dark_f)
-        * (dome_sky * dome_center * mix(0.038, 0.058, dark_f));
-}
+    float base_lift = (card_mode != 0) ? mix(0.055, 0.048, dark_f) : mix(0.040, 0.034, dark_f);
+    col += mix(vec3(1.0), vec3(0.78, 0.90, 1.0), dark_f)
+        * (dome_sky * dome_center * base_lift * (1.0 - cm * 0.35));
 
-// Per-pixel C1 soft-knee WCAG legibility veil on frosted workbench shells (`card_mode == 0`):
-// Uses polynomial smooth-max / smooth-min whose derivative lies in [0, 1] everywhere (non-decreasing,
-// zero luminance inversion on high-contrast wallpaper grid lines), leaves 0% crystal mode, active
-// droplets (`cm > 0`), and balanced wallpaper pixels 100% untouched, and smoothly shields extreme
-// dark corners (under charcoal ink) or blinding bright/yellow patches (under white ink).
-vec3 applyInkContrastGuard(vec3 col, float raw_op, float cm, int ink_l, int card_mode) {
-    if (card_mode != 0 || raw_op <= 0.08 || cm >= 0.15) return col;
-    float guard = smoothstep(0.08, 0.25, raw_op) * (1.0 - smoothstep(0.0, 0.15, cm));
-    const vec3 luma_w = vec3(0.2126, 0.7152, 0.0722);
-    float y = dot(col, luma_w);
-    if (ink_l == 0) {
-        const float floor_y = 0.57;
-        const float k = 0.14;
-        float h = max(1.0 - abs(y - floor_y) / k, 0.0);
-        float target_y = max(y, floor_y) + 0.25 * k * h * h;
-        if (target_y <= y) return col;
-        const vec3 light_veil = vec3(0.973, 0.984, 1.0);
-        float veil_y = dot(light_veil, luma_w);
-        float lift = clamp((target_y - y) / max(veil_y - y, 0.05), 0.0, 0.85) * guard;
-        return mix(col, light_veil, lift);
-    } else {
-        const float ceil_y = 0.36;
-        const float k = 0.14;
-        float h = max(1.0 - abs(y - ceil_y) / k, 0.0);
-        float target_y = min(y, ceil_y) - 0.25 * k * h * h;
-        if (target_y >= y) return col;
-        const vec3 dark_veil = vec3(0.106, 0.118, 0.141);
-        float veil_y = dot(dark_veil, luma_w);
-        float damp = clamp((y - target_y) / max(y - veil_y, 0.05), 0.0, 0.85) * guard;
-        return mix(col, dark_veil, damp);
-    }
+    // Directional 3D volumetric glass dome curvature: subtle top-left sky catch & gentle lower-right depth.
+    float relief = ((card_mode != 0)
+        ? mix(0.65, 1.0, smoothstep(0.04, 0.45, a))
+        : (0.30 + 0.36 * smoothstep(0.04, 0.75, a))) * (1.0 - cm * 0.55);
+    vec2 tilt = np * (0.35 + 0.65 * np * np);
+    vec3 n = normalize(vec3(tilt, 1.0));
+    float light = dot(n.xy, vec2(-0.52, -0.85));
+    float sky = pow(max(dot(n, normalize(vec3(-0.42, -0.78, 1.0))), 0.0), 9.0);
+    col *= 1.0 - relief * max(-light, 0.0) * ((card_mode != 0) ? 0.065 : 0.055);
+    col = mix(col, vec3(1.0), relief * sky * mix((card_mode != 0) ? 0.20 : 0.12, (card_mode != 0) ? 0.11 : 0.06, dark_f));
+    return col;
 }
 
 void main() {
@@ -297,23 +284,21 @@ void main() {
     float r = min(corner_radius, min_hs);
 
     float pillness = smoothstep(0.65, 0.98, r / max(min_hs, 1.0));
-    float max_bevel = mix(24.0, min_hs * 0.68, pillness);
-    float bevel = min(min_hs * 0.76, max(14.0, min(r * 1.15, max_bevel)));
+    float max_bevel = mix(36.0, min_hs * 0.78, pillness);
+    float bevel = min(min_hs * 0.82, max(20.0, min(r * 1.45, max_bevel)));
 
-    // Pre-SDF iGPU ULTRA-FAST PATH (~85% of panel pixels): strictly inside the flat interior
-    // (hs - abs(p) >= bevel + 1.5), alpha == 1.0, shadow == 0, and bevel == 0 — skips all
-    // transcendental pow() SDF evaluations, cutout tests, and bevel/Fresnel math completely!
+    // Pre-SDF iGPU ULTRA-FAST PATH: strictly inside the flat interior (hs - abs(p) >= bevel + 1.5),
+    // skips all transcendental pow() SDF evaluations, cutout tests, and bevel/Fresnel math while
+    // applying identical Glass-Lab-2.3 dome volume and vibrancy (100% seamless at depth == bevel!).
     if (fallback_mode == 0 && cutout_alpha <= 0.001 && clarity_morph <= 0.0001 && pillness < 0.05) {
         vec2 inset_d = hs - abs(p);
         if (inset_d.x >= bevel + 1.5 && inset_d.y >= bevel + 1.5) {
             float a = clamp(opacity, 0.0, 1.0) * ((is_card != 0) ? 0.50 : 1.0);
             float amount = a;
             float dark = 1.0 - step(0.5, dot(tint, vec3(0.2126, 0.7152, 0.0722)));
-            float base_blur = smoothstep(0.0, 0.72, amount) * 0.96;
-            float ui_guardrail = (backdrop_kind == 1) ? 0.96 : 0.0;
-            float blur_mix = max(base_blur, ui_guardrail);
+            float blur_mix = computeBlurMix(amount, backdrop_kind);
             float tint_mix = computeTintMix(a, dark, is_card);
-            float glare_guard = (dark > 0.5) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.55 : 0.0;
+            float glare_guard = (dark > 0.5) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.52 : 0.0;
             vec2 cu = clampCapUv((gl_FragCoord.xy - cap_origin_gl) / cap_alloc);
             vec3 color;
             if (quality == 0 || blur_mix <= 0.002) {
@@ -323,15 +308,14 @@ void main() {
             } else {
                 vec3 sharp = texture(source, cu).rgb;
                 vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-                color = mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
+                color = mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
             }
             if (quality > 0) {
                 color = boostSaturation(color, computeRestSaturation(amount, dark, is_card));
                 color = protectExtremeGlare(color, glare_guard);
             }
             color = mix(color, tint, tint_mix);
-            color = applyInkContrastGuard(color, clamp(opacity, 0.0, 1.0), 0.0, ink_light, is_card);
-            color = applyCardDomeLighting(color, p, hs, dark, is_card);
+            color = applyGlassDomeLighting(color, p, hs, a, dark, is_card, 0.0);
             pixel = vec4(clamp(color, 0.0, 1.0), 1.0) * global_alpha;
             return;
         }
@@ -465,24 +449,20 @@ void main() {
 
     vec2 base_uv = (gl_FragCoord.xy - cap_origin_gl) / cap_alloc;
 
-    // Smooth continuous 0% -> 100% v2.3.0 Clear-to-Tinted optical curve (card vs workbench):
-    // - Card overlays pass raw 0.50 controller -> a = 0.25 -> exact 0.5442 light / 0.5849 dark tint;
-    // - Workbench panels use full 0..100% range with luminous milk-glass saturation;
+    // Smooth continuous 0% -> 100% Glass-Lab-2.3 optical curve (card vs workbench):
+    // - Card overlays use luminous translucent glass (`0.36` light / `0.52` dark at 50% control)
+    //   with crisp curved-rim refraction & RGB prism dispersion;
+    // - Workbench panels stay crystal-clear & vibrant across 0..100% with zero chalky veil;
     // - Active clarity_morph clears both blur and tint cleanly to 0 for crystal droplets.
-    float base_blur = smoothstep(0.0, 0.72, amount) * 0.96;
-    float ui_guardrail = (backdrop_kind == 1) ? 0.96 : 0.0;
-    float blur_mix = max(base_blur, ui_guardrail) * (1.0 - cm);
+    float blur_mix = computeBlurMix(amount, backdrop_kind) * (1.0 - cm);
     float tint_mix = computeTintMix(raw_amount, dark, is_card) * (1.0 - cm);
-    float glare_guard = (dark > 0.5 && cm < 0.25) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.55 : 0.0;
+    float glare_guard = (dark > 0.5 && cm < 0.25) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.52 : 0.0;
 
-    // Compact, juicy curved optical bevel matching the liquid-lens lab feel while keeping
-    // the entire flat text interior 100% zero-distortion!
     float depth = max(-d, 0.0);
 
-    // iGPU FAST PATH: Flat interior pixels skip all bevel/refraction/Fresnel ALU and micro-taps!
-    // Uses the exact same smoothstep(0.02, 0.92, blur_mix) ramp as `sampleBackdrop` so `depth == bevel`
-    // is C1-seamless with zero transition seam between the flat center and the curved bevel rim!
-    if (depth >= bevel && pillness < 0.05 && cm < 0.01) {
+    // iGPU FAST PATH: Flat interior pixels skip bevel/refraction/Fresnel ALU while applying
+    // identical dome relief & vibrancy so `depth == bevel` is strictly seamless!
+    if (depth >= bevel && pillness < 0.05 && cm <= 0.0001) {
         vec2 cu = clampCapUv(base_uv);
         vec3 color;
         if (quality == 0 || blur_mix <= 0.002) {
@@ -492,15 +472,14 @@ void main() {
         } else {
             vec3 sharp = texture(source, cu).rgb;
             vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-            color = mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
+            color = mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
         }
         if (quality > 0) {
             color = boostSaturation(color, computeRestSaturation(amount, dark, is_card));
             color = protectExtremeGlare(color, glare_guard);
         }
         color = mix(color, tint, tint_mix);
-        color = applyInkContrastGuard(color, clamp(opacity, 0.0, 1.0), cm, ink_light, is_card);
-        color = applyCardDomeLighting(color, p, hs, dark, is_card);
+        color = applyGlassDomeLighting(color, p, hs, raw_amount, dark, is_card, cm);
         vec4 out_glass = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
         pixel = (out_glass + out_shadow * (1.0 - alpha)) * eff_global_alpha;
         return;
@@ -522,19 +501,20 @@ void main() {
     float t = clamp(depth / bevel, 0.0, 1.0);
     float u = 1.0 - t;
 
-    float u_s = u * mix(0.925, 0.942, cm);
+    float u_s = u * mix(0.935, 0.952, cm);
     float u2 = u_s * u_s;
     float u3 = u2 * u_s;
     float u4 = u2 * u2;
-    float slope = u3 * pow(max(1.0 - u4, 0.006), -0.75);
-    float boost = clamp(press_boost, 0.0, 1.55);
-    // Unified lush liquid-lens bevel curvature: crisp watery Snell refraction right inside the
-    // outer bevel band across ALL opacities (0%..100%), keeping flat interiors 100% undistorted!
-    float steepness = mix(1.78, 1.88, pillness) * max(boost, 0.01);
+    float slope = u3 * pow(max(1.0 - u4, 0.005), -0.75);
+    float boost = clamp(press_boost, 0.0, 1.60);
+    // Refined Glass-Lab-2.3 optical bevel: smooth continuous refraction on workbench panels
+    // (zero cat-ear pinching) and prominent curved lens bending on raised modals/cards!
+    float steepness = ((backdrop_kind == 2) ? 2.12 : ((is_card != 0) ? mix(1.92, 2.08, pillness) : mix(1.66, 1.92, pillness))) * max(boost, 0.01);
     vec3 N = normalize(vec3(grad * slope * steepness, 1.0));
 
-    // Active iOS 26/27 pressed/sliding morph cranks up rim dispersion for the signature crystal-prism lip.
-    float eff_disp = max(dispersion, cm * 0.12) * settle_att;
+    // Active iOS 26/27 pressed/sliding morph and raised modals carry subtle spectral rim dispersion.
+    float card_disp_boost = (backdrop_kind == 2 && quality == 2) ? 0.055 : ((is_card != 0 && quality == 2) ? 0.035 : 0.0);
+    float eff_disp = max(dispersion + card_disp_boost, cm * 0.14) * settle_att;
 
     vec3 color;
     vec3 refract_delta = vec3(0.0);
@@ -542,33 +522,49 @@ void main() {
     if (quality == 0) {
         color = texture(source, clampCapUv(base_uv)).rgb;
     } else {
-        float ior = (quality == 2) ? mix(1.62, 1.68, cm) : 1.42;
-        // Full-strength physical Snell refraction across ALL opacities (0%..100%) — strictly
-        // non-inverting so rim bending & liquid-lens wrap stay vivid even on frosted panels!
-        float max_safe_thick = min(bevel * 0.92, min_hs * 0.50);
-        float thickness = ((quality == 2) ? max_safe_thick : (max_safe_thick * 0.68)) * mix(1.0, 1.14, cm) * settle_att;
+        float ior = (quality == 2)
+            ? ((backdrop_kind == 2) ? 1.68 : ((is_card != 0) ? mix(1.62, 1.70, cm) : mix(1.54, 1.64, cm)))
+            : 1.42;
+        float max_safe_thick = min(bevel * ((backdrop_kind == 2) ? 1.08 : 0.96), min_hs * 0.54);
+        float thickness = ((quality == 2) ? max_safe_thick : (max_safe_thick * 0.72)) * mix(1.0, 1.14, cm) * settle_att;
 
         vec3 R = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
-        vec2 refract_px = (R.xy / max(-R.z, 0.50)) * thickness;
+        vec2 refract_px = (R.xy / max(-R.z, 0.46)) * thickness;
+
+        // Smooth radial lens pull so cards, modals & panels show unmistakable continuous edge
+        // curvature without pinching dark wallpaper contours or creating an interior crease.
+        float rr_pull = pow(u, mix(3.2, 2.5, pillness)) * ((quality == 2) ? 1.0 : 0.65);
+        float pull_cap = (backdrop_kind == 2) ? min(bevel * 0.50, 17.0) : ((is_card != 0) ? min(bevel * 0.36, 12.0) : min(bevel * 0.26, 9.0));
+        vec2 radial_pull = -grad * (rr_pull * pull_cap * settle_att);
+        refract_px += radial_pull;
+
         float r_len = length(refract_px);
-        float r_cap = min(bevel * 0.95, min_hs * 0.50) * settle_att;
+        float r_cap = min(bevel * ((backdrop_kind == 2) ? 1.12 : 0.94), min_hs * 0.56) * settle_att;
         if (r_len > r_cap && r_len > 0.0001) {
             refract_px *= (r_cap / r_len);
         }
 
-        // Subtle upright convex-lens magnification inside pills/droplets (smoothly fades to 0 on settle).
-        float mag = (mix(0.035, 0.085, cm) * pillness + 0.03 * cm * (1.0 - pillness)) * (1.0 - amount * 0.7) * ((quality == 2) ? 1.0 : 0.0) * settle_att;
+        // Upright convex-lens magnification inside pills/droplets (and subtle edge lens wrap on cards).
+        float mag = (mix(0.045, 0.095, cm) * pillness + 0.032 * cm * (1.0 - pillness)) * (1.0 - amount * 0.6) * ((quality == 2) ? 1.0 : 0.0) * settle_att;
         vec2 dome_mag = -p * mag;
         vec2 total_px = refract_px + dome_mag;
 
         // Convert top-down logical displacement (+y down) to GL bottom-left UV displacement (-v down).
         vec2 sample_uv = base_uv + vec2(total_px.x, -total_px.y) * dpi_scale / cap_alloc;
 
-        // Keep mean luminance & opacity identical to center while letting the curved bevel lip
-        // sample sharper refracted & RGB-dispersed rays so refraction/dispersion stay sharp at 0%..100%!
-        float edge_blur = blur_mix * (1.0 - smoothstep(0.38, 1.0, u) * 0.65);
+        // Keep bevel refraction silky and seam-free per surface class:
+        // - Sharp UI menus (`backdrop_kind == 1`, SelectPopup/ContextMenu): frosted Kawase bevel (zero text smear!).
+        // - Pre-softened L4 modals (`backdrop_kind == 2`, Settings/Dialogs): clear curved optical bevel so
+        //   soft-focus beams & contours visibly hook, refract, and rainbow-disperse around the 24px rim!
+        // - Workbench wallpaper panels (`backdrop_kind == 0`): gently sharpened rim for clean contour bend.
+        float edge_blur = (backdrop_kind == 1)
+            ? mix(blur_mix, blur_mix * 0.60, smoothstep(0.28, 0.98, u))
+            : ((backdrop_kind == 2)
+                ? blur_mix * (1.0 - smoothstep(0.14, 0.94, u) * 0.93)
+                : blur_mix * (1.0 - smoothstep(0.26, 0.98, u) * 0.42));
         vec3 g_ref = sampleBackdrop(sample_uv, edge_blur, u);
-        if (u > 0.22) {
+
+        if (u > 0.18) {
             vec2 cu_flat = clampCapUv(base_uv);
             vec3 flat_ref;
             if (blur_mix <= 0.002) {
@@ -578,105 +574,114 @@ void main() {
             } else {
                 vec3 s_f = texture(source, cu_flat).rgb;
                 vec3 k_f = texture(blurred, capToBlurUv(cu_flat)).rgb;
-                flat_ref = mix(s_f, k_f, smoothstep(0.02, 0.92, blur_mix));
+                flat_ref = mix(s_f, k_f, clamp(blur_mix / 0.92, 0.0, 1.0));
             }
             refract_delta = g_ref - flat_ref;
         }
-        if (eff_disp > 0.001 && u > 0.28) {
-            float rim_disp = eff_disp * smoothstep(0.28, 0.98, u);
+        if (eff_disp > 0.001 && u > 0.22) {
+            float rim_disp = eff_disp * pow(smoothstep(0.22, 0.98, u), 1.5);
             vec2 d_uv = vec2(refract_px.x, -refract_px.y) * rim_disp * dpi_scale / cap_alloc;
-            float r_ch = sampleDispersionTap(sample_uv + d_uv, edge_blur).r;
-            float b_ch = sampleDispersionTap(sample_uv - d_uv, edge_blur).b;
-            disp_delta = vec3(r_ch - g_ref.r, 0.0, b_ch - g_ref.b);
+            float disp_blur = (backdrop_kind == 1)
+                ? max(edge_blur, 0.62)
+                : ((backdrop_kind == 2)
+                    ? max(edge_blur * 0.60, 0.14)
+                    : max(edge_blur * 0.68, 0.24));
+            float r_ch = sampleDispersionTap(sample_uv + d_uv, disp_blur).r;
+            float b_ch = sampleDispersionTap(sample_uv - d_uv, disp_blur).b;
+            disp_delta = clamp(vec3(r_ch - g_ref.r, 0.0, b_ch - g_ref.b), vec3(-0.30), vec3(0.30));
         }
 
-        // Exact center-to-bevel saturation parity at rest (so solid backgrounds NEVER tint differently
-        // inside the bevel!), boosting vibrancy on frosted milk-glass and active crystal morph.
-        float sat_boost = mix(computeRestSaturation(amount, dark, is_card), 1.24, cm * settle_att);
+        float sat_boost = mix(computeRestSaturation(amount, dark, is_card), 1.32, cm * settle_att);
         color = boostSaturation(g_ref, sat_boost);
         color = protectExtremeGlare(color, glare_guard);
     }
 
-    // Fixed directional dual-lobe studio lighting (Decision 6).
-    vec2 L1 = vec2(-0.6224, -0.7827);
-    vec2 L2 = vec2(0.6224, 0.7827);
+    // Fixed directional dual-lobe studio lighting (Glass-Lab-2.3: 137 deg key + bottom-right bounce).
+    vec2 L1 = normalize(vec2(-0.68, -0.73));
+    vec2 L2 = normalize(vec2(0.68, 0.73));
     float ndl1 = dot(grad, L1);
     float ndl2 = dot(grad, L2);
     float fresnel = (1.0 - clamp(N.z, 0.0, 1.0));
     fresnel *= fresnel;
 
-    // Strictly uniform frost opacity & luminance across center AND curved bevel rim — ZERO fake
-    // dark inner meniscus band and ZERO edge/center layering at every opacity (0%..100%)!
+    // Monolithic luminous glass tint (ZERO chalky contrast-guard fog!).
     color = mix(color, tint, tint_mix);
-    color = applyInkContrastGuard(color, clamp(opacity, 0.0, 1.0), cm, ink_light, is_card);
 
-    // Zero-mean optical refraction & chromatic dispersion carry through frosted tint (v2.3.0):
-    // - Over uniform backgrounds: refract_delta == 0 and disp_delta == 0 (100% seamless, zero ring!)
-    // - Over real contours crossing the edge: preserves bent refraction & RGB chromatic fringes
-    //   smoothly from 0% crystal clear through 100% frosted milk-glass with zero step cutoff!
+    // Zero-mean optical refraction & spectral RGB dispersion carry through translucent tint:
+    // Preserves vivid edge bending & rainbow caustics across 0%..100% with zero ring on solid backgrounds.
     if (quality >= 1) {
-        float bevel_env = smoothstep(0.22, 0.96, u) * settle_att;
-        float carry_extra = tint_mix * ((quality == 2) ? 0.34 : 0.22);
-        float prism_w = mix(1.0, (quality == 2) ? 0.72 : 0.45, tint_mix);
+        float bevel_env = smoothstep(0.16, 0.96, u) * settle_att;
+        float carry_scale = (backdrop_kind == 2) ? 0.78 : ((quality == 2) ? 0.56 : 0.34);
+        float carry_extra = tint_mix * carry_scale;
+        float prism_w = mix(1.0, (quality == 2) ? 0.88 : 0.55, tint_mix);
         color += refract_delta * (carry_extra * bevel_env);
         color += disp_delta * (prism_w * bevel_env);
     }
 
-    // Broad directional skylight on raised card overlays (identical to Pre-SDF fast path).
-    color = applyCardDomeLighting(color, p, hs, dark, is_card);
+    // Broad 3D directional glass dome lighting (100% seamless with Pre-SDF fast path).
+    color = applyGlassDomeLighting(color, p, hs, raw_amount, dark, is_card, cm);
 
-    // Outward Neighbor Rim Mirroring (`MIRROR` — Liquid Glass UI v2.3.0, 1 cached tap):
-    // Strictly confined to the outer 3-6 logical px lip via exp(-depth / 3.2) and gated on
-    // `blur_valid_flag != 0` so it never reads stale/unblurred textures and costs 0 on flat interiors!
-    if (quality == 2 && u > 0.45 && blur_valid_flag != 0) {
-        vec2 mirror_uv = base_uv + vec2(grad.x, -grad.y) * (14.0 * dpi_scale) / cap_alloc;
-        vec3 rim_env = texture(blurred, capToBlurUv(clampCapUv(mirror_uv))).rgb;
-        float mirror_w = exp(-depth / 3.2) * smoothstep(0.45, 0.98, u)
-            * fresnel * mix(0.28, 0.22, dark) * settle_att;
-        color = mix(color, max(color, rim_env * 1.15), mirror_w);
+    // Grazing-angle outward MIRROR reflection strictly confined to the outer 3-6px lip (Glass-Lab-2.3):
+    vec3 rim_env = tint;
+    if (quality == 2 && u > 0.35) {
+        vec2 mirror_uv = base_uv + vec2(grad.x, -grad.y) * (12.0 * dpi_scale) / cap_alloc;
+        vec2 m_cu = clampCapUv(mirror_uv);
+        vec3 raw_env = (blur_valid_flag != 0)
+            ? texture(blurred, capToBlurUv(m_cu)).rgb
+            : texture(source, m_cu).rgb;
+        rim_env = boostSaturation(raw_env, 1.55);
+        float grazing = (is_card != 0) ? 0.18 : 0.06;
+        float mirror_w = exp(-depth / 3.4) * smoothstep(0.35, 0.98, u)
+            * (mix(0.42, 0.32, dark) + grazing) * settle_att;
+        color = mix(color, mix(color, rim_env, 0.62) + rim_env * 0.14, mirror_w);
     }
 
-    // Razor-thin (1.0-1.5px) optical Fresnel specular edge glint — NEVER a thick 8-10px white band!
-    // Uses soft energy-preserving blend on light glass so it never clips a flat #FFFFFF rim plateau
-    // and never washes out underlying refracted/dispersed colors!
-    float razor_rim = exp(-depth / (0.85 + 0.25 / max(dpi_scale, 1.0)));
-    float spec_key = pow(max(ndl1, 0.0), 1.65);
-    float spec_bounce = pow(max(ndl2, 0.0), 2.20) * 0.65;
-    float spec_ambient = mix(0.08, 0.12, dark) + cm * mix(0.05, 0.12, dark);
+    // Clean 360deg corner-wrapping studio Fresnel specular bevel + grazing caustic (Glass-Lab-2.3):
+    float razor_rim = exp(-depth / (1.30 + 0.25 / max(dpi_scale, 1.0)));
+    float soft_lip = exp(-depth / 5.5) * 0.16;
+    float spec_key = pow(max(ndl1, 0.0), 1.95);
+    float spec_bounce = pow(max(ndl2, 0.0), 2.50) * 0.58;
+    float spec_ambient = mix(0.10, 0.13, dark) + cm * mix(0.06, 0.14, dark);
 
-    vec3 spec_tint = mix(vec3(1.0), vec3(0.86, 0.95, 1.0), dark * 0.55);
-    float clear_weight = (1.0 - amount * 0.18) * (1.0 + cm * 0.38) * settle_att;
+    vec3 spec_tint = mix(
+        mix(vec3(1.0), rim_env * 0.45 + 0.55, 0.28),
+        mix(vec3(0.86, 0.95, 1.0), rim_env * 0.50 + 0.50, 0.36),
+        dark
+    );
+    float clear_weight = (1.0 - amount * 0.14) * (1.0 + cm * 0.42) * settle_att;
 
     if (quality == 2) {
-        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.85 + spec_bounce * 0.50);
-        // Tight outer 2-3px grazing caustic only (u^11 -> zero wide white inner ring!).
+        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.90 + spec_bounce * 0.52)
+            + soft_lip * (0.34 + spec_key * 0.66);
         float u2c = u * u;
         float u4c = u2c * u2c;
-        float u11 = u4c * u4c * u2c * u;
-        float bevel_caustic = u11 * fresnel * 0.24 * (0.16 + spec_key * 0.84 + spec_bounce * 0.40);
-        float spec_l = (edge_spec * mix(0.72, 0.68, dark) + bevel_caustic * mix(0.45, 0.50, dark)) * clear_weight;
+        float u9 = u4c * u4c * u;
+        float bevel_caustic = u9 * fresnel * 0.30 * (0.18 + spec_key * 0.82 + spec_bounce * 0.44);
+        float card_frost_rim = (is_card != 0)
+            ? exp(-depth / 1.75) * mix(0.30, 0.18, dark) * (0.32 + 0.95 * spec_bounce + 0.55 * spec_key)
+            : 0.0;
+        float spec_l = ((edge_spec + card_frost_rim) * mix(0.80, 0.70, dark) + bevel_caustic * mix(0.48, 0.52, dark)) * clear_weight;
+        if (dark > 0.5) {
+            color += spec_tint * spec_l;
+        } else {
+            color = mix(color, spec_tint, clamp(spec_l * 0.86, 0.0, 0.84));
+        }
+    } else if (quality == 1) {
+        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.66 + spec_bounce * 0.38) + soft_lip * 0.28;
+        float spec_l = edge_spec * mix(0.64, 0.56, dark) * clear_weight;
         if (dark > 0.5) {
             color += spec_tint * spec_l;
         } else {
             color = mix(color, spec_tint, clamp(spec_l * 0.82, 0.0, 0.76));
         }
-    } else if (quality == 1) {
-        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.60 + spec_bounce * 0.34);
-        float spec_l = edge_spec * mix(0.58, 0.52, dark) * clear_weight;
-        if (dark > 0.5) {
-            color += spec_tint * spec_l;
-        } else {
-            color = mix(color, spec_tint, clamp(spec_l * 0.78, 0.0, 0.70));
-        }
     } else {
-        float edge_spec = razor_rim * (0.10 + spec_key * 0.24);
-        color = mix(color, spec_tint, clamp(edge_spec * 0.32 * clear_weight, 0.0, 0.40));
+        float edge_spec = razor_rim * (0.10 + spec_key * 0.28);
+        color = mix(color, spec_tint, clamp(edge_spec * 0.36 * clear_weight, 0.0, 0.44));
     }
 
-    // Fine 0.85px outer surface contour: gives dark raised #252931 overlays clean separation
-    // over #1B1E24 panels without ever creating a wide inner halo.
-    float hairline = (1.0 - smoothstep(0.0, 0.85, depth)) * mix(0.04, 0.14, dark) * settle_att;
-    color = mix(color, mix(vec3(0.08, 0.14, 0.26), vec3(0.92, 0.96, 1.0), dark), hairline);
+    // Crisp 0.85px crystal silhouette hairline: separates raised glass cleanly with zero dull fog border.
+    float hairline = (1.0 - smoothstep(0.0, 0.85, depth)) * mix(0.05, 0.15, dark) * settle_att;
+    color = mix(color, mix(vec3(0.08, 0.14, 0.26), vec3(0.94, 0.97, 1.0), dark), hairline);
 
     vec4 out_glass = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
     pixel = (out_glass + out_shadow * (1.0 - alpha)) * eff_global_alpha;
@@ -1651,7 +1656,7 @@ impl LiquidGlassEngine {
         let eff_opacity = mapped_op * (1.0 - cm);
         let need_blur = !spec.legacy_v086
             && spec.quality > 0
-            && (eff_opacity > 0.005 || spec.backdrop_kind == 1)
+            && (eff_opacity > 0.005 || spec.backdrop_kind >= 1)
             && cm < 0.96;
 
         // Persistent caches (Slot 1 wallpaper, Slot 2 Settings overlay) read directly from `read_fbo`
@@ -1672,12 +1677,12 @@ impl LiquidGlassEngine {
         let (cap_x0, gl_cap_y0, cap_w, cap_h) = if use_cache_slot == 1 {
             (0i32, 0i32, read_w as u32, read_h as u32)
         } else {
-            // Backdrop VRAM capture only needs refraction/blur halo margin (<=28px),
+            // Backdrop VRAM capture needs full bevel refraction + 12px MIRROR halo margin (32..38px),
             // never the full L4 outer shadow_pad (up to 56px), saving blur fill-rate on modals.
             let pad_logical = if need_blur {
-                spec.shadow_pad.min(28.0).max(24.0)
+                spec.shadow_pad.min(38.0).max(32.0)
             } else {
-                spec.shadow_pad.min(24.0).max(18.0)
+                spec.shadow_pad.min(32.0).max(24.0)
             };
             let pad_phys = (pad_logical * dpi).ceil();
             let req_x0 = (read_x - pad_phys).floor().clamp(0.0, read_w as f32) as i32;
@@ -1871,11 +1876,11 @@ impl LiquidGlassEngine {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let is_ui_card = spec.backdrop_kind == 1 && spec.surface_mode != 0;
+                    let is_ui_card = spec.backdrop_kind >= 1 && spec.surface_mode != 0;
                     let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                        (1.75_f32, 2.35_f32, 2.35_f32, 2.2_f32)
+                        (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
                     } else {
-                        (1.4_f32, 1.8_f32, 1.8_f32, 1.6_f32)
+                        (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
                     };
                     if spec.quality == 2 {
                         Self::run_blur_pass(
@@ -2015,11 +2020,11 @@ impl LiquidGlassEngine {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let is_ui_card = spec.backdrop_kind == 1 && spec.surface_mode != 0;
+                    let is_ui_card = spec.backdrop_kind >= 1 && spec.surface_mode != 0;
                     let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                        (1.75_f32, 2.35_f32, 2.35_f32, 2.2_f32)
+                        (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
                     } else {
-                        (1.4_f32, 1.8_f32, 1.8_f32, 1.6_f32)
+                        (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
                     };
                     if spec.quality == 2 {
                         Self::run_blur_pass(

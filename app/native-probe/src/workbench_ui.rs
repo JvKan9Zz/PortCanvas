@@ -1,6 +1,7 @@
 slint::slint! {
     export {ActivityPattern} from "action_button.slint";
     import {CheckBox} from "check_box.slint";
+    import {LiquidSwitch} from "liquid_switch.slint";
     import {SelectBox as ComboBox} from "select_box.slint";
     import {SelectPopup,SelectPopupHost} from "select_popup.slint";
     import {ContextMenu,ContextMenuHost} from "context_menu.slint";
@@ -142,12 +143,26 @@ slint::slint! {
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        out property <bool> secondary-overlay-open:root.settings-open||root.quick-open||root.painted-dialog!=0||root.ai-config-visible||root.ai-delete-visible||root.ai-rename-visible||root.terminal-rename-visible||root.ai-diff-visible||root.ai-switch-model-visible||root.ai-high-risk-visible;
+        // 10-bit modal mask ensures EVERY modal transition — including nested `true -> true`
+        // overlays (e.g. a dialog opening over open Settings/AI config) — immediately clears
+        // stale SelectPopup, ContextMenu, and AiModelEffortPicker popups!
+        property <int> secondary-overlay-mask:
+            (root.settings-open ? 1 : 0)
+            + (root.quick-open ? 2 : 0)
+            + (root.painted-dialog != 0 ? 4 : 0)
+            + (root.ai-config-visible ? 8 : 0)
+            + (root.ai-delete-visible ? 16 : 0)
+            + (root.ai-rename-visible ? 32 : 0)
+            + (root.terminal-rename-visible ? 64 : 0)
+            + (root.ai-diff-visible ? 128 : 0)
+            + (root.ai-switch-model-visible ? 256 : 0)
+            + (root.ai-high-risk-visible ? 512 : 0);
+        out property <bool> secondary-overlay-open:root.secondary-overlay-mask!=0;
         out property <bool> context-menu-open:ContextMenu.opened;
         out property <bool> select-popup-open:SelectPopup.opened;
         out property <bool> context-menu-dark-backdrop:ContextMenu.opened&&ContextMenu.dark-backdrop;
         function sync-adaptive-surface(){AppColors.adaptive-surface-dark=root.painted-dialog!=0&&root.painted-dialog!=14?root.dialog-on-dark:root.secondary-overlay-open?root.settings-on-dark:root.work-on-dark;}
-        changed secondary-overlay-open=>{if root.secondary-overlay-open{SelectPopup.opened=false;ContextMenu.opened=false;}root.sync-adaptive-surface();}
+        changed secondary-overlay-mask=>{if root.secondary-overlay-mask!=0{SelectPopup.opened=false;ContextMenu.opened=false;}root.sync-adaptive-surface();}
         changed painted-dialog=>{root.sync-adaptive-surface();}
         out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion&&root.settings-open?200ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
@@ -425,7 +440,7 @@ slint::slint! {
         in property <image> bg-frame;in property <bool> bg-has-frame;in property <bool> bg-custom;in property <color> bg-color:#eaf0f8;
         in property <int> bg-width;in property <int> bg-height;in property <bool> bg-busy;in property <bool> bg-cancellable;
         in-out property <string> bg-hex:"#eaf0f8";in-out property <float> bg-volume:0;in-out property <float> bg-material:100;changed bg-material=>{AppColors.glass-opacity=clamp(root.bg-material,0,100)/100.0;root.glass-opacity-changed();}
-        in-out property <int> glass-quality:2;changed glass-quality=>{root.material-controls();}in property <bool> glass-loaded:false;in property <string> glass-error;callback glass-controls(bool);
+        in-out property <int> glass-quality:2;changed glass-quality=>{root.material-controls();}in-out property <bool> adaptive-text:true;changed adaptive-text=>{root.material-controls();}in property <bool> glass-loaded:false;in property <string> glass-error;callback glass-controls(bool);
         in property <string> bg-status;in property <string> bg-error;
         in property <float> bg-saved-crop-x;in property <float> bg-saved-crop-y;in property <float> bg-saved-crop-width:1;in property <float> bg-saved-crop-height:1;
         in property <image> bg-preview;in property <int> bg-preview-width:1;in property <int> bg-preview-height:1;
@@ -436,7 +451,9 @@ slint::slint! {
         // seamlessly even on solid colors, default gradient, AND live color/crop previews!
         property <bool> bg-draft-preview:root.bg-color-preview||root.bg-crop-preview;
         property <bool> use-material-frame:root.material-active&&(root.inline-glass||!root.bg-draft-preview);
-        callback bg-sync();callback bg-action(string);callback bg-controls();callback bg-progress(string,string,string);callback bg-ready(string,string);
+        callback bg-sync();callback bg-window-resized();callback bg-action(string);callback bg-controls();callback bg-progress(string,string,string);callback bg-ready(string,string);
+        changed width=>{root.bg-window-resized();}
+        changed height=>{root.bg-window-resized();}
         callback bg-crop-response(bool);callback bg-crop-reset();callback bg-crop-gesture(int,float,float);callback bg-crop-arrow(float,float,bool);
         changed bg-busy=>{root.bg-sync();}
         in property <image> desktop-frame;
@@ -617,9 +634,9 @@ slint::slint! {
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
         main-focus:=FocusScope {enabled:!root.secondary-overlay-open&&!root.system-busy&&!root.migration-busy;
-            key-pressed(event)=>{if ContextMenu.handle-key(event.text){return accept;}return reject;}
+            key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if ContextMenu.handle-key(event.text){return accept;}return reject;}
             nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?6px:16px;y:root.native-macos?5px:root.body-top;width:root.native-macos?85px:84px;height:root.native-macos?parent.height - 21px:parent.height - root.body-top - 16px;border-radius:root.native-macos?16px:24px;glass-slot:0;surface-dark:root.inline-glass?root.nav-on-dark:AppColors.dark;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:10px;padding-bottom:10px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:12px;
+                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:8px;padding-bottom:8px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:4px;
                     if root.native-macos&&!root.window-is-fullscreen:Rectangle {height:50px;vertical-stretch:0;background:transparent;
                         Rectangle {x:3px;y:40px;width:parent.width - 6px;height:1px;background:AppColors.edge;}
                     }
@@ -676,7 +693,7 @@ slint::slint! {
                             moved=>{if self.pressed{root.nav-pointer(1,self.mouse-y/1px);}}
                         }
                     }
-                    Rectangle {min-height:8px;vertical-stretch:1;background:transparent;}
+                    Rectangle {min-height:0px;vertical-stretch:1;background:transparent;}
                     settings-entry:=NavButton {text:root.english?"Settings":"设置";icon:@image-url("icons/settings.svg");surface-dark:root.inline-glass?root.nav-on-dark:AppColors.dark;selected:false;enabled:root.main-can-interact;clicked=>{root.settings-open=true;}}
                 }
             }
@@ -836,6 +853,7 @@ slint::slint! {
                 install-dir-summary:root.ai-install-dir-summary;
                 model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;
                 model-confirmation-open:root.secondary-overlay-open||root.page!=10;
+                model-overlay-mask:root.secondary-overlay-mask;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;
@@ -1117,7 +1135,7 @@ slint::slint! {
         Rectangle {visible:root.settings-preparing||root.settings-open;background:transparent;
             Rectangle {visible:root.settings-open;background:#233450.with-alpha(0.13);}
             TouchArea {enabled:root.settings-open&&root.can-interact;clicked=>{root.settings-open=false;}}
-            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(640px,parent.height - 64px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
+            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(672px,parent.height - 56px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
                 opacity:root.settings-preparing?0.001:1.0;
                 TouchArea {}
                 settings-focus:=FocusScope {enabled:root.dialog-kind==0&&root.settings-open;
@@ -1174,7 +1192,7 @@ slint::slint! {
                                 Rectangle {background:transparent;vertical-stretch:1;}
                             }
                         }
-                        VerticalBox {padding:24px;spacing:20px;
+                        VerticalBox {padding:22px;spacing:14px;
                             HorizontalBox {padding:0px;vertical-stretch:0;
                                 Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":root.settings-section==2?"技能与规则":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
                                 Rectangle {background:transparent;horizontal-stretch:1;}
@@ -1182,14 +1200,15 @@ slint::slint! {
                             if root.settings-error!="":Text {text:root.tr(root.settings-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             if root.logs-error!=""&&root.settings-section==1:Text {text:root.tr(root.logs-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             SlimScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:2px;spacing:18px;
-                                    if root.settings-section==0:VerticalBox {padding:0px;spacing:18px;
-                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
-                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
-                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("外观",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}SegmentedChoice {width:260px;model:[root.tr("浅色",root.english),root.tr("深色",root.english),root.tr("跟随系统",root.english)];current-index:root.appearance;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-appearance(index);}}}
-                    GlassSettings {english:root.english;enabled:root.glass-loaded&&root.can-interact&&!root.bg-busy;quality<=>root.glass-quality;material<=>root.bg-material;error:root.glass-error;notice:root.material-status;tr(s,e)=>{return root.tr(s,e);}update(finished)=>{root.glass-controls(finished);}}
+                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:2px;spacing:12px;
+                                    if root.settings-section==0:VerticalBox {padding:0px;spacing:12px;
+                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
+                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
+                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("外观",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}SegmentedChoice {width:260px;model:[root.tr("浅色",root.english),root.tr("深色",root.english),root.tr("跟随系统",root.english)];current-index:root.appearance;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-appearance(index);}}}
+                    GlassSettings {english:root.english;enabled:root.glass-loaded&&root.can-interact&&!root.bg-busy;quality<=>root.glass-quality;material<=>root.bg-material;adaptive-text<=>root.adaptive-text;error:root.glass-error;notice:root.material-status;tr(s,e)=>{return root.tr(s,e);}update(finished)=>{root.glass-controls(finished);}}
                     background-settings:=BackgroundSettings {focus-ticket:root.color-focus-ticket;compact:true;video:root.bg-video;english:root.english;enabled:root.can-interact&&!root.busy;busy:root.bg-busy&&root.painted-dialog!=8;cancellable:root.bg-cancellable;
                         frame:root.bg-frame;has-frame:root.bg-has-frame&&!root.bg-color-preview;color:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:root.bg-color;source-width:root.bg-width;source-height:root.bg-height;
+                        window-aspect:max(0.5,min(2.8,(root.width/1px)/max(1.0,root.height/1px)));
                         crop-x:root.bg-saved-crop-x;crop-y:root.bg-saved-crop-y;crop-width:root.bg-saved-crop-width;crop-height:root.bg-saved-crop-height;
                         hex<=>root.bg-hex;volume<=>root.bg-volume;status:root.bg-status;error:root.bg-error;
                         tr(s,e)=>{return root.tr(s,e);}picker-position(x,y)=>{root.color-anchor-x=x*1px;root.color-anchor-y=y*1px;}action(s)=>{root.bg-action(s);}controls=>{root.bg-controls();}
@@ -1224,7 +1243,7 @@ slint::slint! {
                                     if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
                         Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
                             VerticalBox {padding:12px;spacing:6px;
-                                CheckBox {
+                                LiquidSwitch {
                                     text:root.tr("AI 守卫（智能审批）",root.english);
                                     checked<=>root.ai-auto-review;
                                     enabled:root.can-interact;
@@ -1242,11 +1261,11 @@ slint::slint! {
                                     Text {text:root.tr("严格内核沙箱（独立组件）",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
                                     Rectangle {background:transparent;horizontal-stretch:1;}
                                     Rectangle {property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);preferred-width:sandbox-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;horizontal-stretch:0;
-                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(0.12);
-                                        sandbox-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(root.sandbox-status,root.english);horizontal-alignment:center;vertical-alignment:center;font-size:11px;color:root.sandbox-ready?AppColors.accent:AppColors.muted;}
+                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
+                                        sandbox-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(root.sandbox-status,root.english);horizontal-alignment:center;vertical-alignment:center;font-size:11px;color:root.sandbox-ready?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;}
                                     }
                                 }
-                                CheckBox {
+                                LiquidSwitch {
                                     text:root.tr("严格内核沙箱（仅限本机 AI 命令）",root.english);
                                     checked<=>root.sandbox-enabled;
                                     enabled:root.can-interact&&!root.sandbox-busy&&(root.sandbox-ready||root.sandbox-enabled);
@@ -1280,8 +1299,8 @@ slint::slint! {
                                         Rectangle {
                                             property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
                                             preferred-width:dir-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
-                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
-                                            dir-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
+                                            dir-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
                                         }
                                     }
                                     ActionButton {height:28px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,0,!row.active);}}
@@ -1316,8 +1335,8 @@ slint::slint! {
                                             Rectangle {
                                                 property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
                                                 preferred-width:sk-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
-                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
-                                                sk-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
+                                                sk-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
                                             }
                                         }
                                         VerticalLayout {alignment:center;horizontal-stretch:0;

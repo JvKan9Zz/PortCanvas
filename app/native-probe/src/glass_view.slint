@@ -1,5 +1,6 @@
 import {VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {LiquidSlider as Slider} from "liquid_slider.slint";
+import {LiquidSwitch} from "liquid_switch.slint";
 import {FormInput} from "form_input.slint";
 import {SegmentedChoice} from "settings_controls.slint";
 import {ActionButton,AppColors} from "action_button.slint";
@@ -12,23 +13,28 @@ import {ActionButton,AppColors} from "action_button.slint";
 export component GlassSettings inherits VerticalBox {
     in property <bool> english;in property <bool> enabled;
     in-out property <int> quality:2;in-out property <float> material:100;
+    in-out property <bool> adaptive-text:true;
     property <string> material-text:round(root.material)+"";
     changed material=>{root.material-text=round(root.material)+"";}
     function commit-number(){if root.material-text.is-float(){root.material=round(max(0,min(100,root.material-text.to-float())));root.update(true);}root.material-text=round(root.material)+"";}
     in property <string> error;in property <string> notice;
     pure callback tr(string,bool)->string;callback update(bool);
-    padding:0px;spacing:8px;
-    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;
+    padding:0px;spacing:6px;
+    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;
         Text {text:root.tr("效果质量",root.english);font-size:13px;color:AppColors.ink;vertical-alignment:center;}
         SegmentedChoice {width:260px;model:[root.tr("轻量",root.english),root.tr("均衡",root.english),root.tr("完整",root.english)];current-index:root.quality;enabled:root.enabled;selected(i)=>{root.quality=i;root.update(true);}}
     }
-    HorizontalBox {padding:0px;vertical-stretch:0;
+    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;
         Text {text:root.tr("不透明度",root.english);font-size:13px;color:AppColors.ink;vertical-alignment:center;}
         Slider {value<=>root.material;minimum:0;maximum:100;step:1;enabled:root.enabled;accessible-label:root.tr("玻璃不透明度：0% 更通透，100% 更厚实",root.english);changed(_)=>{root.update(false);}released(_)=>{root.update(true);}}
         HorizontalBox {width:78px;horizontal-stretch:0;padding:0px;spacing:4px;
             number-entry:=FormInput {compact:true;centered:true;label:root.tr("玻璃不透明度",root.english);text<=>root.material-text;input-type:InputType.number;enabled:root.enabled;edited(value)=>{if value.is-float(){let bounded=round(max(0,min(100,value.to-float())));root.material=bounded;if bounded!=value.to-float(){root.material-text=round(bounded)+"";}root.update(false);}}accepted=>{root.commit-number();}focused(focus)=>{if !focus{root.commit-number();}}}
             Text {text:"%";color:AppColors.muted;font-size:12px;horizontal-stretch:0;vertical-alignment:center;}
         }
+    }
+    HorizontalBox {padding:0px;height:36px;vertical-stretch:0;
+        Text {text:root.tr("自适应文字",root.english);font-size:13px;color:AppColors.ink;vertical-alignment:center;horizontal-stretch:1;}
+        LiquidSwitch {label:root.tr("自适应文字",root.english);checked<=>root.adaptive-text;enabled:root.enabled;toggled=>{root.update(true);}}
     }
 
     if root.notice!="":Text {text:root.tr(root.notice,root.english);color:AppColors.ink;wrap:word-wrap;vertical-stretch:0;}

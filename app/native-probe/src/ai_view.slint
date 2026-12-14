@@ -2602,6 +2602,7 @@ component AiModelEffortPicker inherits Rectangle {
     in property <[string]> model-options;
     in property <int> current-index: 0;
     in property <bool> confirmation-open;
+    in property <int> overlay-mask: 0;
     in-out property <int> reasoning-effort: 1;
     pure callback tr(string, bool) -> string;
     callback select-model(int);
@@ -2620,10 +2621,16 @@ component AiModelEffortPicker inherits Rectangle {
         : root.effort-clamped == 1 ? root.tr("中", root.english)
         : root.effort-clamped == 2 ? root.tr("高", root.english)
         : root.tr("极高", root.english);
-    property <length> list-height: min(176px, max(36px, root.model-options.length * 32px + 8px));
-    property <length> popup-height: root.list-height + 1px + 84px + 12px;
+    property <length> list-height: min(184px, max(40px, root.model-options.length * 34px + 8px));
+    property <length> popup-height: root.list-height + 1px + 84px + 18px;
     changed confirmation-open => {
         if root.confirmation-open {
+            root.popup-open = false;
+            model-popup.close();
+        }
+    }
+    changed overlay-mask => {
+        if root.overlay-mask != 0 {
             root.popup-open = false;
             model-popup.close();
         }
@@ -2733,12 +2740,12 @@ component AiModelEffortPicker inherits Rectangle {
         forward-focus: mp-keys;
 
         Rectangle {
-            border-radius: 14px;
+            border-radius: 20px;
             background: AppColors.inline-glass && !AppColors.high-contrast ? (AppColors.effective-dark ? #070dc901 : #070d4901) : AppColors.surface;
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-blur: 28px;
             drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : AppColors.shadow-l3-color;
         }
 
@@ -2759,7 +2766,7 @@ component AiModelEffortPicker inherits Rectangle {
             }
 
             VerticalBox {
-                padding: 6px;
+                padding: 8px;
                 spacing: 6px;
 
                 ScrollView {
@@ -2773,11 +2780,13 @@ component AiModelEffortPicker inherits Rectangle {
                         padding: 0px;
                         spacing: 2px;
                         for opt[idx] in root.model-options: Rectangle {
-                            height: 30px;
-                            border-radius: 8px;
-                            background: idx == root.current-index ? AppColors.soft
-                                : opt-touch.has-hover ? AppColors.field
+                            height: 32px;
+                            border-radius: 11px;
+                            background: idx == root.current-index
+                                ? (AppColors.effective-dark ? rgba(147, 197, 253, 0.18) : rgba(39, 126, 255, 0.15))
+                                : opt-touch.has-hover ? (AppColors.effective-dark ? rgba(255, 255, 255, 0.12) : rgba(15, 23, 42, 0.07))
                                 : transparent;
+                            animate background { duration: AppColors.motion ? 100ms : 0ms; }
                             accessible-role: button;
                             accessible-label: opt;
                             accessible-enabled: root.enabled;
@@ -3093,6 +3102,7 @@ export component AiView inherits Rectangle {
     in property <[string]> model-options;
     in-out property <int> model-option-index: 0;
     in property <bool> model-confirmation-open;
+    in property <int> model-overlay-mask: 0;
     in-out property <int> composer-focus-ticket;
     in-out property <int> reasoning-effort: 1;
     in-out property <int> permission-mode: 2;
@@ -3558,7 +3568,7 @@ export component AiView inherits Rectangle {
                                         animate opacity { duration: AppColors.motion ? 110ms : 0ms; }
                                         background: more-touch.pressed ? AppColors.soft
                                             : more-touch.has-hover ? AppColors.field : transparent;
-                                        border-width: more-keys.has-focus && !session-row.menu-open ? 1px : 0px;
+                                        border-width: AppColors.keyboard-focus && more-keys.has-focus && !session-row.menu-open ? 1px : 0px;
                                         border-color: AppColors.accent;
                                         forward-focus: more-keys;
                                         accessible-role: button;
@@ -4261,6 +4271,7 @@ export component AiView inherits Rectangle {
                             model-options: root.model-options;
                             current-index: root.model-option-index;
                             confirmation-open: root.model-confirmation-open;
+                            overlay-mask: root.model-overlay-mask;
                             reasoning-effort <=> root.reasoning-effort;
                             tr(s, e) => { return root.tr(s, e); }
                             select-model(idx) => { root.select-model-option(idx); }
@@ -5174,7 +5185,7 @@ export component AiDiffModalBody inherits VerticalBox {
         vertical-stretch: 1;
         border-radius: 12px;
         border-width: 1px;
-        border-color: diff-start.has-focus ? AppColors.accent : AppColors.edge;
+        border-color: AppColors.keyboard-focus && diff-start.has-focus ? AppColors.accent : AppColors.edge;
         background: AppColors.inset;
         clip: true;
 

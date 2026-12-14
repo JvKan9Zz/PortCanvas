@@ -89,11 +89,38 @@ export component ContextMenuHost inherits Rectangle {
     changed hidden => { if root.hidden { ContextMenu.close(); } }
     background: transparent;
     property <bool> opened: ContextMenu.opened;
-    out property <float> phase: root.opened ? 1.0 : 0.0;
-    visible: root.opened;
-    animate phase {
-        duration: AppColors.motion && root.opened ? 120ms : 0ms;
-        easing: cubic-bezier(0.16, 1, 0.3, 1);
+    // Glass-Lab-2.3 spring morph open/close (26px->20px radius, scale 0.92->1.0, smooth fade; 0% idle CPU).
+    property <float> sim-p: 0.0;
+    property <float> sim-v: 0.0;
+    property <bool> sim-active: false;
+    out property <float> phase: clamp(root.sim-p, 0.0, 1.0);
+    property <float> cover-t: clamp((root.sim-p - 0.05) / 0.58, 0.0, 1.0);
+    property <float> cover-alpha: root.cover-t * root.cover-t * (3.0 - 2.0 * root.cover-t);
+    visible: root.opened || root.sim-p > 0.01;
+    changed opened => {
+        if AppColors.motion {
+            root.sim-active = true;
+        } else {
+            root.sim-p = root.opened ? 1.0 : 0.0;
+            root.sim-v = 0.0;
+            root.sim-active = false;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: AppColors.motion && root.sim-active;
+        triggered => {
+            let target = root.opened ? 1.0 : 0.0;
+            let k = root.opened ? 460.0 : 580.0;
+            let d = root.opened ? 30.0 : 44.0;
+            root.sim-v = root.sim-v + ((target - root.sim-p) * k - root.sim-v * d) * 0.016;
+            root.sim-p = clamp(root.sim-p + root.sim-v * 0.016, 0.0, 1.03);
+            if abs(root.sim-p - target) < 0.003 && abs(root.sim-v) < 0.03 {
+                root.sim-p = target;
+                root.sim-v = 0.0;
+                root.sim-active = false;
+            }
+        }
     }
     // Keep focus on the underlying TextInput so its text selection & caret remain 100% intact
     // for Cut / Copy / Paste / Select All!
@@ -115,47 +142,49 @@ export component ContextMenuHost inherits Rectangle {
         }
     }
 
-    property <length> menu-w: 158px;
-    property <length> menu-h: list.preferred-height + 10px;
+    property <length> menu-w: 172px;
+    property <length> menu-h: list.preferred-height + 16px;
     property <length> target-x: max(8px, min(ContextMenu.anchor-x + 2px, root.width - root.menu-w - 8px));
     property <length> target-y: ContextMenu.anchor-y + root.menu-h + 10px > root.height
         ? max(8px, ContextMenu.anchor-y - root.menu-h - 2px)
         : max(8px, ContextMenu.anchor-y + 2px);
+    property <float> morph-scale: 0.92 + 0.08 * root.sim-p;
+    property <length> cur-w: root.menu-w * root.morph-scale;
+    property <length> cur-h: root.menu-h * root.morph-scale;
     out property <length> menu-x: menu.x;
     out property <length> menu-y: menu.y;
     out property <length> menu-width: menu.width;
     out property <length> menu-height: menu.height;
 
-    // Render directly onto the main framebuffer at fixed 50% Liquid Glass opacity from Frame 1
-    // (no Opacity::need_layer offscreen FBO -> zero opacity ramp/snap, zero shadow pop-in, zero stale cache!).
     menu:= Rectangle {
         x: root.target-x;
-        y: root.target-y + (1.0 - root.phase) * 3px;
-        width: root.menu-w;
-        height: root.menu-h;
+        y: root.target-y - (1.0 - root.phase) * 4px;
+        width: root.cur-w;
+        height: root.cur-h;
         background: transparent;
+        opacity: root.cover-alpha;
 
-        // Slot 9 (L3+): Fixed 50% Liquid Glass floating context menu surface!
+        // Slot 9 (L3+): Glass-Lab-2.3 20px-26px morphing refractive Liquid Glass menu surface!
         Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
-            border-radius: 13px;
+            border-radius: 26px - 6px * root.phase;
             background: AppColors.inline-glass && !AppColors.high-contrast ? (root.surface-dark ? #070dc901 : #070d4901) : AppColors.surface;
             border-width: AppColors.inline-glass && !AppColors.high-contrast ? 0px : 1px;
             border-color: AppColors.edge;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-blur: 28px;
             drop-shadow-color: AppColors.inline-glass && !AppColors.high-contrast ? transparent : AppColors.shadow-l3-color;
         }
 
         menu-keys:= FocusScope {
             enabled: root.opened;
-            x: 5px;
-            y: 5px;
-            width: parent.width - 10px;
-            height: parent.height - 10px;
+            x: 8px;
+            y: 8px;
+            width: max(0px, parent.width - 16px);
+            height: max(0px, parent.height - 16px);
             key-pressed(event) => {
                 if ContextMenu.handle-key(event.text) {
                     return accept;
@@ -184,19 +213,20 @@ export component ContextMenuHost inherits Rectangle {
                     }
 
                     Rectangle {
-                        height: 30px;
-                        border-radius: 8px;
+                        height: 32px;
+                        border-radius: 11px;
                         background: item.enabled && index == ContextMenu.highlighted
                             ? root.item-hover : transparent;
+                        animate background { duration: AppColors.motion ? 100ms : 0ms; }
                         accessible-role: button;
                         accessible-label: item.title;
                         accessible-enabled: item.enabled;
                         accessible-action-default => { ContextMenu.trigger(index); }
 
                         Text {
-                            x: 10px;
+                            x: 11px;
                             y: 0px;
-                            width: parent.width - 20px;
+                            width: max(0px, parent.width - 22px);
                             height: parent.height;
                             text: item.title;
                             font-size: 12px;
@@ -217,6 +247,7 @@ export component ContextMenuHost inherits Rectangle {
                                 }
                             }
                             clicked => {
+                                AppColors.keyboard-focus = false;
                                 ContextMenu.trigger(index);
                             }
                         }

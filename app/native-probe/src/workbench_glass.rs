@@ -6,7 +6,7 @@ pub struct Controller {
     ui: slint::Weak<Workbench>,
     services: Arc<Services>,
     timer: slint::Timer,
-    confirmed: Cell<Option<(GlassQuality, u8)>>,
+    confirmed: Cell<Option<(GlassQuality, u8, bool)>>,
     writes: Cell<u64>,
     failures: Cell<u64>,
 }
@@ -36,9 +36,10 @@ impl Controller {
         });
         match c.services.preferences.lock().unwrap().read() {
             Ok(p) => {
-                c.confirmed.set(Some((p.glass_quality, p.glass_opacity)));
+                c.confirmed.set(Some((p.glass_quality, p.glass_opacity, p.adaptive_text)));
                 ui.set_glass_quality(index(p.glass_quality));
                 ui.set_bg_material(f32::from(p.glass_opacity));
+                ui.set_adaptive_text(p.adaptive_text);
                 ui.set_glass_loaded(true);
             }
             Err(error) => {
@@ -71,6 +72,7 @@ impl Controller {
         let requested = (
             quality(ui.get_glass_quality()),
             ui.get_bg_material().round().clamp(0., 100.) as u8,
+            ui.get_adaptive_text(),
         );
         if requested == previous {
             return;
@@ -80,7 +82,7 @@ impl Controller {
             .preferences
             .lock()
             .unwrap()
-            .save_glass(requested.0, requested.1);
+            .save_glass_settings(requested.0, requested.1, requested.2);
         match result {
             Ok(_) => {
                 self.confirmed.set(Some(requested));
@@ -92,6 +94,7 @@ impl Controller {
                 eprintln!("Glass preferences save: {error:#}");
                 ui.set_glass_quality(index(previous.0));
                 ui.set_bg_material(f32::from(previous.1));
+                ui.set_adaptive_text(previous.2);
                 ui.set_glass_error("玻璃设置保存失败，已恢复上次值。".into());
             }
         }
@@ -99,10 +102,11 @@ impl Controller {
     pub fn reload(&self) -> anyhow::Result<()> {
         self.timer.stop();
         let p = self.services.preferences.lock().unwrap().read()?;
-        self.confirmed.set(Some((p.glass_quality, p.glass_opacity)));
+        self.confirmed.set(Some((p.glass_quality, p.glass_opacity, p.adaptive_text)));
         if let Some(ui) = self.ui.upgrade() {
             ui.set_glass_quality(index(p.glass_quality));
             ui.set_bg_material(f32::from(p.glass_opacity));
+            ui.set_adaptive_text(p.adaptive_text);
             ui.set_glass_loaded(true);
             ui.set_glass_error("".into());
         }

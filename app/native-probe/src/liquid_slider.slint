@@ -19,22 +19,71 @@ export component LiquidSlider inherits Rectangle {
     out property <bool> is-holding:root.holding;
     out property <bool> is-dragging:root.dragging;
     out property <float> active-morph:root.thumb-morph;
-    changed enabled=>{if !root.enabled&&root.holding{root.holding=false;root.dragging=false;root.set-value(root.start-value);}}
+    changed enabled=>{if !root.enabled&&root.holding{root.holding=false;root.dragging=false;root.rubber-x=0.0;root.set-value(root.start-value);}}
     property <float> raw-fraction:max(0,min(1,(root.value - root.minimum)/max(0.001,root.maximum - root.minimum)));
-    property <float> visual-fraction:root.raw-fraction;
-    animate visual-fraction {duration:AppColors.motion&&!root.dragging?190ms:0ms;easing:cubic-bezier(0.25,0.88,0.32,1);}
+
+    // Glass-Lab-2.3 velocity-driven jelly inertia spring + volume-preserving squash-and-stretch + rubber-band bounds (0.0% idle CPU).
+    property <float> sim-pos:0.0;
+    property <float> sim-vel:0.0;
+    property <float> stretch-x:1.0;
+    property <float> stretch-vel:0.0;
+    property <float> rubber-x:0.0;
+    property <bool> sim-active:false;
+    init=>{root.sim-pos=root.raw-fraction;}
+    changed raw-fraction=>{
+        if AppColors.motion {
+            root.sim-active=true;
+        } else {
+            root.sim-pos=root.raw-fraction;
+            root.sim-vel=0.0;
+            root.stretch-x=1.0;
+            root.stretch-vel=0.0;
+            root.rubber-x=0.0;
+            root.sim-active=false;
+        }
+    }
+    Timer {
+        interval:16ms;
+        running:AppColors.motion&&root.sim-active;
+        triggered=>{
+            let target=root.raw-fraction;
+            let k=root.holding?680.0:220.0;
+            let d=root.holding?46.0:20.0;
+            root.sim-vel=root.sim-vel+((target - root.sim-pos)*k - root.sim-vel*d)*0.016;
+            root.sim-pos=clamp(root.sim-pos + root.sim-vel*0.016, -0.02, 1.02);
+            let want-s=1.0 + min(0.32, abs(root.sim-vel)*0.085);
+            root.stretch-vel=root.stretch-vel+((want-s - root.stretch-x)*350.0 - root.stretch-vel*15.0)*0.016;
+            root.stretch-x=clamp(root.stretch-x + root.stretch-vel*0.016, 0.82, 1.34);
+            if !root.holding {
+                root.rubber-x=root.rubber-x*0.72;
+                if abs(root.rubber-x)<0.05 { root.rubber-x=0.0; }
+                if abs(root.sim-pos - target)<0.0008&&abs(root.sim-vel)<0.006&&abs(root.stretch-x - 1.0)<0.003&&abs(root.stretch-vel)<0.03&&abs(root.rubber-x)<0.05 {
+                    root.sim-pos=target;
+                    root.sim-vel=0.0;
+                    root.stretch-x=1.0;
+                    root.stretch-vel=0.0;
+                    root.rubber-x=0.0;
+                    root.sim-active=false;
+                }
+            }
+        }
+    }
+
+    property <float> visual-fraction:AppColors.motion?clamp(root.sim-pos,0.0,1.0):root.raw-fraction;
+    property <float> eff-sx:AppColors.motion?root.stretch-x:1.0;
+    property <float> eff-sy:1.0/sqrt(max(0.76,root.eff-sx));
 
     // Liquid Glass UI v2.3.0: thumb expands into a crystal refractive lens both while held
     // AND while gliding across the track after a click (`travelling`), settling cleanly at rest.
-    property <bool> travelling:abs(root.visual-fraction - root.raw-fraction)>0.035;
+    property <bool> travelling:AppColors.motion&&(abs(root.sim-pos - root.raw-fraction)>0.02||abs(root.sim-vel)>0.18);
     property <float> thumb-morph:AppColors.motion&&root.enabled&&(root.holding||root.travelling)?1.0:0.0;
-    animate thumb-morph {duration:AppColors.motion?(root.holding?135ms:245ms):0ms;easing:root.holding?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
+    animate thumb-morph {duration:AppColors.motion?(root.holding?125ms:245ms):0ms;easing:root.holding?cubic-bezier(0.22,1.22,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
     property <length> track-pad:23px;
     property <length> track-w:max(1px,root.width - root.track-pad*2);
-    property <length> thumb-cx:root.track-pad + root.visual-fraction * root.track-w;
-    property <length> thumb-w:32px + 14px * root.thumb-morph;
-    property <length> thumb-h:19px + 10px * root.thumb-morph;
+    property <length> thumb-cx:root.track-pad + root.visual-fraction * root.track-w + (AppColors.motion?root.rubber-x*1px:0px);
+    property <length> thumb-w:(32px + 14px * root.thumb-morph) * root.eff-sx;
+    property <length> thumb-h:(19px + 10px * root.thumb-morph) * root.eff-sy;
     property <bool> gpu-thumb:AppColors.inline-glass&&!AppColors.high-contrast&&root.enabled;
 
     function set-value(v:float){
@@ -46,20 +95,6 @@ export component LiquidSlider inherits Rectangle {
     }
     function commit(v:float){root.set-value(v);root.released(root.value);}
 
-    // Subtle reference tick dots right beneath 0%, 50%, 100%
-    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
-        x:root.track-pad - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
-        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
-    }
-    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
-        x:root.track-pad + root.track-w/2 - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
-        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
-    }
-    if root.fill-rail&&!AppColors.high-contrast:Rectangle {
-        x:root.track-pad + root.track-w - 1.5px;y:parent.height/2 + 6px;width:3px;height:3px;border-radius:1.5px;
-        background:AppColors.effective-dark?rgba(226,232,240,0.30):rgba(15,23,42,0.20);
-    }
-
     // Slim 6px rounded trough & vivid active fill
     Rectangle {
         x:root.track-pad;y:(parent.height - 6px)/2;width:root.track-w;height:6px;border-radius:3px;
@@ -67,26 +102,26 @@ export component LiquidSlider inherits Rectangle {
         if root.fill-rail:Rectangle {
             x:0px;y:0px;width:max(0px,min(parent.width,root.thumb-cx - root.track-pad));height:parent.height;
             border-radius:3px;
-            background:root.enabled?AppColors.accent:AppColors.accent.with-alpha(0.32);
+            background:root.enabled?AppColors.accent:AppColors.accent.with-alpha(0.38);
         }
     }
 
-    // Resting pure white solid capsule (fades smoothly 1 -> 0 as crystal lens takes over on press!)
+    // Resting pure white solid capsule (stays visible even when disabled; fades 1 -> 0 on press!)
     if !root.gpu-thumb||root.thumb-morph<0.995:Rectangle {
         x:root.thumb-cx - root.thumb-w/2;
         y:(parent.height - root.thumb-h)/2;
         width:root.thumb-w;height:root.thumb-h;
         border-radius:min(self.width,self.height)/2;
-        border-width:!root.enabled||AppColors.high-contrast?1px:0px;
-        border-color:AppColors.edge;
-        background:!root.enabled?AppColors.inset:AppColors.high-contrast?AppColors.field:#ffffff;
+        border-width:AppColors.high-contrast?1px:0.75px;
+        border-color:AppColors.high-contrast?AppColors.edge:rgba(255,255,255,0.92);
+        background:AppColors.high-contrast?AppColors.field:#ffffff;
         drop-shadow-offset-y:2px;drop-shadow-blur:6px;
-        drop-shadow-color:!root.enabled||AppColors.high-contrast?transparent:rgba(2,6,18,0.28);
-        opacity:root.gpu-thumb?clamp(1.0 - root.thumb-morph,0.0,1.0):1.0;
+        drop-shadow-color:AppColors.high-contrast?transparent:rgba(2,6,18,root.enabled?0.26:0.14);
+        opacity:(root.enabled?1.0:0.86)*(root.gpu-thumb?clamp(1.0 - root.thumb-morph,0.0,1.0):1.0);
     }
 
-    // Keyboard focus contour following the capsule thumb.
-    if keys.has-focus&&root.enabled:Rectangle {
+    // Keyboard focus contour following the capsule thumb (:focus-visible, never on mouse click!).
+    if AppColors.keyboard-focus&&keys.has-focus&&root.enabled:Rectangle {
         x:root.thumb-cx - root.thumb-w/2 - 3px;
         y:(parent.height - root.thumb-h)/2 - 3px;
         width:root.thumb-w + 6px;height:root.thumb-h + 6px;
@@ -107,9 +142,10 @@ export component LiquidSlider inherits Rectangle {
     accessible-action-increment=>{root.commit(root.value+root.step);}accessible-action-decrement=>{root.commit(root.value - root.step);}
     accessible-action-set-value(v)=>{if v.is-float(){root.commit(v.to-float());}}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{
-        if event.text==Key.RightArrow||event.text==Key.UpArrow{root.commit(root.value+root.step);return accept;}
-        if event.text==Key.LeftArrow||event.text==Key.DownArrow{root.commit(root.value - root.step);return accept;}
-        if event.text==Key.Home{root.commit(root.minimum);return accept;}if event.text==Key.End{root.commit(root.maximum);return accept;}return reject;
+        if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}
+        if event.text==Key.RightArrow||event.text==Key.UpArrow{AppColors.keyboard-focus=true;root.commit(root.value+root.step);return accept;}
+        if event.text==Key.LeftArrow||event.text==Key.DownArrow{AppColors.keyboard-focus=true;root.commit(root.value - root.step);return accept;}
+        if event.text==Key.Home{AppColors.keyboard-focus=true;root.commit(root.minimum);return accept;}if event.text==Key.End{AppColors.keyboard-focus=true;root.commit(root.maximum);return accept;}return reject;
     }}
     touch:=TouchArea {enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
@@ -117,12 +153,20 @@ export component LiquidSlider inherits Rectangle {
             // Slint emits Cancel with PointerEventButton.other (i-slint-core input_items.rs);
             // handle Cancel before filtering left-button events so gesture cancellation always rolls back!
             if event.kind==PointerEventKind.cancel{
-                if root.holding{root.holding=false;root.dragging=false;root.set-value(root.start-value);}
+                if root.holding{root.holding=false;root.dragging=false;root.rubber-x=0.0;root.set-value(root.start-value);if AppColors.motion{root.sim-active=true;}}
             } else if event.button==PointerEventButton.left{
-                if event.kind==PointerEventKind.down{keys.focus();root.holding=true;root.start-value=root.value;root.dragging=false;root.position(self.mouse-x);}
-                if event.kind==PointerEventKind.up&&root.holding{root.holding=false;root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
+                if event.kind==PointerEventKind.down{AppColors.keyboard-focus=false;root.holding=true;root.start-value=root.value;root.dragging=false;root.rubber-x=0.0;root.position(self.mouse-x);if AppColors.motion{root.sim-active=true;}}
+                if event.kind==PointerEventKind.up&&root.holding{root.holding=false;root.dragging=false;root.position(self.mouse-x);root.released(root.value);if AppColors.motion{root.sim-active=true;}}
             }
         }
-        moved=>{if self.pressed&&root.holding{root.dragging=true;root.position(self.mouse-x);}}
+        moved=>{if self.pressed&&root.holding{
+            root.dragging=true;
+            root.position(self.mouse-x);
+            let raw=(self.mouse-x - root.track-pad)/root.track-w;
+            let over=raw<0.0?raw:(raw>1.0?(raw - 1.0):0.0);
+            let sgn=over<0.0?-1.0:1.0;
+            root.rubber-x=over==0.0?0.0:sgn*(1.0 - 1.0/(abs(over)*2.2 + 1.0))*5.5;
+            if AppColors.motion{root.sim-active=true;}
+        }}
     }
 }

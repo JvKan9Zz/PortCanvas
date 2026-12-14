@@ -122,6 +122,7 @@ struct LumaKey {
     dialog_scrim_kind: u8,
     settings_active: bool,
     dialog_active: bool,
+    adaptive_text: bool,
 }
 
 pub struct Controller {
@@ -148,7 +149,6 @@ pub struct Controller {
     luma_key: RefCell<Option<LumaKey>>,
     luma_sampled_at: Cell<Option<Instant>>,
     nav_ink: RefCell<AdaptiveInkState>,
-    header_ink: RefCell<AdaptiveInkState>,
     main_ink: RefCell<AdaptiveInkState>,
     settings_ink: RefCell<AdaptiveInkState>,
     dialog_ink: RefCell<AdaptiveInkState>,
@@ -249,7 +249,6 @@ impl Controller {
             luma_key: RefCell::new(None),
             luma_sampled_at: Cell::new(None),
             nav_ink: RefCell::new(AdaptiveInkState::new(false)),
-            header_ink: RefCell::new(AdaptiveInkState::new(false)),
             main_ink: RefCell::new(AdaptiveInkState::new(false)),
             settings_ink: RefCell::new(AdaptiveInkState::new(false)),
             dialog_ink: RefCell::new(AdaptiveInkState::new(false)),
@@ -545,9 +544,11 @@ impl Controller {
                         .is_some_and(|ui| ui.get_blur_workbench())
                     {
                         // The workbench is the first explicit cached Layer. Settings and dialogs
-                        // are siblings, rendered at full sharpness after it.
+                        // are siblings, rendered at full sharpness after it. Keep depth-of-field
+                        // blur subtle (0.35) so raised Settings/Dialogs visibly bend & refract
+                        // wallpaper contours around their curved 3D glass bevels!
                         i_slint_renderer_femtovg::blur_first_cached_layer(
-                            3.,
+                            0.35,
                             render.backdrop_blur_rev.get(),
                         );
                     }
@@ -792,7 +793,12 @@ impl Controller {
         let has_frame = ui.get_bg_has_frame() && !ui.get_bg_color_preview();
         let bg_custom = ui.get_bg_custom();
         let bg_color_preview = ui.get_bg_color_preview();
+        let adaptive_text = ui.get_adaptive_text();
         let dark_theme = ui.get_material_tint().red() < 128;
+        if !adaptive_text {
+            self.sync_non_inline_ink(ui);
+            return;
+        }
         let bg_color = if bg_color_preview {
             ui.get_bg_picker_color()
         } else if bg_custom {
@@ -977,6 +983,7 @@ impl Controller {
             dialog_scrim_kind,
             settings_active,
             dialog_active,
+            adaptive_text,
         };
         let is_video = ui.get_bg_video() && has_frame;
         let now = Instant::now();
@@ -1275,18 +1282,22 @@ impl Controller {
                 terminal_float_rect.map(|_| float_sample),
             )
         };
+        // Adaptive text polarity (backgrounds remain 100% strictly theme-locked in Light/Dark!):
+        // - Main pane + top header stay unified so the header and workspace never clash;
+        // - Left nav rail evaluates its own text/icon ink polarity so dark wallpaper left edges
+        //   render crisp pure-white nav icons/labels instead of black-on-charcoal!
+        let shell_m = main_m * 0.80 + hdr_m * 0.20;
+        let shell_bf = main_bf * 0.80 + hdr_bf * 0.20;
+        let shell_dark = self
+            .main_ink
+            .borrow_mut()
+            .update(shell_m, shell_bf, deterministic, now);
         let nav_dark = self
             .nav_ink
             .borrow_mut()
             .update(nav_m, nav_bf, deterministic, now);
-        let header_dark = self
-            .header_ink
-            .borrow_mut()
-            .update(hdr_m, hdr_bf, deterministic, now);
-        let work_dark = self
-            .main_ink
-            .borrow_mut()
-            .update(main_m, main_bf, deterministic, now);
+        let header_dark = shell_dark;
+        let work_dark = shell_dark;
         if ui.get_nav_on_dark() != nav_dark {
             ui.set_nav_on_dark(nav_dark);
         }
@@ -1912,9 +1923,9 @@ impl Controller {
         const SHADOW_ELEV_L4_MODAL: f32 = 3.8;
         let floating_ui_op = (base_opacity * 0.72 + 0.12).min(1.0);
         let panel_disp = if quality == 2 {
-            0.095
+            0.072
         } else if quality == 1 {
-            0.045
+            0.036
         } else {
             0.0
         };
@@ -1943,10 +1954,10 @@ impl Controller {
         let slots = [
             // Slot 0 (L1): Primary wallpaper shell panels (shared full-window GPU backdrop cache!)
             make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, MODE_WORKBENCH, tint, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
-            // Slot 1 (L4): Settings modal panel (v2.3.0 fixed 50% card profile, cached across glide & settled!)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
-            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (v2.3.0 fixed 50% card profile)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
+            // Slot 1 (L4): Settings modal panel (pre-softened backdrop_kind=2 -> crisp curved 3D bevel refraction!)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 2, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
+            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (pre-softened backdrop_kind=2)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 2, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
             // Slot 3 (L3): Scroll-through floating UI docks (AI composer dock & queued tray)
             make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, MODE_WORKBENCH, raised_tint, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
             // Slot 4 (L2): Active left nav rail vertical crystal slider bubble

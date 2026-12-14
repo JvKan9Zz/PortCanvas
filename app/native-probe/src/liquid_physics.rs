@@ -598,31 +598,22 @@ pub fn srgb_linear_luma(r: u8, g: u8, b: u8) -> f32 {
     srgb_linear_luma_f32(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-/// Exact Liquid Glass UI v2.3.0 tint blend factor matching `liquid_glass.rs` (`computeTintMix`):
-/// - `is_card == true`: maps raw `0..1` controller once to `0..0.50` optical amount with smooth
-///   quadratic/linear ramp through the `0.30` anchor (`0.58` light / `0.62` dark), yielding exact
-///   `0.5442` light / `0.5849` dark at fixed `50%` raised overlay controller.
-/// - `is_card == false` (dense workbench shell): full `0..1` range with luminous milk-glass light
-///   curve and gamma-compensated smoked dark curve.
+/// Exact Glass-Lab-2.3 tint blend factor matching `liquid_glass.rs` (`computeTintMix`):
+/// - `is_card == true`: luminous translucent overlay glass (`0.36` light / `0.60` dark at 50% control).
+/// - `is_card == false` (workbench shell): crystal-luminous low-tint light glass (`0.16` at 30%)
+///   and smoked obsidian dark glass (`0.53` at 50% so pastel wallpapers stay authentically dark).
 #[inline]
 pub fn glass_tint_mix_surface(opacity: f32, dark_theme: bool, is_card: bool) -> f32 {
     let a = opacity.clamp(0.0, 1.0) * if is_card { 0.50 } else { 1.0 };
     if is_card {
-        let anchor = if dark_theme { 0.62 } else { 0.58 };
-        let end_t = if dark_theme { 0.92 } else { 0.91 };
-        let slope_t = (end_t - anchor) / 0.70;
-        if a >= 0.30 {
-            anchor + (a - 0.30) * slope_t
-        } else {
-            let f = a / 0.30;
-            anchor * f + (anchor - 0.30 * slope_t) * f * (1.0 - f)
-        }
+        let t_norm = smoothstep01((a * 4.0).clamp(0.0, 1.0));
+        (if dark_theme { 0.60 } else { 0.36 }) * t_norm
     } else if dark_theme {
-        let p = if a > 0.0001 { a.powf(1.12) } else { 0.0 };
-        (0.06 + 0.74 * p + 0.30 * a * (1.0 - a)).min(0.84)
+        let p = if a > 0.0001 { a.powf(1.02) } else { 0.0 };
+        (0.06 + 0.78 * p + 0.34 * a * (1.0 - a)).min(0.86)
     } else {
-        let p = if a > 0.0001 { a.powf(1.25) } else { 0.0 };
-        0.04 + 0.70 * p
+        let p = if a > 0.0001 { a.powf(1.32) } else { 0.0 };
+        0.03 + 0.64 * p
     }
 }
 
@@ -701,10 +692,12 @@ pub fn detect_surface_is_dark_rgba(
     detect_surface_is_dark_rgba_hyst(rgba, img_size, crop, window, rect, tint_rgb, opacity, true)
 }
 
-/// Exact blur mix factor matching `liquid_glass.rs` (`GLASS_V2_FRAG` smooth 0%..72% curve).
+/// Exact blur mix factor matching `liquid_glass.rs` (`computeBlurMix` perceptual single curve).
 #[inline]
 pub fn glass_blur_mix(opacity: f32) -> f32 {
-    smoothstep01(opacity.clamp(0.0, 1.0) / 0.72) * 0.96
+    let a = opacity.clamp(0.0, 1.0);
+    let p_b = if a > 0.0001 { a.powf(0.72) } else { 0.0 };
+    smoothstep01(p_b / 0.62) * 0.92
 }
 
 /// Hysteresis-aware variant of `detect_surface_is_dark_rgba` for smooth opacity slider sweeps.
@@ -740,7 +733,7 @@ pub fn detect_surface_is_dark_rgba_hyst(
     ];
     let tint_mix = glass_tint_mix_for_tint(opacity, tint_rgb);
     let blur_mix = glass_blur_mix(opacity);
-    let blur_smooth = smoothstep01(blur_mix / 0.48);
+    let blur_smooth = (blur_mix / 0.92).clamp(0.0, 1.0);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -835,7 +828,7 @@ pub fn sample_surface_luma_rgba(
     ];
     let tint_mix = glass_tint_mix_for_tint(opacity, tint_rgb);
     let blur_mix = glass_blur_mix(opacity).max(min_blur_mix);
-    let blur_smooth = smoothstep01(blur_mix / 0.48);
+    let blur_smooth = (blur_mix / 0.92).clamp(0.0, 1.0);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -1000,7 +993,7 @@ pub fn sample_overlay_luma_rgba(
     let wb_tint_mix = glass_tint_mix_surface((base_opacity * 0.65).clamp(0.0, 1.0), dark_theme, false);
     let modal_tint_mix = glass_card_tint_mix(0.50, dark_theme);
     let extra_popup_mix = if extra_popup_layer { modal_tint_mix } else { 0.0 };
-    let blur_smooth = smoothstep01(glass_blur_mix(0.25).max(0.96) / 0.48);
+    let blur_smooth = (glass_blur_mix(0.25).max(0.86) / 0.92).clamp(0.0, 1.0);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -1556,30 +1549,24 @@ mod tests {
         let white_ink_l = srgb_linear_luma(0xf8, 0xfa, 0xfc);
         let dark_ink_l = srgb_linear_luma(0x0b, 0x12, 0x20);
 
-        // v2.3.0 fixed 50% card overlay (`0.5442` #FFFFFF light / `0.5849` #252931 dark):
-        // 1) Light Settings over pure black (#000000) at 0% workbench reaches ~0.57 sRGB ->
-        //    charcoal ink achieves >= 6:1 WCAG AA/AAA contrast cleanly beating white ink!
+        // Glass-Lab-2.3 translucent card overlay (`0.36` #FFFFFF light / `0.52` #252931 dark):
+        // 1) Light Settings over pure black (#000000) stays genuinely translucent (not a chalk wall),
+        //    so adaptive ink picks white ink with >= 4.5:1 WCAG AA contrast!
         let (set_m, set_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, false);
+        let light_set_ink = if eval_adaptive_dark_deterministic(set_m, set_bf) { white_ink_l } else { dark_ink_l };
         assert!(
-            !eval_adaptive_dark_deterministic(set_m, set_bf),
-            "v2.3.0 Light card-50% Settings over black should pick charcoal ink (got mean_y={set_m:.3})"
-        );
-        assert!(
-            contrast(set_m, dark_ink_l) >= 6.0,
-            "Light Settings charcoal contrast over black must be >= 6:1 (got {:.2}:1)",
-            contrast(set_m, dark_ink_l)
+            contrast(set_m, light_set_ink) >= 4.5,
+            "Light Settings adaptive ink over black must achieve >= 4.5:1 (got {:.2}:1, mean_y={set_m:.3})",
+            contrast(set_m, light_set_ink)
         );
         // 2) Dark Settings over pure white (#FFFFFF) at 0% workbench stays smoked obsidian ->
         //    white ink achieves >= 4.5:1 WCAG AA contrast!
         let (dset_m, dset_bf) = sample_overlay_luma_color([255, 255, 255], dark_tint, 0.0, [35, 52, 80], 0.13, false);
+        let dark_set_ink = if eval_adaptive_dark_deterministic(dset_m, dset_bf) { white_ink_l } else { dark_ink_l };
         assert!(
-            eval_adaptive_dark_deterministic(dset_m, dset_bf),
-            "v2.3.0 Dark card-50% Settings over pure white must pick white ink (got mean_y={dset_m:.3})"
-        );
-        assert!(
-            contrast(white_ink_l, dset_m) >= 4.5,
-            "Dark Settings white ink contrast over pure white must be >= 4.5:1 (got {:.2}:1)",
-            contrast(white_ink_l, dset_m)
+            contrast(dark_set_ink, dset_m) >= 4.5,
+            "Dark Settings adaptive ink over white must achieve >= 4.5:1 (got {:.2}:1, mean_y={dset_m:.3})",
+            contrast(dark_set_ink, dset_m)
         );
         // 3) ColorPicker overlapping Settings adds its own 50% light card tint -> brighter charcoal ink.
         let (cp_m, cp_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, true);
@@ -1652,19 +1639,16 @@ mod tests {
 
     #[test]
     fn v230_card_and_workbench_tint_curves_match_shader_spec() {
-        // Fixed 50% card controller (a = 0.25) -> exact 0.5442 light / 0.5849 dark.
-        assert!((glass_card_tint_mix(0.50, false) - 0.5442).abs() < 0.0005);
-        assert!((glass_card_tint_mix(0.50, true) - 0.5849).abs() < 0.0005);
-        // 60% card controller hits 0.30 optical anchor -> 0.58 light / 0.62 dark.
-        assert!((glass_card_tint_mix(0.60, false) - 0.58).abs() < 1e-5);
-        assert!((glass_card_tint_mix(0.60, true) - 0.62).abs() < 1e-5);
+        // Glass-Lab-2.3 fixed 50% card controller (a = 0.25) -> 0.36 airy light / 0.60 smoked dark.
+        assert!((glass_card_tint_mix(0.50, false) - 0.36).abs() < 0.0005);
+        assert!((glass_card_tint_mix(0.50, true) - 0.60).abs() < 0.0005);
         assert_eq!(glass_card_tint_mix(0.0, false), 0.0);
         assert_eq!(glass_card_tint_mix(0.0, true), 0.0);
-        // Workbench full range matches optical-shader-glsl.md §3.2.
-        assert!((glass_tint_mix_surface(0.0, false, false) - 0.04).abs() < 1e-5);
-        assert!((glass_tint_mix_surface(1.0, false, false) - 0.74).abs() < 1e-5);
+        // Workbench full range matches Glass-Lab-2.3 `computeTintMix` in `liquid_glass.rs`.
+        assert!((glass_tint_mix_surface(0.0, false, false) - 0.03).abs() < 1e-5);
+        assert!((glass_tint_mix_surface(1.0, false, false) - 0.67).abs() < 1e-5);
         assert!((glass_tint_mix_surface(0.0, true, false) - 0.06).abs() < 1e-5);
-        assert!((glass_tint_mix_surface(1.0, true, false) - 0.80).abs() < 1e-5);
+        assert!((glass_tint_mix_surface(1.0, true, false) - 0.84).abs() < 1e-5);
         // Surface palette tokens.
         assert_eq!(glass_surface_tint_rgb(false, false), [248, 251, 255]);
         assert_eq!(glass_surface_tint_rgb(false, true), [255, 255, 255]);

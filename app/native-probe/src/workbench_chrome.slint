@@ -110,8 +110,8 @@ export component NavButton inherits Rectangle {
         color:root.text-color;font-size:11px;font-weight:root.selected?AppColors.medium-weight:AppColors.body-weight;
         horizontal-alignment:center;vertical-alignment:center;
     }
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled&&!root.shared-selection;clicked=>{keys.focus();root.clicked();}}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.clicked();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled&&!root.shared-selection;clicked=>{AppColors.keyboard-focus=false;root.clicked();}}
 }
 export component DeviceListItem inherits Rectangle {
     in property <string> name;
@@ -132,8 +132,8 @@ export component DeviceListItem inherits Rectangle {
     }
     Text {x:50px;y:12px;width:parent.width - 64px;height:28px;text:root.name;color:root.selected?AppColors.accent-ink:AppColors.ink;font-size:14px;vertical-alignment:center;overflow:elide;}
     Text {x:12px;y:47px;width:parent.width - 24px;height:20px;text:root.address;color:AppColors.muted;overflow:elide;font-size:12px;vertical-alignment:center;}
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled;clicked=>{keys.focus();root.clicked();}}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.clicked();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled;clicked=>{AppColors.keyboard-focus=false;root.clicked();}}
 }
 export component ConnectionBadge inherits Rectangle {
     in property <string> text;in property <int> phase;
@@ -145,7 +145,7 @@ export component ConnectionBadge inherits Rectangle {
     property <length> pad-right:CapsuleMetrics.pad-text(self.height);
     property <length> cap-gap:CapsuleMetrics.gap(self.height);
     preferred-width:caption.preferred-width + root.pad-left + root.dot-size + root.cap-gap + root.pad-right;height:28px;preferred-height:28px;horizontal-stretch:0;vertical-stretch:0;
-    border-radius:CapsuleMetrics.radius(self.width,self.height);border-width:1px;border-color:root.tone.with-alpha(root.surface-dark?0.26:0.20);background:AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(27,30,36,0.44 + 0.34 * AppColors.eff-op):rgba(255,255,255,0.58 + 0.30 * AppColors.eff-op)):(!root.surface-dark?(root.phase==2?rgba(240,253,244,0.60 + 0.32 * AppColors.eff-op):root.phase==3?rgba(255,241,242,0.60 + 0.32 * AppColors.eff-op):rgba(255,255,255,0.58 + 0.32 * AppColors.eff-op)):rgba(15,23,42,0.48 + 0.18 * AppColors.eff-op))):root.tone.with-alpha(root.surface-dark?0.12:0.07);
+    border-radius:CapsuleMetrics.radius(self.width,self.height);border-width:1px;border-color:root.tone.with-alpha(root.surface-dark?0.26:0.20);background:AppColors.inline-glass?(AppColors.dark?rgba(30,36,46,0.36 + 0.36 * AppColors.eff-op):(root.phase==2?rgba(240,253,244,0.34 + 0.34 * AppColors.eff-op):root.phase==3?rgba(255,241,242,0.34 + 0.34 * AppColors.eff-op):rgba(255,255,255,0.28 + 0.34 * AppColors.eff-op))):root.tone.with-alpha(root.surface-dark?0.12:0.07);
     Rectangle {x:root.pad-left;y:(parent.height - root.dot-size)/2;width:root.dot-size;height:root.dot-size;border-radius:root.dot-size/2;background:root.tone;}
     caption:=Text {x:root.pad-left + root.dot-size + root.cap-gap;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - root.pad-left - root.dot-size - root.cap-gap - root.pad-right);height:parent.height;text:root.text;font-size:12px;font-weight:AppColors.medium-weight;color:root.tone;vertical-alignment:center;}
 }

@@ -1754,13 +1754,17 @@ mod phase2_control_tests {
     slint::slint! {
         import {AppColors} from "action_button.slint";
         import {LiquidSlider} from "liquid_slider.slint";
+        import {LiquidSwitch} from "liquid_switch.slint";
         import {SegmentedChoice} from "settings_controls.slint";
+        import {SelectPopup, SelectPopupHost} from "select_popup.slint";
 
         export component CancelHarness inherits Window {
             width: 320px;
-            height: 120px;
+            height: 220px;
             in-out property <float> slider-value: 30;
             in-out property <int> seg-index: 0;
+            in-out property <bool> switch-checked: false;
+            in-out property <int> modal-mask: 1;
             in property <[string]> seg-model: ["A", "B", "C"];
             out property <bool> slider-holding: slider.is-holding;
             out property <bool> slider-dragging: slider.is-dragging;
@@ -1768,8 +1772,23 @@ mod phase2_control_tests {
             out property <bool> seg-holding: seg.is-holding;
             out property <bool> seg-dragging: seg.is-dragging;
             out property <float> seg-morph: seg.active-morph;
+            out property <bool> switch-holding: sw.is-holding;
+            out property <bool> switch-dragging: sw.is-dragging;
+            out property <float> switch-morph: sw.active-morph;
+            out property <bool> popup-open: SelectPopup.opened;
             callback slider-released(float);
             callback seg-selected(int);
+            callback switch-toggled();
+            public function open-select-popup() {
+                SelectPopup.model = ["Opt A", "Opt B"];
+                SelectPopup.anchor-x = 16px;
+                SelectPopup.anchor-y = 16px;
+                SelectPopup.anchor-width = 140px;
+                SelectPopup.anchor-height = 32px;
+                SelectPopup.current = 0;
+                SelectPopup.opened = true;
+            }
+            changed modal-mask => { SelectPopup.opened = false; }
             init => { AppColors.motion = false; }
 
             slider:= LiquidSlider {
@@ -1783,6 +1802,14 @@ mod phase2_control_tests {
                 model: root.seg-model;
                 current-index: root.seg-index;
                 selected(i) => { root.seg-index = i; root.seg-selected(i); }
+            }
+            sw:= LiquidSwitch {
+                x: 16px; y: 120px; width: 54px; height: 34px;
+                checked <=> root.switch-checked;
+                toggled => { root.switch-toggled(); }
+            }
+            SelectPopupHost {
+                x: 0px; y: 0px; width: 320px; height: 220px;
             }
         }
     }
@@ -1798,6 +1825,7 @@ mod phase2_control_tests {
             ])));
             let released = Rc::new(Cell::new(0usize));
             let selected = Rc::new(Cell::new(0usize));
+            let toggled = Rc::new(Cell::new(0usize));
             {
                 let released = released.clone();
                 harness.on_slider_released(move |_| released.set(released.get() + 1));
@@ -1806,9 +1834,13 @@ mod phase2_control_tests {
                 let selected = selected.clone();
                 harness.on_seg_selected(move |_| selected.set(selected.get() + 1));
             }
+            {
+                let toggled = toggled.clone();
+                harness.on_switch_toggled(move || toggled.set(toggled.get() + 1));
+            }
             let win = harness.window();
             win.dispatch_event(WindowEvent::Resized {
-                size: LogicalSize::new(320.0, 120.0),
+                size: LogicalSize::new(320.0, 220.0),
             });
 
             // 1) LiquidSlider: left press -> drag move -> PointerExited (emits Other+Cancel in i-slint-core)
@@ -1847,6 +1879,43 @@ mod phase2_control_tests {
             assert!(!harness.get_seg_dragging(), "dragging must clear on Other+Cancel");
             assert_eq!(harness.get_seg_morph(), 0.0, "lens must retract to static on Other+Cancel");
             assert_eq!(selected.get(), 0, "Other+Cancel must not commit selected callback");
+
+            // 3) LiquidSwitch: drag past midpoint -> PointerExited (Other+Cancel) rolls back, then clean click toggles
+            assert!(!harness.get_switch_checked());
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(28.0, 137.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_switch_holding(), "switch must enter holding on left down");
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(62.0, 137.0),
+            });
+            assert!(harness.get_switch_dragging(), "switch must enter dragging on move");
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert!(!harness.get_switch_checked(), "Other+Cancel must restore pre-drag switch state");
+            assert!(!harness.get_switch_holding(), "switch holding must clear on Other+Cancel");
+            assert!(!harness.get_switch_dragging(), "switch dragging must clear on Other+Cancel");
+            assert_eq!(harness.get_switch_morph(), 0.0, "switch lens must retract on Other+Cancel");
+            assert_eq!(toggled.get(), 0, "Other+Cancel must not fire toggled callback");
+
+            // Clean click toggles checked and fires toggled once
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(40.0, 137.0),
+                button: PointerEventButton::Left,
+            });
+            win.dispatch_event(WindowEvent::PointerReleased {
+                position: LogicalPosition::new(40.0, 137.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_switch_checked(), "clean click must toggle LiquidSwitch on");
+            assert_eq!(toggled.get(), 1, "clean click must emit toggled exactly once");
+
+            // 4) Nested modal bitmask transition (non-zero -> different non-zero) dismisses stale SelectPopup
+            harness.invoke_open_select_popup();
+            assert!(harness.get_popup_open(), "SelectPopup should open");
+            harness.set_modal_mask(1 | 2);
+            slint::platform::update_timers_and_animations();
+            assert!(!harness.get_popup_open(), "nested modal mask transition (1 -> 3) must close stale SelectPopup");
         });
     }
 }

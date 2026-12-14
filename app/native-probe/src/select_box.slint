@@ -39,8 +39,9 @@ export component SelectBox inherits Rectangle {
     property <length> chev-gap:root.compact?4px:6px;
     min-width:0px;preferred-width:180px;preferred-height:root.compact?30px:36px;min-height:root.compact?30px:36px;vertical-stretch:0;
     border-radius:CapsuleMetrics.radius(self.width,self.height);
-    border-width:keys.has-focus?2px:1px;
-    border-color:keys.has-focus?(root.danger?AppColors.danger:AppColors.accent):root.danger?AppColors.danger.with-alpha(0.35):AppColors.edge;
+    property <bool> show-focus:AppColors.keyboard-focus&&keys.has-focus;
+    border-width:root.show-focus?2px:1px;
+    border-color:root.show-focus?(root.danger?AppColors.danger:AppColors.accent):root.danger?AppColors.danger.with-alpha(0.35):AppColors.edge;
     background:root.enabled?AppColors.field:AppColors.inset;forward-focus:keys;
     animate border-color,background {duration:AppColors.motion?160ms:0ms;}
     accessible-role:combobox;accessible-enabled:root.enabled;accessible-expandable:true;accessible-expanded:root.opened;
@@ -49,9 +50,10 @@ export component SelectBox inherits Rectangle {
     Text {x:root.pad-left;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - root.pad-left - root.pad-right - root.chev-size - root.chev-gap);height:parent.height;text:root.current-index>=0&&root.current-index<root.model.length?root.model[root.current-index]:"";color:root.enabled?(root.danger?AppColors.danger:AppColors.ink):AppColors.muted;font-size:round((root.compact?11px:12px)/1phx)*1phx;vertical-alignment:center;overflow:elide;}
     Image {x:parent.width - root.pad-right - root.chev-size;y:(parent.height - root.chev-size)/2;width:root.chev-size;height:root.chev-size;source:@image-url("icons/chevron.svg");colorize:root.enabled?AppColors.muted:AppColors.muted.with-alpha(0.45);transform-rotation:root.opened?180deg:0deg;animate transform-rotation {duration:AppColors.motion?220ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{
-        if event.text==Key.Return||event.text==" "{root.show();return accept;}
-        if event.text==Key.DownArrow{root.choose(min(root.model.length - 1,root.current-index+1));return accept;}
-        if event.text==Key.UpArrow{root.choose(max(0,root.current-index - 1));return accept;}return reject;
+        if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}
+        if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.show();return accept;}
+        if event.text==Key.DownArrow{AppColors.keyboard-focus=true;root.choose(min(root.model.length - 1,root.current-index+1));return accept;}
+        if event.text==Key.UpArrow{AppColors.keyboard-focus=true;root.choose(max(0,root.current-index - 1));return accept;}return reject;
     }}
-    TouchArea {enabled:root.enabled;clicked=>{root.show();}}
+    TouchArea {enabled:root.enabled;clicked=>{AppColors.keyboard-focus=false;root.show();}}
 }
