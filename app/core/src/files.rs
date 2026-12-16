@@ -106,6 +106,23 @@ struct DeletionTarget(String);
 impl std::fmt::Display for DeletionTarget {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {write!(f,"删除目标：{}",self.0)}
 }
+#[derive(Debug)]
+struct DeletionPersisted(String);
+impl std::fmt::Display for DeletionPersisted {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {write!(f,"远端删除未生效，项目仍然存在：{}",self.0)}
+}
+impl std::error::Error for DeletionPersisted {}
+fn is_broken_sftp(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<SftpError>(),
+        Some(
+            SftpError::IO(_)
+                | SftpError::Timeout
+                | SftpError::UnexpectedBehavior(_)
+                | SftpError::UnexpectedPacket
+        )
+    )
+}
 fn permission_denied(error:&anyhow::Error)->bool {
     error.downcast_ref::<std::io::Error>().is_some_and(|e|e.kind()==std::io::ErrorKind::PermissionDenied)
         || matches!(error.downcast_ref::<SftpError>(),Some(SftpError::Status(s))if s.status_code==StatusCode::PermissionDenied)
@@ -497,15 +514,7 @@ impl FileService {
         let result=async{let(generation,access,path,home)=if side==Side::Local{let path=self.local_path(&input)?;let path=dunce::canonicalize(path)?.to_string_lossy().into_owned();(self.devices.generation(),Access::Local,path,self.home.to_string_lossy().into_owned())}else{let(g,s,h,_)=self.sftp().await?;used=Some(s.clone());let path=s.canonicalize(Self::remote_path(&input,&h)?).await?;(g,Access::Remote(s),path,h)};
             if access.stat(&path).await?.kind!=Kind::Directory{bail!("该路径不是文件夹。");}let mut entries=access.list(&path).await?;entries.sort_by(|a,b|(a.1.kind!=Kind::Directory).cmp(&(b.1.kind!=Kind::Directory)).then(a.0.cmp(&b.0)));let entries=entries.into_iter().map(|(name,meta)|json!({"name":name,"type":meta.kind,"size":meta.size,"modified":meta.modified})).collect::<Vec<_>>();if side==Side::Remote&&generation!=self.devices.generation(){bail!("设备连接已变化，请刷新。");}let parent=if side==Side::Local{Path::new(&path).parent().unwrap_or(Path::new(&path)).to_string_lossy().into_owned()}else{posix_parent(&path)};Ok(json!({"generation":generation,"path":path,"home":home,"parent":parent,"entries":entries}))}.await;
         if let Err(error) = &result {
-            if matches!(
-                error.downcast_ref::<SftpError>(),
-                Some(
-                    SftpError::IO(_)
-                        | SftpError::Timeout
-                        | SftpError::UnexpectedBehavior(_)
-                        | SftpError::UnexpectedPacket
-                )
-            ) {
+            if is_broken_sftp(error) {
                 if let Some(session) = used {
                     self.discard_session(&session);
                 }
@@ -637,8 +646,11 @@ impl FileService {
         self.update(json!({"busy":true,"operation":"delete","phase":"planning","message":"正在检查删除目标…","bytes":0,"totalBytes":0,"completed":0,"totalFiles":0,"speed":0,"currentFile":""}));
         let mut removed=0usize;
         let mut current_path=options.parent.clone();
+        let mut used: Option<Arc<SftpSession>> = None;
         let operation=async{
-            let(g,sftp,home,_)=self.sftp().await?;anyhow::ensure!(g==generation,"设备连接已变化，请刷新后重新选择删除目标。");
+            let(g,sftp,home,_)=self.sftp().await?;
+            used = Some(sftp.clone());
+            anyhow::ensure!(g==generation,"设备连接已变化，请刷新后重新选择删除目标。");
             current_path=Self::remote_path(&options.parent,&home)?;
             let parent=sftp.canonicalize(&current_path).await?;
             current_path=parent.clone();
@@ -657,17 +669,42 @@ impl FileService {
                 anyhow::ensure!(current.kind==expected.kind&&(current.kind==Kind::Directory||current==expected),"删除目标在确认后发生变化，请刷新后重试：{path}");
                 self.update(json!({"currentFile":path}));
                 if current.kind==Kind::Directory{access.rmdir(&path).await?;}else{access.unlink(&path).await?;}
+                // Verify via LSTAT (never following symlinks) that the remote entry is actually gone
+                // before reporting success or incrementing the confirmed deletion counter.
+                if access.optional(&path).await?.is_some() {
+                    return Err(DeletionPersisted(path.clone()).into());
+                }
                 removed+=1;self.update(json!({"completed":removed}));
             }
             Ok::<_,anyhow::Error>(())
         };
         let result=tokio::select!{result=operation=>result,_=job.cancel.cancelled()=>Err(anyhow::anyhow!("删除已中断。"))};
+        if let Err(error) = &result {
+            if is_broken_sftp(error) || error.is::<DeletionPersisted>() {
+                if let Some(session) = used {
+                    self.discard_session(&session);
+                }
+            }
+        }
         let canceled=job.user.load(Ordering::SeqCst);
         let message=if canceled{format!("删除已取消，已确认删除 {removed} 个项目。")}else if let Err(error)=&result{
-            if permission_denied(error){let path=error.downcast_ref::<DeletionTarget>().map(|target|target.0.as_str()).unwrap_or(&current_path);format!("SSH 账户“{}”没有权限操作“{}”。请检查该路径及父目录的访问权限。",connection.profile.username,path)}else{file_error(error)}
+            let detail = if error.is::<DeletionPersisted>() {
+                error.to_string()
+            } else if permission_denied(error) {
+                let path=error.downcast_ref::<DeletionTarget>().map(|target|target.0.as_str()).unwrap_or(&current_path);
+                format!("SSH 账户“{}”没有权限操作“{}”。请检查该路径及父目录的访问权限。",connection.profile.username,path)
+            } else {
+                file_error(error)
+            };
+            if removed > 0 {
+                format!("删除未完成，已确认删除 {removed} 个项目。{detail} 请刷新目录核对。")
+            } else {
+                detail
+            }
         }else{format!("已删除 {removed} 个远端项目。")};
         self.inner.lock().unwrap().job=None;
-        self.update(json!({"busy":false,"phase":if canceled{"canceled"}else if result.is_err(){"failed"}else{"completed"},"completed":removed,"speed":0,"message":message}));
+        let finished_file = if result.is_err() && !canceled { current_path } else { String::new() };
+        self.update(json!({"busy":false,"phase":if canceled{"canceled"}else if result.is_err(){"failed"}else{"completed"},"completed":removed,"speed":0,"currentFile":finished_file,"message":message}));
         Ok(self.snapshot())
     }
 }

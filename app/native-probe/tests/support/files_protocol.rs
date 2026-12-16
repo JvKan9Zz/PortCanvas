@@ -14,11 +14,13 @@ use std::{
 #[derive(Default)]
 pub struct Counts {
     pub active: AtomicUsize,
+    pub opened: AtomicUsize,
     pub writes: AtomicUsize,
     pub renames: AtomicUsize,
     pub removed: AtomicUsize,
     pub deny_removals: AtomicBool,
     pub deny_listings: AtomicBool,
+    pub fake_remove_ok: AtomicBool,
 }
 impl Counts {
     pub fn report(&self) -> serde_json::Value {
@@ -72,6 +74,7 @@ fn attrs(m: fs::Metadata) -> FileAttributes {
 impl Peer {
     pub fn new(root: PathBuf, counts: Arc<Counts>) -> Self {
         counts.active.fetch_add(1, Ordering::SeqCst);
+        counts.opened.fetch_add(1, Ordering::SeqCst);
         Self {
             root: root.canonicalize().unwrap(),
             handles: HashMap::new(),
@@ -234,12 +237,14 @@ impl russh_sftp::server::Handler for Peer {
     }
     async fn remove(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
         if self.counts.deny_removals.load(Ordering::SeqCst){return Err(StatusCode::PermissionDenied);}
+        if self.counts.fake_remove_ok.load(Ordering::SeqCst){let _ = self.path(&path)?; return Ok(ok(id));}
         fs::remove_file(self.path(&path)?).map_err(error)?;
         self.counts.removed.fetch_add(1, Ordering::SeqCst);
         Ok(ok(id))
     }
     async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
         if self.counts.deny_removals.load(Ordering::SeqCst){return Err(StatusCode::PermissionDenied);}
+        if self.counts.fake_remove_ok.load(Ordering::SeqCst){let _ = self.path(&path)?; return Ok(ok(id));}
         fs::remove_dir(self.path(&path)?).map_err(error)?;
         self.counts.removed.fetch_add(1, Ordering::SeqCst);
         Ok(ok(id))
