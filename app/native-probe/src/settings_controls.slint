@@ -9,7 +9,7 @@ export component SettingsTab inherits Rectangle {
     animate press-scale {duration:AppColors.motion?(touch.pressed?100ms:240ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.4,0.36,1):cubic-bezier(0.2,1.35,0.35,1);}
     property <color> icon-col:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):root.surface-dark?(root.selected?#ffffff:#cbd5e1):(root.selected?AppColors.accent:rgb(71,85,105));
     property <color> text-col:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):root.surface-dark?(root.selected?#ffffff:#e2e8f0):(root.selected?AppColors.accent:rgb(15,23,42));
-    height:42px;background:transparent;border-width:0px;
+    height:42px;background:transparent;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:0px;border-color:AppColors.accent;border-radius:12px;
     // Exact vertical centering inside 42px row height so icon & label align dead-center with sliding pill.
     Image {x:14px;y:(parent.height - 20px)/2;width:20px;height:20px;source:root.icon;colorize:root.icon-col;
         transform-origin:{x:10px,y:10px};transform-scale:root.press-scale;
@@ -26,11 +26,11 @@ export component SettingsTab inherits Rectangle {
 //   zero parent cutout and smooth 220ms settle back into exact resting pill bounds!
 export component SegmentedChoice inherits Rectangle {
     in property <[string]> model;in property <int> current-index;in property <bool> enabled:true;callback selected(int);
-    preferred-width:260px;preferred-height:36px;horizontal-stretch:0;vertical-stretch:0;min-height:36px;
-    border-radius:18px;
-    background:AppColors.inline-glass?(AppColors.dark?rgba(255,255,255,0.11):rgba(255,255,255,0.34)):(AppColors.dark?AppColors.inset:AppColors.soft);
-    border-width:AppColors.high-contrast?1px:1px;
-    border-color:AppColors.high-contrast?AppColors.edge:(AppColors.dark?rgba(255,255,255,0.10):rgba(15,23,42,0.08));
+    preferred-width:260px;preferred-height:38px;horizontal-stretch:0;vertical-stretch:0;min-height:38px;
+    border-radius:19px;
+    background:AppColors.inline-glass?(AppColors.effective-dark?rgba(255,255,255,0.11):(AppColors.dark?rgba(15,23,42,0.12):rgba(15,23,42,0.075))):(AppColors.dark?AppColors.inset:AppColors.soft);
+    border-width:AppColors.inline-glass&&!AppColors.high-contrast?0px:1px;
+    border-color:AppColors.edge;
 
     property <int> count:max(1,root.model.length);
     property <length> seg-pad:3px;
@@ -40,102 +40,45 @@ export component SegmentedChoice inherits Rectangle {
     out property <bool> is-holding:root.holding;
     out property <bool> is-dragging:root.dragging;
     out property <float> active-morph:root.morph;
-    changed enabled=>{if !root.enabled{root.holding=false;root.dragging=false;root.rubber-x=0.0;}}
-    property <float> hold-idx:clamp(root.current-index,0,root.count - 1);
-    property <float> target-idx:root.holding?root.hold-idx:clamp(root.current-index,0,root.count - 1);
+    changed enabled=>{if !root.enabled{root.holding=false;root.dragging=false;}}
+    property <length> hold-cx:root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment;
+    property <length> target-cx:root.holding?root.hold-cx:(root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment);
+    property <length> pill-cx:root.target-cx;
+    animate pill-cx {duration:AppColors.motion&&!root.dragging?330ms:0ms;easing:cubic-bezier(0.30,0.78,0.22,1);}
 
-    // Glass-Lab-2.3 jelly inertia physics: velocity-driven horizontal stretch + volume-preserving
-    // vertical compression + elastic arrival bounce + rubber-band edge pull (0.0% idle CPU at rest).
-    property <float> sim-idx:0.0;
-    property <float> sim-vel:0.0;
-    property <float> stretch-x:1.0;
-    property <float> stretch-vel:0.0;
-    property <float> rubber-x:0.0;
-    property <bool> sim-active:false;
-    init=>{root.sim-idx=clamp(root.current-index,0,root.count - 1);}
-    changed target-idx=>{
-        if AppColors.motion {
-            root.sim-active=true;
-        } else {
-            root.sim-idx=root.target-idx;
-            root.sim-vel=0.0;
-            root.stretch-x=1.0;
-            root.stretch-vel=0.0;
-            root.rubber-x=0.0;
-            root.sim-active=false;
-        }
-    }
-    Timer {
-        interval:16ms;
-        running:AppColors.motion&&root.sim-active;
-        triggered=>{
-            let target=root.target-idx;
-            let k=root.holding?520.0:230.0;
-            let d=root.holding?36.0:18.5;
-            root.sim-vel=root.sim-vel+((target - root.sim-idx)*k - root.sim-vel*d)*0.016;
-            root.sim-idx=clamp(root.sim-idx + root.sim-vel*0.016, -0.12, root.count - 1 + 0.12);
-            let want-s=1.0 + min(0.30, abs(root.sim-vel)*0.055) + (root.holding?0.04:0.0);
-            root.stretch-vel=root.stretch-vel+((want-s - root.stretch-x)*340.0 - root.stretch-vel*14.5)*0.016;
-            root.stretch-x=clamp(root.stretch-x + root.stretch-vel*0.016, 0.84, 1.32);
-            if !root.holding {
-                root.rubber-x=root.rubber-x*0.72;
-                if abs(root.rubber-x)<0.05 { root.rubber-x=0.0; }
-                if abs(root.sim-idx - target)<0.003&&abs(root.sim-vel)<0.02&&abs(root.stretch-x - 1.0)<0.004&&abs(root.stretch-vel)<0.04&&abs(root.rubber-x)<0.05 {
-                    root.sim-idx=target;
-                    root.sim-vel=0.0;
-                    root.stretch-x=1.0;
-                    root.stretch-vel=0.0;
-                    root.rubber-x=0.0;
-                    root.sim-active=false;
-                }
-            }
-        }
-    }
+    property <float> morph:AppColors.motion&&root.enabled&&root.holding?1.0:0.0;
+    animate morph {duration:AppColors.motion?(root.holding?145ms:310ms):0ms;easing:root.holding?cubic-bezier(0.22,1.18,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
-    property <float> visual-idx:AppColors.motion?root.sim-idx:root.target-idx;
-    property <length> pill-cx:root.seg-pad + (root.visual-idx + 0.5)*root.segment + (AppColors.motion?root.rubber-x*1px:0px);
-    property <float> eff-sx:AppColors.motion?root.stretch-x:1.0;
-    property <float> eff-sy:1.0/sqrt(max(0.76,root.eff-sx));
-
-    // Liquid Glass UI v2.3.0: activate crystal droplet both while held AND while travelling
-    // across segments on click (`travelling`), settling cleanly into the resting inset pill.
-    property <bool> travelling:AppColors.motion&&(abs(root.sim-idx - root.target-idx)>0.04||abs(root.sim-vel)>0.28);
-    property <float> morph:AppColors.motion&&root.enabled&&(root.holding||root.travelling)?1.0:0.0;
-    animate morph {duration:AppColors.motion?(root.holding?135ms:280ms):0ms;easing:root.holding?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
-
-    property <length> pill-w:(root.segment + 12px * root.morph) * root.eff-sx;
-    property <length> pill-h:((root.height - root.seg-pad*2) + 10px * root.morph) * root.eff-sy;
+    property <length> pill-w:root.segment + 12px * root.morph;
+    property <length> pill-h:(root.height - root.seg-pad*2) + 10px * root.morph;
     property <bool> gpu-pill:AppColors.inline-glass&&!AppColors.high-contrast&&root.enabled;
-    property <int> visual-index:clamp(round(root.visual-idx),0,root.count - 1);
+    property <int> visual-index:clamp(floor((root.pill-cx - root.seg-pad)/max(1px,root.segment)),0,root.count - 1);
 
-    function x-to-frac(mx:length)->float{
-        return (mx - root.seg-pad)/max(1px,root.segment) - 0.5;
+    function clamp-cx(mx:length)->length{
+        return clamp(mx,root.seg-pad + root.segment/2,root.width - root.seg-pad - root.segment/2);
     }
     function x-to-idx(mx:length)->int{
         return clamp(floor((mx - root.seg-pad)/max(1px,root.segment)),0,root.count - 1);
     }
 
-    // Borderless soft resting inset pill (strictly theme-locked, uniform specular elevation)
+    // Borderless soft resting inset pill (shares exact shrinking bounds with Slot 7 on settle!)
     if !root.gpu-pill||root.morph<0.995:Rectangle {
         x:root.pill-cx - root.pill-w/2;
         y:(parent.height - root.pill-h)/2;
         width:root.pill-w;height:root.pill-h;
         border-radius:min(self.width,self.height)/2;
-        background:AppColors.inline-glass?(AppColors.dark?rgba(255,255,255,0.22):#ffffff):(AppColors.dark?AppColors.soft:AppColors.field);
-        border-width:AppColors.high-contrast?1px:0px;
+        background:AppColors.inline-glass?(AppColors.effective-dark?rgba(255,255,255,0.22):(AppColors.dark?rgba(15,23,42,0.22):rgba(255,255,255,0.74))):(AppColors.dark?AppColors.soft:AppColors.field);
+        border-width:AppColors.inline-glass||!AppColors.dark?0px:1px;
         border-color:AppColors.edge;
-        drop-shadow-offset-y:1px;drop-shadow-blur:4px;
-        drop-shadow-color:AppColors.high-contrast?transparent:rgba(2,6,18,AppColors.dark?0.24:0.12);
         opacity:root.gpu-pill?clamp(1.0 - root.morph,0.0,1.0):1.0;
     }
 
     // Single unified centered label layer ALWAYS behind the Slot 7 crystal bubble!
     for label[index] in root.model:item:=Rectangle {
         x:root.seg-pad + index*root.segment;y:0px;width:root.segment;height:parent.height;
-        background:transparent;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:0px;border-color:AppColors.accent;
-        border-radius:min(self.width,self.height)/2;
+        background:transparent;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:0px;border-color:AppColors.accent;border-radius:min(self.width,self.height)/2;
         Text {
-            x:6px;y:AppColors.macos?0px:-0.5px;width:parent.width - 12px;height:parent.height;
+            x:2px;y:0px;width:parent.width - 4px;height:parent.height;
             text:label;font-size:12px;
             font-weight:index==root.visual-index?AppColors.medium-weight:AppColors.body-weight;
             color:index==root.visual-index?AppColors.ink:AppColors.muted;
@@ -159,22 +102,19 @@ export component SegmentedChoice inherits Rectangle {
         enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
-            // Slint emits Cancel with PointerEventButton.other; handle Cancel before button filtering!
+            // Slint emits Cancel with PointerEventButton.other; handle Cancel before left-button filter.
             if event.kind==PointerEventKind.cancel{
-                if root.holding||root.dragging{root.holding=false;root.dragging=false;root.rubber-x=0.0;if AppColors.motion{root.sim-active=true;}}
+                if root.holding||root.dragging{root.holding=false;root.dragging=false;}
             } else if event.button==PointerEventButton.left{
                 if event.kind==PointerEventKind.down{
                     AppColors.keyboard-focus=false;
                     root.holding=true;
                     root.dragging=false;
-                    root.rubber-x=0.0;
-                    root.hold-idx=clamp(root.x-to-frac(self.mouse-x), 0.0, root.count - 1);
-                    if AppColors.motion{root.sim-active=true;}
+                    root.hold-cx=root.clamp-cx(self.mouse-x);
                 } else if event.kind==PointerEventKind.up&&root.holding{
                     let idx=root.x-to-idx(self.mouse-x);
                     root.holding=false;
                     root.dragging=false;
-                    if AppColors.motion{root.sim-active=true;}
                     if idx!=root.current-index{root.selected(idx);}
                 }
             }
@@ -182,20 +122,14 @@ export component SegmentedChoice inherits Rectangle {
         moved=>{
             if self.pressed&&root.holding{
                 root.dragging=true;
-                let raw=root.x-to-frac(self.mouse-x);
-                let hi=root.count - 1;
-                root.hold-idx=clamp(raw, 0.0, hi);
-                let over=raw<0.0?raw:(raw>hi?(raw - hi):0.0);
-                let sgn=over<0.0?-1.0:1.0;
-                root.rubber-x=over==0.0?0.0:sgn*(1.0 - 1.0/(abs(over)*1.8 + 1.0))*6.0;
-                if AppColors.motion{root.sim-active=true;}
+                root.hold-cx=root.clamp-cx(self.mouse-x);
             }
         }
     }
 }
 export component EnvironmentOption inherits Rectangle {
     in property <string> text;in property <string> detail;in property <bool> selected;in property <bool> enabled:true;callback clicked();callback move();
-    preferred-height:72px;min-height:72px;vertical-stretch:0;border-radius:12px;border-width:1px;border-color:AppColors.edge;background:root.selected?AppColors.soft:AppColors.field;
+    preferred-height:72px;min-height:72px;vertical-stretch:0;border-radius:12px;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:1px;border-color:AppColors.keyboard-focus&&keys.has-focus?AppColors.accent:AppColors.edge;background:root.selected?AppColors.soft:AppColors.field;
     animate background,border-color {duration:AppColors.motion?160ms:0ms;}
     Rectangle {x:16px;y:28px;width:15px;height:15px;border-radius:8px;border-width:1px;border-color:root.selected?AppColors.accent-ink:AppColors.muted;background:transparent;Rectangle {visible:root.selected;x:3px;y:3px;width:9px;height:9px;border-radius:5px;background:AppColors.accent;}}
     VerticalBox {x:44px;y:14px;width:parent.width - 80px;height:parent.height - 28px;padding:0px;spacing:4px;Text {text:root.text;color:AppColors.ink;font-size:13px;font-weight:AppColors.medium-weight;}Text {text:root.detail;color:AppColors.muted;font-size:11px;wrap:word-wrap;}}

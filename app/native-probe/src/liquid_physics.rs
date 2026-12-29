@@ -21,58 +21,6 @@ pub fn smoothstep01(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Exact analytical damped harmonic spring state (Liquid Glass UI v2.3.0).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SpringState {
-    pub x: f32,
-    pub v: f32,
-}
-
-/// Exact closed-form damped spring integrator (`zeta >= 0.9995` critically damped,
-/// underdamped harmonic otherwise). Preserves `(x, v)` cleanly across mid-flight retargets
-/// and returns `false` once completely settled so callers stop timers (0.0% idle CPU).
-pub fn step_spring(state: &mut SpringState, target: f32, omega: f32, zeta: f32, dt: f32) -> bool {
-    let scale = target.abs().max(1.0);
-    if !dt.is_finite() || dt <= 0.0 {
-        return !((state.x - target).abs() < 5e-4 * scale && state.v.abs() < 5e-3 * scale);
-    }
-    let dt = dt.clamp(1e-4, 0.05);
-    let omega = omega.max(0.01);
-    let zeta = zeta.max(0.0);
-    let x0 = state.x - target;
-    let v0 = state.v;
-    if zeta >= 0.9995 {
-        let e = (-omega * dt).exp();
-        let c2 = v0 + omega * x0;
-        state.x = target + (x0 + c2 * dt) * e;
-        state.v = (c2 - omega * (x0 + c2 * dt)) * e;
-    } else {
-        let wd = omega * (1.0 - zeta * zeta).max(1e-6).sqrt();
-        let e = (-zeta * omega * dt).exp();
-        let b = (v0 + zeta * omega * x0) / wd;
-        let (sin, cos) = (wd * dt).sin_cos();
-        state.x = target + e * (x0 * cos + b * sin);
-        state.v = e * ((b * wd - zeta * omega * x0) * cos - (x0 * wd + zeta * omega * b) * sin);
-    }
-    if (state.x - target).abs() < 5e-4 * scale && state.v.abs() < 5e-3 * scale {
-        state.x = target;
-        state.v = 0.0;
-        return false;
-    }
-    true
-}
-
-/// Smooth iOS-style rubber-band resistance beyond bounds (`0 < resistance < 1`).
-#[inline]
-pub fn rubber_band(offset: f32, limit: f32, resistance: f32) -> f32 {
-    if !offset.is_finite() || !limit.is_finite() || !resistance.is_finite() || limit <= 0.0 || resistance <= 0.0 {
-        return 0.0;
-    }
-    let sign = if offset < 0.0 { -1.0 } else { 1.0 };
-    let abs = offset.abs();
-    sign * (1.0 - 1.0 / ((abs * resistance) / limit + 1.0)) * limit
-}
-
 #[derive(Clone, Debug)]
 pub struct FluidAxis {
     rest_len: f32,
@@ -598,56 +546,29 @@ pub fn srgb_linear_luma(r: u8, g: u8, b: u8) -> f32 {
     srgb_linear_luma_f32(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-/// Exact Glass-Lab-2.3 tint blend factor matching `liquid_glass.rs` (`computeTintMix`):
-/// - `is_card == true`: luminous translucent overlay glass (`0.36` light / `0.60` dark at 50% control).
-/// - `is_card == false` (workbench shell): crystal-luminous low-tint light glass (`0.16` at 30%)
-///   and smoked obsidian dark glass (`0.53` at 50% so pastel wallpapers stay authentically dark).
-#[inline]
-pub fn glass_tint_mix_surface(opacity: f32, dark_theme: bool, is_card: bool) -> f32 {
-    let a = opacity.clamp(0.0, 1.0) * if is_card { 0.50 } else { 1.0 };
-    if is_card {
-        let t_norm = smoothstep01((a * 4.0).clamp(0.0, 1.0));
-        (if dark_theme { 0.60 } else { 0.36 }) * t_norm
-    } else if dark_theme {
-        let p = if a > 0.0001 { a.powf(1.02) } else { 0.0 };
-        (0.06 + 0.78 * p + 0.34 * a * (1.0 - a)).min(0.86)
-    } else {
-        let p = if a > 0.0001 { a.powf(1.32) } else { 0.0 };
-        0.03 + 0.64 * p
-    }
-}
-
-/// Exact workbench tint blend factor matching `liquid_glass.rs` (`GLASS_V2_FRAG` light curve).
+/// Exact tint blend factor matching `liquid_glass.rs` (`GLASS_V2_FRAG` smooth 0%..100% curve).
 #[inline]
 pub fn glass_tint_mix(opacity: f32) -> f32 {
-    glass_tint_mix_surface(opacity, false, false)
+    let a = opacity.clamp(0.0, 1.0);
+    0.5 * (a * 0.80 + smoothstep01(a) * 0.86)
 }
 
-/// Theme-aware workbench tint blend factor matching `liquid_glass.rs` to exact GPU precision.
+/// Theme-aware tint blend factor matching `liquid_glass.rs` to exact GPU precision:
+/// dark tints apply smooth `a * (1 - a) * 0.34` perceptual sRGB gamma compensation so
+/// 25%..75% Dark Mode glass stays rich smoked obsidian even over bright wallpapers while
+/// 0% stays 100% crystal clear.
 #[inline]
 pub fn glass_tint_mix_for_tint(opacity: f32, tint_rgb: [u8; 3]) -> f32 {
+    let a = opacity.clamp(0.0, 1.0);
+    let base = glass_tint_mix(a);
     let tint_luma = (0.2126 * tint_rgb[0] as f32
         + 0.7152 * tint_rgb[1] as f32
         + 0.0722 * tint_rgb[2] as f32)
         / 255.0;
-    glass_tint_mix_surface(opacity, tint_luma < 0.5, false)
-}
-
-/// Raised overlay / standalone card tint blend factor (`is_card = true`).
-#[inline]
-pub fn glass_card_tint_mix(opacity: f32, dark_theme: bool) -> f32 {
-    glass_tint_mix_surface(opacity, dark_theme, true)
-}
-
-/// Liquid Glass UI v2.3.0 surface tint RGB palette (`#F8FBFF`/`#FFFFFF` light, `#1B1E24`/`#252931` dark).
-#[inline]
-pub fn glass_surface_tint_rgb(dark_theme: bool, raised: bool) -> [u8; 3] {
-    if dark_theme {
-        if raised { [37, 41, 49] } else { [27, 30, 36] }
-    } else if raised {
-        [255, 255, 255]
+    if tint_luma < 0.5 {
+        (base + a * (1.0 - a) * 0.34).min(0.88)
     } else {
-        [248, 251, 255]
+        base
     }
 }
 
@@ -692,12 +613,10 @@ pub fn detect_surface_is_dark_rgba(
     detect_surface_is_dark_rgba_hyst(rgba, img_size, crop, window, rect, tint_rgb, opacity, true)
 }
 
-/// Exact blur mix factor matching `liquid_glass.rs` (`computeBlurMix` perceptual single curve).
+/// Exact blur mix factor matching `liquid_glass.rs` (`GLASS_V2_FRAG` smooth 0%..72% curve).
 #[inline]
 pub fn glass_blur_mix(opacity: f32) -> f32 {
-    let a = opacity.clamp(0.0, 1.0);
-    let p_b = if a > 0.0001 { a.powf(0.72) } else { 0.0 };
-    smoothstep01(p_b / 0.62) * 0.92
+    smoothstep01(opacity.clamp(0.0, 1.0) / 0.72) * 0.96
 }
 
 /// Hysteresis-aware variant of `detect_surface_is_dark_rgba` for smooth opacity slider sweeps.
@@ -733,7 +652,7 @@ pub fn detect_surface_is_dark_rgba_hyst(
     ];
     let tint_mix = glass_tint_mix_for_tint(opacity, tint_rgb);
     let blur_mix = glass_blur_mix(opacity);
-    let blur_smooth = (blur_mix / 0.92).clamp(0.0, 1.0);
+    let blur_smooth = smoothstep01(blur_mix / 0.48);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -828,7 +747,7 @@ pub fn sample_surface_luma_rgba(
     ];
     let tint_mix = glass_tint_mix_for_tint(opacity, tint_rgb);
     let blur_mix = glass_blur_mix(opacity).max(min_blur_mix);
-    let blur_smooth = (blur_mix / 0.92).clamp(0.0, 1.0);
+    let blur_smooth = smoothstep01(blur_mix / 0.48);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -899,43 +818,28 @@ pub fn sample_surface_luma_color(bg_rgb: [u8; 3], tint_rgb: [u8; 3], opacity: f3
     (eff_y, if eff_y > 0.18 { 1.0 } else { 0.0 })
 }
 
-/// Raised card/popup luminance sampler directly over a solid backdrop (e.g., dark log viewer),
-/// using v2.3.0 fixed `card` material curve (`opacity = 0.50` -> `0.5442` light / `0.5849` dark).
-pub fn sample_card_luma_color(bg_rgb: [u8; 3], dark_theme: bool, opacity: f32) -> (f32, f32) {
-    let raised = glass_surface_tint_rgb(dark_theme, true);
-    let tint_mix = glass_card_tint_mix(opacity, dark_theme);
-    let rc = (bg_rgb[0] as f32 / 255.0) * (1.0 - tint_mix) + (raised[0] as f32 / 255.0) * tint_mix;
-    let gc = (bg_rgb[1] as f32 / 255.0) * (1.0 - tint_mix) + (raised[1] as f32 / 255.0) * tint_mix;
-    let bc = (bg_rgb[2] as f32 / 255.0) * (1.0 - tint_mix) + (raised[2] as f32 / 255.0) * tint_mix;
-    let eff_y = srgb_linear_luma_f32(rc, gc, bc);
-    (eff_y, if eff_y > 0.18 { 1.0 } else { 0.0 })
-}
-
-/// Approximate multi-layer overlay backdrop compositor for CPU ink polarity sampling:
-/// 1) Underlying workbench glass (`base_opacity * 0.65` conservative area-weighted coverage
-///    accounting for ~35% bare wallpaper gutters beneath floating overlays, using `wb_tint_srgb`),
+/// Exact multi-layer overlay backdrop compositor matching the real GPU stack:
+/// 1) Underlying workbench glass (`base_opacity * 0.65` with theme `tint_rgb`),
 /// 2) Optional overlay dim scrim (`scrim_rgb` at `scrim_alpha`, e.g. 13% `#233450` for Settings/AI,
 ///    28.2% `#000000` for general dialogs, or 0% for popups/context menus directly over workbench),
-/// 3) Fixed 50% `card` material-control overlay (`raised_tint_srgb`, `0.5442` light / `0.5849` dark),
-///    plus optional extra 50% `card` popup layer when a menu/dropdown opens over an open overlay.
+/// 3) Fixed 50% modal/popup Liquid Glass (`tint_rgb`), plus optional extra 50% popup layer when a
+///    menu/dropdown opens on top of an already-open secondary overlay.
 #[inline]
 fn composite_overlay_srgb(
     bg: [f32; 3],
-    wb_tint_srgb: [f32; 3],
+    tint_srgb: [f32; 3],
     wb_tint_mix: f32,
     scrim_srgb: [f32; 3],
     scrim_alpha: f32,
-    raised_tint_srgb: [f32; 3],
     modal_tint_mix: f32,
     extra_popup_mix: f32,
 ) -> [f32; 3] {
     let mut out = [0.0_f32; 3];
     for i in 0..3 {
-        let after_wb = bg[i] * (1.0 - wb_tint_mix) + wb_tint_srgb[i] * wb_tint_mix;
+        let after_wb = bg[i] * (1.0 - wb_tint_mix) + tint_srgb[i] * wb_tint_mix;
         let after_scrim = after_wb * (1.0 - scrim_alpha) + scrim_srgb[i] * scrim_alpha;
-        let after_modal =
-            after_scrim * (1.0 - modal_tint_mix) + raised_tint_srgb[i] * modal_tint_mix;
-        out[i] = after_modal * (1.0 - extra_popup_mix) + raised_tint_srgb[i] * extra_popup_mix;
+        let after_modal = after_scrim * (1.0 - modal_tint_mix) + tint_srgb[i] * modal_tint_mix;
+        out[i] = after_modal * (1.0 - extra_popup_mix) + tint_srgb[i] * extra_popup_mix;
     }
     out
 }
@@ -978,22 +882,15 @@ pub fn sample_overlay_luma_rgba(
         tint_rgb[1] as f32 / 255.0,
         tint_rgb[2] as f32 / 255.0,
     ];
-    let dark_theme = (0.2126 * tint_srgb[0] + 0.7152 * tint_srgb[1] + 0.0722 * tint_srgb[2]) < 0.5;
-    let raised_rgb = glass_surface_tint_rgb(dark_theme, true);
-    let raised_srgb = [
-        raised_rgb[0] as f32 / 255.0,
-        raised_rgb[1] as f32 / 255.0,
-        raised_rgb[2] as f32 / 255.0,
-    ];
     let scrim_srgb = [
         scrim_rgb[0] as f32 / 255.0,
         scrim_rgb[1] as f32 / 255.0,
         scrim_rgb[2] as f32 / 255.0,
     ];
-    let wb_tint_mix = glass_tint_mix_surface((base_opacity * 0.65).clamp(0.0, 1.0), dark_theme, false);
-    let modal_tint_mix = glass_card_tint_mix(0.50, dark_theme);
+    let wb_tint_mix = glass_tint_mix_for_tint((base_opacity * 0.65).clamp(0.0, 1.0), tint_rgb);
+    let modal_tint_mix = glass_tint_mix_for_tint(0.50, tint_rgb);
     let extra_popup_mix = if extra_popup_layer { modal_tint_mix } else { 0.0 };
-    let blur_smooth = (glass_blur_mix(0.25).max(0.86) / 0.92).clamp(0.0, 1.0);
+    let blur_smooth = smoothstep01(glass_blur_mix(0.50).max(0.58) / 0.48);
 
     const NX: usize = 16;
     const NY: usize = 10;
@@ -1046,7 +943,6 @@ pub fn sample_overlay_luma_rgba(
             wb_tint_mix,
             scrim_srgb,
             scrim_alpha.clamp(0.0, 1.0),
-            raised_srgb,
             modal_tint_mix,
             extra_popup_mix,
         );
@@ -1073,13 +969,6 @@ pub fn sample_overlay_luma_color(
         tint_rgb[1] as f32 / 255.0,
         tint_rgb[2] as f32 / 255.0,
     ];
-    let dark_theme = (0.2126 * tint_srgb[0] + 0.7152 * tint_srgb[1] + 0.0722 * tint_srgb[2]) < 0.5;
-    let raised_rgb = glass_surface_tint_rgb(dark_theme, true);
-    let raised_srgb = [
-        raised_rgb[0] as f32 / 255.0,
-        raised_rgb[1] as f32 / 255.0,
-        raised_rgb[2] as f32 / 255.0,
-    ];
     let scrim_srgb = [
         scrim_rgb[0] as f32 / 255.0,
         scrim_rgb[1] as f32 / 255.0,
@@ -1090,8 +979,8 @@ pub fn sample_overlay_luma_color(
         bg_rgb[1] as f32 / 255.0,
         bg_rgb[2] as f32 / 255.0,
     ];
-    let wb_tint_mix = glass_tint_mix_surface((base_opacity * 0.65).clamp(0.0, 1.0), dark_theme, false);
-    let modal_tint_mix = glass_card_tint_mix(0.50, dark_theme);
+    let wb_tint_mix = glass_tint_mix_for_tint((base_opacity * 0.65).clamp(0.0, 1.0), tint_rgb);
+    let modal_tint_mix = glass_tint_mix_for_tint(0.50, tint_rgb);
     let extra_popup_mix = if extra_popup_layer { modal_tint_mix } else { 0.0 };
     let c = composite_overlay_srgb(
         bg,
@@ -1099,7 +988,6 @@ pub fn sample_overlay_luma_color(
         wb_tint_mix,
         scrim_srgb,
         scrim_alpha.clamp(0.0, 1.0),
-        raised_srgb,
         modal_tint_mix,
         extra_popup_mix,
     );
@@ -1325,7 +1213,7 @@ mod tests {
             light_tint,
             0.30
         ));
-        // Same deep blue at 65% and 100% light frosted glass -> MUST flip to crisp dark ink (dark=false).
+        // Same deep blue at 52% and 100% light frosted glass -> MUST flip to crisp dark ink (dark=false).
         assert!(!detect_surface_is_dark_rgba(
             &blue,
             (64, 64),
@@ -1333,7 +1221,7 @@ mod tests {
             (100.0, 100.0),
             rect,
             light_tint,
-            0.65
+            0.52
         ));
         assert!(!detect_surface_is_dark_rgba(
             &blue,
@@ -1473,23 +1361,17 @@ mod tests {
             "Dark Mode at 50% over #E7DFF4 should use white ink (got mean_y={dm:.3}, bf={dbf:.2})"
         );
 
-        // Settings 3-layer model (workbench + 13% #233450 scrim + v2.3.0 fixed 50% card overlay):
+        // Settings 3-layer model (workbench + 13% #233450 scrim + 50% modal glass):
         // Light mode over mid-gray stays dark ink; Dark mode over #E7DFF4 stays white ink.
-        let (sl_m, sl_bf) = sample_settings_luma_color([160, 165, 175], [248, 251, 255], 0.25);
+        let (sl_m, sl_bf) = sample_settings_luma_color([160, 165, 175], [242, 247, 255], 0.25);
         assert!(
             !eval_adaptive_dark_deterministic(sl_m, sl_bf),
             "Light Settings over mid-gray should pick black ink (mean_y={sl_m:.3})"
         );
-        let (sd_m, sd_bf) = sample_settings_luma_color([231, 223, 244], [27, 30, 36], 0.0);
+        let (sd_m, sd_bf) = sample_settings_luma_color([231, 223, 244], [19, 28, 43], 0.0);
         assert!(
             eval_adaptive_dark_deterministic(sd_m, sd_bf),
             "Dark Settings over #E7DFF4 even at 0% workbench opacity should pick white ink (mean_y={sd_m:.3})"
-        );
-        // Mid-gray #999999 Dark 0% trap (Pitfall #11): fixed 50% dark card overlay stays white ink!
-        let (mg_m, mg_bf) = sample_card_luma_color([153, 153, 153], true, 0.50);
-        assert!(
-            eval_adaptive_dark_deterministic(mg_m, mg_bf),
-            "Dark fixed-50% card overlay over #999999 must pick white ink (mean_y={mg_m:.3})"
         );
     }
 
@@ -1540,119 +1422,42 @@ mod tests {
 
     #[test]
     fn color_picker_over_settings_and_fallback_panel_contrast() {
-        let light_tint = [248u8, 251, 255];
-        let dark_tint = [27u8, 30, 36];
+        let light_tint = [242u8, 247, 255];
+        // End-to-end case: Light mode, 0% opacity, pure black preview (#000000).
+        // Settings underneath (3-layer: workbench + 13% #233450 scrim + 50% Settings glass) stays dark -> white ink.
+        let (set_m, set_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, false);
+        assert!(
+            eval_adaptive_dark_deterministic(set_m, set_bf),
+            "Settings over 0% black preview should pick white ink (got mean_y={set_m:.3})"
+        );
+        // ColorPicker overlapping Settings adds its own 50% Slot-2 light tint (extra=true) -> bright enough
+        // that charcoal ink (~7:1+) cleanly beats white ink (~2.37:1)!
+        let (cp_m, cp_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, true);
+        assert!(
+            !eval_adaptive_dark_deterministic(cp_m, cp_bf),
+            "ColorPicker overlapping Settings over 0% black preview must switch to charcoal ink (got mean_y={cp_m:.3}, bf={cp_bf:.2})"
+        );
+
+        // Capture-failure fallback panel WCAG AAA contrast for both extreme ink polarities:
         let contrast = |l1: f32, l2: f32| -> f32 {
             let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
             (hi + 0.05) / (lo + 0.05)
         };
-        let white_ink_l = srgb_linear_luma(0xf8, 0xfa, 0xfc);
-        let dark_ink_l = srgb_linear_luma(0x0b, 0x12, 0x20);
-
-        // Glass-Lab-2.3 translucent card overlay (`0.36` #FFFFFF light / `0.52` #252931 dark):
-        // 1) Light Settings over pure black (#000000) stays genuinely translucent (not a chalk wall),
-        //    so adaptive ink picks white ink with >= 4.5:1 WCAG AA contrast!
-        let (set_m, set_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, false);
-        let light_set_ink = if eval_adaptive_dark_deterministic(set_m, set_bf) { white_ink_l } else { dark_ink_l };
-        assert!(
-            contrast(set_m, light_set_ink) >= 4.5,
-            "Light Settings adaptive ink over black must achieve >= 4.5:1 (got {:.2}:1, mean_y={set_m:.3})",
-            contrast(set_m, light_set_ink)
-        );
-        // 2) Dark Settings over pure white (#FFFFFF) at 0% workbench stays smoked obsidian ->
-        //    white ink achieves >= 4.5:1 WCAG AA contrast!
-        let (dset_m, dset_bf) = sample_overlay_luma_color([255, 255, 255], dark_tint, 0.0, [35, 52, 80], 0.13, false);
-        let dark_set_ink = if eval_adaptive_dark_deterministic(dset_m, dset_bf) { white_ink_l } else { dark_ink_l };
-        assert!(
-            contrast(dark_set_ink, dset_m) >= 4.5,
-            "Dark Settings adaptive ink over white must achieve >= 4.5:1 (got {:.2}:1, mean_y={dset_m:.3})",
-            contrast(dark_set_ink, dset_m)
-        );
-        // 3) ColorPicker overlapping Settings adds its own 50% light card tint -> brighter charcoal ink.
-        let (cp_m, cp_bf) = sample_overlay_luma_color([0, 0, 0], light_tint, 0.0, [35, 52, 80], 0.13, true);
-        assert!(
-            !eval_adaptive_dark_deterministic(cp_m, cp_bf) && cp_m > set_m,
-            "ColorPicker overlapping Settings must stay charcoal ink and brighter (cp={cp_m:.3}, set={set_m:.3})"
-        );
-
-        // Capture-failure fallback panel WCAG AAA contrast for both extreme ink polarities:
+        // Extreme 1: 0% Light + black wallpaper -> ink_is_light = true (#f8fafc) -> fallback_mode 2 (#181D26)
         let fb_dark_l = srgb_linear_luma_f32(0.095, 0.115, 0.150);
+        let white_ink_l = srgb_linear_luma(0xf8, 0xfa, 0xfc);
         assert!(
             contrast(white_ink_l, fb_dark_l) >= 12.0,
             "fallback dark panel must guarantee WCAG AAA contrast for white ink (got {:.2}:1)",
             contrast(white_ink_l, fb_dark_l)
         );
+        // Extreme 2: 0% Dark + white wallpaper -> ink_is_light = false (#0f172a) -> fallback_mode 1 (#F4F7FD)
         let fb_light_l = srgb_linear_luma_f32(0.955, 0.968, 0.992);
+        let dark_ink_l = srgb_linear_luma(0x0f, 0x17, 0x2a);
         assert!(
             contrast(fb_light_l, dark_ink_l) >= 12.0,
             "fallback light panel must guarantee WCAG AAA contrast for charcoal ink (got {:.2}:1)",
             contrast(fb_light_l, dark_ink_l)
         );
-    }
-
-    #[test]
-    fn analytical_step_spring_settles_and_preserves_reversal_velocity() {
-        // Underdamped spring (`press`: omega=16, zeta=0.60) overshoots gently and settles cleanly to 0 idle.
-        let mut s = SpringState { x: 0.0, v: 0.0 };
-        let mut peak = 0.0_f32;
-        let mut steps = 0;
-        while step_spring(&mut s, 1.0, 16.0, 0.60, 1.0 / 60.0) && steps < 300 {
-            peak = peak.max(s.x);
-            steps += 1;
-        }
-        assert!(peak > 1.05 && peak < 1.15, "expected gentle overshoot (peak={peak})");
-        assert_eq!(s.x, 1.0);
-        assert_eq!(s.v, 0.0);
-        assert!(steps < 120);
-
-        // Critically damped spring (`fill`: omega=18, zeta=1.0) never overshoots.
-        let mut c = SpringState { x: 0.0, v: 0.0 };
-        let mut c_peak = 0.0_f32;
-        let mut c_steps = 0;
-        while step_spring(&mut c, 1.0, 18.0, 1.0, 1.0 / 60.0) && c_steps < 300 {
-            c_peak = c_peak.max(c.x);
-            c_steps += 1;
-        }
-        assert!(c_peak <= 1.0001, "critically damped must not overshoot (peak={c_peak})");
-        assert_eq!(c.x, 1.0);
-        assert_eq!(c.v, 0.0);
-
-        // Mid-flight reversal preserves velocity smoothly without snapping.
-        let mut rev = SpringState { x: 0.0, v: 0.0 };
-        for _ in 0..5 {
-            step_spring(&mut rev, 1.0, 16.0, 0.60, 1.0 / 60.0);
-        }
-        let v_before = rev.v;
-        assert!(v_before > 1.0);
-        step_spring(&mut rev, 0.0, 16.0, 0.60, 1.0 / 60.0);
-        assert!(rev.v < v_before, "reversal decelerates continuously from existing velocity");
-        // Zero/negative dt must not advance state; non-positive resistance must stay finite & 0.
-        let mut frozen = SpringState { x: 0.25, v: 3.0 };
-        assert!(step_spring(&mut frozen, 1.0, 16.0, 0.8, 0.0));
-        assert_eq!((frozen.x, frozen.v), (0.25, 3.0));
-        assert!(step_spring(&mut frozen, 1.0, 16.0, 0.8, -0.016));
-        assert_eq!((frozen.x, frozen.v), (0.25, 3.0));
-        assert!(rubber_band(50.0, 10.0, 0.55) > 0.0 && rubber_band(50.0, 10.0, 0.55) < 10.0);
-        assert_eq!(rubber_band(50.0, 10.0, 0.0), 0.0);
-        assert_eq!(rubber_band(50.0, 10.0, -0.5), 0.0);
-    }
-
-    #[test]
-    fn v230_card_and_workbench_tint_curves_match_shader_spec() {
-        // Glass-Lab-2.3 fixed 50% card controller (a = 0.25) -> 0.36 airy light / 0.60 smoked dark.
-        assert!((glass_card_tint_mix(0.50, false) - 0.36).abs() < 0.0005);
-        assert!((glass_card_tint_mix(0.50, true) - 0.60).abs() < 0.0005);
-        assert_eq!(glass_card_tint_mix(0.0, false), 0.0);
-        assert_eq!(glass_card_tint_mix(0.0, true), 0.0);
-        // Workbench full range matches Glass-Lab-2.3 `computeTintMix` in `liquid_glass.rs`.
-        assert!((glass_tint_mix_surface(0.0, false, false) - 0.03).abs() < 1e-5);
-        assert!((glass_tint_mix_surface(1.0, false, false) - 0.67).abs() < 1e-5);
-        assert!((glass_tint_mix_surface(0.0, true, false) - 0.06).abs() < 1e-5);
-        assert!((glass_tint_mix_surface(1.0, true, false) - 0.84).abs() < 1e-5);
-        // Surface palette tokens.
-        assert_eq!(glass_surface_tint_rgb(false, false), [248, 251, 255]);
-        assert_eq!(glass_surface_tint_rgb(false, true), [255, 255, 255]);
-        assert_eq!(glass_surface_tint_rgb(true, false), [27, 30, 36]);
-        assert_eq!(glass_surface_tint_rgb(true, true), [37, 41, 49]);
     }
 }

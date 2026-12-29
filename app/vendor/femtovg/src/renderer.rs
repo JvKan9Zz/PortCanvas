@@ -51,10 +51,6 @@ pub struct LiquidGlassCommand {
     pub quality: i32,
     /// 0 = Wallpaper/Video, 1 = LiveUI/Scrolling content readability guardrail.
     pub backdrop_kind: i32,
-    /// Surface material profile: 0 = dense workbench shell (full 0..1 slider range),
-    /// 1 = standalone card / raised overlay (0..1 controller mapped once to 0..0.50 optical range,
-    /// fixed 50% controller -> 0.5442 light / 0.5849 dark automatic tint).
-    pub surface_mode: i32,
     /// 1.0 resting, >1.0 when pressed/sliding for iOS 26/27 convex droplet swell.
     pub press_boost: f32,
     /// 0.0 resting .. 1.0 active press/slide morph (clears blur/frost & boosts crystal magnification).

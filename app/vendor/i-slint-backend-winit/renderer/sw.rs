@@ -85,83 +85,87 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn render(&self, window: &i_slint_core::api::Window) -> Result<(), PlatformError> {
         let size = window.size();
 
-        let Some((width, height)) = size.width.try_into().ok().zip(size.height.try_into().ok())
+        let Some((width, height)): Option<(NonZeroU32, NonZeroU32)> =
+            size.width.try_into().ok().zip(size.height.try_into().ok())
         else {
             // Nothing to render
             return Ok(());
         };
 
-        let mut borrowed_surface = self.surface.borrow_mut();
-        let Some(surface) = borrowed_surface.as_mut() else {
-            // Nothing to render
-            return Ok(());
-        };
+        crate::run_software_before_render_hook(width.get(), height.get());
 
-        let winit_window = surface.window().clone();
+        {
+            let mut borrowed_surface = self.surface.borrow_mut();
+            let Some(surface) = borrowed_surface.as_mut() else {
+                // Nothing to render
+                return Ok(());
+            };
 
-        surface
-            .resize(width, height)
-            .map_err(|e| format!("Error resizing softbuffer surface: {e}"))?;
+            let winit_window = surface.window().clone();
 
-        let mut target_buffer = surface
-            .buffer_mut()
-            .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
+            surface
+                .resize(width, height)
+                .map_err(|e| format!("Error resizing softbuffer surface: {e}"))?;
 
-        let age = target_buffer.age();
-        self.renderer.set_repaint_buffer_type(match age {
-            1 => RepaintBufferType::ReusedBuffer,
-            2 => RepaintBufferType::SwappedBuffers,
-            _ => RepaintBufferType::NewBuffer,
-        });
+            let mut target_buffer = surface
+                .buffer_mut()
+                .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
 
-        let region = if std::env::var_os("SLINT_LINE_BY_LINE").is_none() {
-            let buffer: &mut [SoftBufferPixel] =
-                bytemuck::cast_slice_mut(target_buffer.deref_mut());
-            self.renderer.render(buffer, width.get() as usize)
-        } else {
-            // SLINT_LINE_BY_LINE is set and this is a debug mode where we also render in a Rgb565Pixel
-            struct FrameBuffer<'a> {
-                buffer: &'a mut [u32],
-                line: Vec<i_slint_renderer_software::Rgb565Pixel>,
-            }
-            impl i_slint_renderer_software::LineBufferProvider for FrameBuffer<'_> {
-                type TargetPixel = i_slint_renderer_software::Rgb565Pixel;
-                fn process_line(
-                    &mut self,
-                    line: usize,
-                    range: core::ops::Range<usize>,
-                    render_fn: impl FnOnce(&mut [Self::TargetPixel]),
-                ) {
-                    let line_begin = line * self.line.len();
-                    let sub = &mut self.line[..range.len()];
-                    render_fn(sub);
-                    for (dst, src) in self.buffer[line_begin..][range].iter_mut().zip(sub) {
-                        let p = Rgb8Pixel::from(*src);
-                        *dst =
-                            0xff000000 | ((p.r as u32) << 16) | ((p.g as u32) << 8) | (p.b as u32);
+            let _age = target_buffer.age();
+            // Always repaint full frame in software fallback to avoid partial-damage ghosting
+            // under translucent modal scrims and rounded vector Path borders (0% idle CPU).
+            self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+
+            let region = if std::env::var_os("SLINT_LINE_BY_LINE").is_none() {
+                let buffer: &mut [SoftBufferPixel] =
+                    bytemuck::cast_slice_mut(target_buffer.deref_mut());
+                self.renderer.render(buffer, width.get() as usize)
+            } else {
+                // SLINT_LINE_BY_LINE is set and this is a debug mode where we also render in a Rgb565Pixel
+                struct FrameBuffer<'a> {
+                    buffer: &'a mut [u32],
+                    line: Vec<i_slint_renderer_software::Rgb565Pixel>,
+                }
+                impl i_slint_renderer_software::LineBufferProvider for FrameBuffer<'_> {
+                    type TargetPixel = i_slint_renderer_software::Rgb565Pixel;
+                    fn process_line(
+                        &mut self,
+                        line: usize,
+                        range: core::ops::Range<usize>,
+                        render_fn: impl FnOnce(&mut [Self::TargetPixel]),
+                    ) {
+                        let line_begin = line * self.line.len();
+                        let sub = &mut self.line[..range.len()];
+                        render_fn(sub);
+                        for (dst, src) in self.buffer[line_begin..][range].iter_mut().zip(sub) {
+                            let p = Rgb8Pixel::from(*src);
+                            *dst =
+                                0xff000000 | ((p.r as u32) << 16) | ((p.g as u32) << 8) | (p.b as u32);
+                        }
                     }
                 }
-            }
-            self.renderer.render_by_line(FrameBuffer {
-                buffer: &mut target_buffer,
-                line: vec![Default::default(); width.get() as usize],
-            })
-        };
+                self.renderer.render_by_line(FrameBuffer {
+                    buffer: &mut target_buffer,
+                    line: vec![Default::default(); width.get() as usize],
+                })
+            };
 
-        let size = region.bounding_box_size();
-        if let Some((w, h)) = Option::zip(NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        {
-            winit_window.pre_present_notify();
-            let pos = region.bounding_box_origin();
-            target_buffer
-                .present_with_damage(&[softbuffer::Rect {
-                    width: w,
-                    height: h,
-                    x: pos.x as u32,
-                    y: pos.y as u32,
-                }])
-                .map_err(|e| format!("Error presenting softbuffer buffer: {e}"))?;
+            let size = region.bounding_box_size();
+            if let Some((w, h)) = Option::zip(NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+            {
+                winit_window.pre_present_notify();
+                let pos = region.bounding_box_origin();
+                target_buffer
+                    .present_with_damage(&[softbuffer::Rect {
+                        width: w,
+                        height: h,
+                        x: pos.x as u32,
+                        y: pos.y as u32,
+                    }])
+                    .map_err(|e| format!("Error presenting softbuffer buffer: {e}"))?;
+            }
         }
+        crate::run_software_after_render_hook();
         Ok(())
     }
 
@@ -197,6 +201,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
 
         *self._context.borrow_mut() = Some(context);
         *self.surface.borrow_mut() = Some(surface);
+        crate::mark_software_renderer_active();
 
         Ok(winit_window)
     }

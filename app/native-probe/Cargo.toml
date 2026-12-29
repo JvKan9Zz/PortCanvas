@@ -9,7 +9,7 @@ default-run = "PortCanvasNative"
 [features]
 default = []
 loopback-plugin-catalog = ["portcanvas-core/loopback-plugin-catalog"]
-gui = ["dep:slint", "dep:arboard", "dep:rfd", "dep:glow", "dep:femtovg", "dep:i-slint-renderer-femtovg"]
+gui = ["dep:slint", "dep:arboard", "dep:rfd", "dep:glow", "dep:femtovg", "dep:i-slint-renderer-femtovg", "dep:i-slint-backend-winit"]
 
 [[bin]]
 name = "PortCanvasNative"
@@ -36,6 +36,7 @@ glow = { version = "=0.16.0", optional = true }
 # Use the existing renderer's hinted glyph rasterizer for small Windows UI text.
 femtovg = { version = "=0.20.4", optional = true, default-features = false, features = ["swash"] }
 i-slint-renderer-femtovg = { version = "=1.15.1", optional = true }
+i-slint-backend-winit = { version = "=1.15.1", optional = true, default-features = false }
 portcanvas-core = { path = "../core", features = ["downloads"] }
 alacritty_terminal = "=0.26.0"
 anyhow = "1"
@@ -58,7 +59,7 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 vnc = { package = "vnc-rs", version = "=0.6.0", path = "../vendor/vnc-rs" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-slint = { version = "=1.15.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2", "unstable-winit-030"] }
+slint = { version = "=1.15.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
 arboard = { version = "3.6", optional = true, default-features = false }
 
 [target.'cfg(windows)'.dependencies]

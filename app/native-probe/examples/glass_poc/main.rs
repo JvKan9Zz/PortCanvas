@@ -1076,7 +1076,6 @@ fn build_slot_table(ui: &Probe) -> Vec<Option<LiquidGlassSurface>> {
             opacity,
             quality,
             backdrop_kind: kind,
-            surface_mode: 0,
             press_boost: press,
             clarity_morph: clarity,
             dispersion: d,

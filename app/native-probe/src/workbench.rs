@@ -423,7 +423,6 @@ pub fn run() -> Result<()> {
             .with_title_hidden(true)
     });
     backend.backend_name("winit".into())
-        .renderer_name("femtovg".into())
         .select()?;
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -1482,7 +1481,7 @@ mod round13_tests {
         glass_model::Rect,
         liquid_physics::{
             sample_overlay_luma_color, sample_overlay_luma_rgba, sample_surface_luma_color,
-            sample_surface_luma_rgba, AdaptiveInkState,
+            AdaptiveInkState,
         },
     };
 
@@ -1614,47 +1613,13 @@ mod round13_tests {
                 rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }
-        let light_tint = [248u8, 251, 255];
-        let dark_tint = [27u8, 30, 36];
+        // Dark-tinted 50% glass over a split top-black / bottom-white wallpaper at 0% main glass,
+        // and Light-tinted 50% glass over a split top-black / bottom-white wallpaper:
+        let dark_tint = [28u8, 32, 38];
         let win = (1200.0_f32, 800.0_f32);
         let crop = [0.0, 0.0, 1.0, 1.0];
         let top_preview = Rect { x: 860.0, y: 120.0, width: 300.0, height: 84.0 };
         let bottom_btn = Rect { x: 1158.0, y: 690.0, width: 34.0, height: 34.0 };
-
-        // 1) Independent per-region sampling on clear 0% glass over top-black / bottom-white split
-        //    must produce opposite polarities (top -> light ink, bottom -> charcoal ink).
-        let (top_surf_m, top_surf_bf) = sample_surface_luma_rgba(
-            &rgba,
-            (w, h),
-            crop,
-            win,
-            top_preview,
-            light_tint,
-            0.0,
-            0.0,
-        );
-        let (bot_surf_m, bot_surf_bf) = sample_surface_luma_rgba(
-            &rgba,
-            (w, h),
-            crop,
-            win,
-            bottom_btn,
-            light_tint,
-            0.0,
-            0.0,
-        );
-        assert!(
-            AdaptiveInkState::new(false).update(top_surf_m, top_surf_bf, true, now),
-            "top region over black half must use light ink"
-        );
-        assert!(
-            !AdaptiveInkState::new(false).update(bot_surf_m, bot_surf_bf, true, now),
-            "bottom region over white half must use dark ink"
-        );
-
-        // 2) v2.3.0 fixed 50% card overlays (`0.5849` dark #252931): both rects still sample
-        //    strictly independent region luminances (`bot_m > top_m * 4`), while the raised dark
-        //    card tint keeps dark-theme floating surfaces authentically smoked obsidian (white ink).
         let (top_m, top_bf) = sample_overlay_luma_rgba(
             &rgba,
             (w, h),
@@ -1679,18 +1644,10 @@ mod round13_tests {
             0.0,
             false,
         );
-        assert!(
-            bot_m > top_m * 4.0,
-            "independent floating rects must sample distinct backdrop regions (top={top_m:.3}, bot={bot_m:.3})"
-        );
-        assert!(
-            AdaptiveInkState::new(false).update(top_m, top_bf, true, now),
-            "top dark card-50% preview over black half must use light ink"
-        );
-        assert!(
-            AdaptiveInkState::new(false).update(bot_m, bot_bf, true, now),
-            "bottom dark card-50% scroll button stays smoked obsidian with light ink"
-        );
+        let preview_on_dark = AdaptiveInkState::new(false).update(top_m, top_bf, true, now);
+        let scroll_btn_on_dark = AdaptiveInkState::new(false).update(bot_m, bot_bf, true, now);
+        assert!(preview_on_dark, "top preview over black half must use light ink");
+        assert!(!scroll_btn_on_dark, "bottom scroll button over white half must use dark ink");
     }
 
     #[test]
@@ -1741,29 +1698,24 @@ mod windows_font_tests {
 }
 
 #[cfg(all(test, windows))]
-mod phase2_control_tests {
+mod control_regression_tests {
     use slint::{
         platform::{PointerEventButton, WindowEvent},
         ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel,
     };
-    use std::{
-        cell::Cell,
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     slint::slint! {
         import {AppColors} from "action_button.slint";
         import {LiquidSlider} from "liquid_slider.slint";
-        import {LiquidSwitch} from "liquid_switch.slint";
         import {SegmentedChoice} from "settings_controls.slint";
         import {SelectPopup, SelectPopupHost} from "select_popup.slint";
 
         export component CancelHarness inherits Window {
             width: 320px;
-            height: 220px;
+            height: 200px;
             in-out property <float> slider-value: 30;
             in-out property <int> seg-index: 0;
-            in-out property <bool> switch-checked: false;
             in-out property <int> modal-mask: 1;
             in property <[string]> seg-model: ["A", "B", "C"];
             out property <bool> slider-holding: slider.is-holding;
@@ -1772,150 +1724,106 @@ mod phase2_control_tests {
             out property <bool> seg-holding: seg.is-holding;
             out property <bool> seg-dragging: seg.is-dragging;
             out property <float> seg-morph: seg.active-morph;
-            out property <bool> switch-holding: sw.is-holding;
-            out property <bool> switch-dragging: sw.is-dragging;
-            out property <float> switch-morph: sw.active-morph;
             out property <bool> popup-open: SelectPopup.opened;
             callback slider-released(float);
             callback seg-selected(int);
-            callback switch-toggled();
             public function open-select-popup() {
-                SelectPopup.model = ["Opt A", "Opt B"];
-                SelectPopup.anchor-x = 16px;
-                SelectPopup.anchor-y = 16px;
-                SelectPopup.anchor-width = 140px;
-                SelectPopup.anchor-height = 32px;
+                SelectPopup.model = ["One", "Two"];
                 SelectPopup.current = 0;
+                SelectPopup.anchor-x = 20px;
+                SelectPopup.anchor-y = 20px;
+                SelectPopup.anchor-width = 120px;
+                SelectPopup.anchor-height = 32px;
+                SelectPopup.serial += 1;
                 SelectPopup.opened = true;
             }
-            changed modal-mask => { SelectPopup.opened = false; }
-            init => { AppColors.motion = false; }
-
+            changed modal-mask => {
+                if root.modal-mask != 0 {
+                    SelectPopup.opened = false;
+                }
+            }
+            init => {
+                AppColors.motion = false;
+                AppColors.inline-glass = true;
+            }
             slider:= LiquidSlider {
-                x: 0px; y: 10px; width: 320px; height: 38px;
-                minimum: 0; maximum: 100; step: 1;
+                x: 20px; y: 16px; width: 280px; height: 38px;
                 value <=> root.slider-value;
+                minimum: 0; maximum: 100; step: 1;
                 released(v) => { root.slider-released(v); }
             }
             seg:= SegmentedChoice {
-                x: 0px; y: 64px; width: 320px; height: 38px;
+                x: 20px; y: 74px; width: 260px; height: 38px;
                 model: root.seg-model;
                 current-index: root.seg-index;
                 selected(i) => { root.seg-index = i; root.seg-selected(i); }
             }
-            sw:= LiquidSwitch {
-                x: 16px; y: 120px; width: 54px; height: 34px;
-                checked <=> root.switch-checked;
-                toggled => { root.switch-toggled(); }
-            }
-            SelectPopupHost {
-                x: 0px; y: 0px; width: 320px; height: 220px;
-            }
+            SelectPopupHost { x: 0px; y: 0px; width: parent.width; height: parent.height; }
         }
     }
 
     #[test]
-    fn slider_and_segmented_choice_roll_back_cleanly_on_other_cancel() {
+    fn slider_segmented_cancel_rollback_and_nested_modal_mask_dismiss_popup() {
         crate::run_on_slint_test_thread(|| {
-            let harness = CancelHarness::new().expect("harness window");
-            harness.set_seg_model(ModelRc::new(VecModel::from(vec![
-                SharedString::from("A"),
-                SharedString::from("B"),
-                SharedString::from("C"),
-            ])));
-            let released = Rc::new(Cell::new(0usize));
-            let selected = Rc::new(Cell::new(0usize));
-            let toggled = Rc::new(Cell::new(0usize));
-            {
-                let released = released.clone();
-                harness.on_slider_released(move |_| released.set(released.get() + 1));
-            }
-            {
-                let selected = selected.clone();
-                harness.on_seg_selected(move |_| selected.set(selected.get() + 1));
-            }
-            {
-                let toggled = toggled.clone();
-                harness.on_switch_toggled(move || toggled.set(toggled.get() + 1));
-            }
+            let harness = CancelHarness::new().expect("create CancelHarness");
+            let model = Rc::new(VecModel::<SharedString>::from(vec![
+                "A".into(),
+                "B".into(),
+                "C".into(),
+            ]));
+            harness.set_seg_model(ModelRc::from(model));
             let win = harness.window();
             win.dispatch_event(WindowEvent::Resized {
-                size: LogicalSize::new(320.0, 220.0),
+                size: LogicalSize::new(320.0, 200.0),
             });
 
-            // 1) LiquidSlider: left press -> drag move -> PointerExited (emits Other+Cancel in i-slint-core)
+            let slider_commits = Rc::new(Cell::new(0usize));
+            let sc = slider_commits.clone();
+            harness.on_slider_released(move |_| sc.set(sc.get() + 1));
+
+            let seg_commits = Rc::new(Cell::new(0usize));
+            let gc = seg_commits.clone();
+            harness.on_seg_selected(move |_| gc.set(gc.get() + 1));
+
+            // 1) LiquidSlider: left press -> drag -> PointerExited (Other+Cancel) rolls back to 30
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(100.0, 35.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_slider_holding());
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(240.0, 35.0),
+            });
+            assert!(harness.get_slider_dragging());
+            assert!(harness.get_slider_value() > 60.0);
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert!(!harness.get_slider_holding());
+            assert!(!harness.get_slider_dragging());
             assert_eq!(harness.get_slider_value(), 30.0);
+            assert_eq!(slider_commits.get(), 0);
+
+            // 2) SegmentedChoice: left press -> drag to segment C -> PointerExited cancels cleanly
             win.dispatch_event(WindowEvent::PointerPressed {
-                position: LogicalPosition::new(110.0, 29.0),
+                position: LogicalPosition::new(60.0, 93.0),
                 button: PointerEventButton::Left,
             });
-            assert!(harness.get_slider_holding(), "slider must enter holding on left down");
+            assert!(harness.get_seg_holding());
             win.dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(240.0, 29.0),
+                position: LogicalPosition::new(245.0, 93.0),
             });
-            assert!(harness.get_slider_dragging(), "slider must enter dragging on move");
-            assert!(harness.get_slider_value() > 60.0, "slider value should preview during drag");
+            assert!(harness.get_seg_dragging());
             win.dispatch_event(WindowEvent::PointerExited);
-            assert_eq!(harness.get_slider_value(), 30.0, "Other+Cancel must restore pre-drag value");
-            assert!(!harness.get_slider_holding(), "holding must clear on Other+Cancel");
-            assert!(!harness.get_slider_dragging(), "dragging must clear on Other+Cancel");
-            assert_eq!(harness.get_slider_morph(), 0.0, "lens must retract to static on Other+Cancel");
-            assert_eq!(released.get(), 0, "Other+Cancel must not commit released callback");
-
-            // 2) SegmentedChoice: left press -> drag across segments -> PointerExited (Other+Cancel)
+            assert!(!harness.get_seg_holding());
+            assert!(!harness.get_seg_dragging());
             assert_eq!(harness.get_seg_index(), 0);
-            win.dispatch_event(WindowEvent::PointerPressed {
-                position: LogicalPosition::new(40.0, 83.0),
-                button: PointerEventButton::Left,
-            });
-            assert!(harness.get_seg_holding(), "segmented choice must enter holding on left down");
-            win.dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(260.0, 83.0),
-            });
-            assert!(harness.get_seg_dragging(), "segmented choice must enter dragging on move");
-            win.dispatch_event(WindowEvent::PointerExited);
-            assert_eq!(harness.get_seg_index(), 0, "Other+Cancel must preserve original segment index");
-            assert!(!harness.get_seg_holding(), "holding must clear on Other+Cancel");
-            assert!(!harness.get_seg_dragging(), "dragging must clear on Other+Cancel");
-            assert_eq!(harness.get_seg_morph(), 0.0, "lens must retract to static on Other+Cancel");
-            assert_eq!(selected.get(), 0, "Other+Cancel must not commit selected callback");
+            assert_eq!(seg_commits.get(), 0);
 
-            // 3) LiquidSwitch: drag past midpoint -> PointerExited (Other+Cancel) rolls back, then clean click toggles
-            assert!(!harness.get_switch_checked());
-            win.dispatch_event(WindowEvent::PointerPressed {
-                position: LogicalPosition::new(28.0, 137.0),
-                button: PointerEventButton::Left,
-            });
-            assert!(harness.get_switch_holding(), "switch must enter holding on left down");
-            win.dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(62.0, 137.0),
-            });
-            assert!(harness.get_switch_dragging(), "switch must enter dragging on move");
-            win.dispatch_event(WindowEvent::PointerExited);
-            assert!(!harness.get_switch_checked(), "Other+Cancel must restore pre-drag switch state");
-            assert!(!harness.get_switch_holding(), "switch holding must clear on Other+Cancel");
-            assert!(!harness.get_switch_dragging(), "switch dragging must clear on Other+Cancel");
-            assert_eq!(harness.get_switch_morph(), 0.0, "switch lens must retract on Other+Cancel");
-            assert_eq!(toggled.get(), 0, "Other+Cancel must not fire toggled callback");
-
-            // Clean click toggles checked and fires toggled once
-            win.dispatch_event(WindowEvent::PointerPressed {
-                position: LogicalPosition::new(40.0, 137.0),
-                button: PointerEventButton::Left,
-            });
-            win.dispatch_event(WindowEvent::PointerReleased {
-                position: LogicalPosition::new(40.0, 137.0),
-                button: PointerEventButton::Left,
-            });
-            assert!(harness.get_switch_checked(), "clean click must toggle LiquidSwitch on");
-            assert_eq!(toggled.get(), 1, "clean click must emit toggled exactly once");
-
-            // 4) Nested modal bitmask transition (non-zero -> different non-zero) dismisses stale SelectPopup
+            // 3) Nested modal bitmask transition (1 -> 3) dismisses stale SelectPopup
             harness.invoke_open_select_popup();
-            assert!(harness.get_popup_open(), "SelectPopup should open");
+            assert!(harness.get_popup_open());
             harness.set_modal_mask(1 | 2);
             slint::platform::update_timers_and_animations();
-            assert!(!harness.get_popup_open(), "nested modal mask transition (1 -> 3) must close stale SelectPopup");
+            assert!(!harness.get_popup_open());
         });
     }
 }

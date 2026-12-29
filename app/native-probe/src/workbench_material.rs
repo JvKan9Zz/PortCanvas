@@ -9,9 +9,9 @@ use portcanvas_native_probe::{
     effects_policy::{Responsiveness, SystemEffects},
     glass_model::Rect,
     liquid_physics::{
-        glass_surface_tint_rgb, sample_card_luma_color, sample_overlay_luma_color,
-        sample_overlay_luma_rgba, sample_settings_luma_color, sample_settings_luma_rgba,
-        sample_surface_luma_color, sample_surface_luma_rgba, AdaptiveInkState, FluidAxis,
+        sample_overlay_luma_color, sample_overlay_luma_rgba, sample_settings_luma_color,
+        sample_settings_luma_rgba, sample_surface_luma_color, sample_surface_luma_rgba,
+        AdaptiveInkState, FluidAxis,
     },
 };
 #[cfg(windows)]
@@ -122,7 +122,6 @@ struct LumaKey {
     dialog_scrim_kind: u8,
     settings_active: bool,
     dialog_active: bool,
-    adaptive_text: bool,
 }
 
 pub struct Controller {
@@ -149,6 +148,7 @@ pub struct Controller {
     luma_key: RefCell<Option<LumaKey>>,
     luma_sampled_at: Cell<Option<Instant>>,
     nav_ink: RefCell<AdaptiveInkState>,
+    header_ink: RefCell<AdaptiveInkState>,
     main_ink: RefCell<AdaptiveInkState>,
     settings_ink: RefCell<AdaptiveInkState>,
     dialog_ink: RefCell<AdaptiveInkState>,
@@ -166,6 +166,8 @@ pub struct Controller {
     physics_last_tick: Cell<Option<Instant>>,
     last_frame_quality: Cell<i32>,
     failed: Cell<bool>,
+    software_mode: Cell<bool>,
+    software_reason: RefCell<String>,
     capture_fail_redraw_queued: Cell<bool>,
     uploads: Cell<u64>,
     passes: Cell<u64>,
@@ -249,6 +251,7 @@ impl Controller {
             luma_key: RefCell::new(None),
             luma_sampled_at: Cell::new(None),
             nav_ink: RefCell::new(AdaptiveInkState::new(false)),
+            header_ink: RefCell::new(AdaptiveInkState::new(false)),
             main_ink: RefCell::new(AdaptiveInkState::new(false)),
             settings_ink: RefCell::new(AdaptiveInkState::new(false)),
             dialog_ink: RefCell::new(AdaptiveInkState::new(false)),
@@ -266,6 +269,8 @@ impl Controller {
             physics_last_tick: Cell::new(None),
             last_frame_quality: Cell::new(2),
             failed: Cell::new(false),
+            software_mode: Cell::new(false),
+            software_reason: RefCell::new(String::new()),
             capture_fail_redraw_queued: Cell::new(false),
             uploads: Cell::new(0),
             passes: Cell::new(0),
@@ -517,11 +522,52 @@ impl Controller {
             }
         });
         c.refresh();
+        let sw_before = c.clone();
+        let sw_after = c.clone();
+        let sw_weak = ui.as_weak();
+        let sw_pending_draw = pending_draw.clone();
+        i_slint_backend_winit::set_software_frame_hooks(
+            Box::new(move |width, height| {
+                sw_before.render_count.set(sw_before.render_count.get() + 1);
+                if let Some(ui) = sw_before.ui.upgrade() {
+                    if !sw_before.software_mode.get() {
+                        sw_before.enter_software_mode(
+                            &ui,
+                            i_slint_backend_winit::software_fallback_reason(),
+                        );
+                    }
+                    if let Some(hook) = sw_before.before_render_hook.borrow().as_ref() {
+                        hook(width, height);
+                    }
+                    sw_before.step_physics(&ui);
+                    sw_before.sync_non_inline_ink(&ui);
+                }
+            }),
+            Box::new(move || {
+                if let Some(ui) = sw_after.ui.upgrade() {
+                    if ui.get_settings_preparing() {
+                        ui.set_settings_preparing(false);
+                        ui.window().request_redraw();
+                    }
+                    if sw_after.physics_active.get() && !ui.get_native_hidden() {
+                        ui.window().request_redraw();
+                    } else {
+                        sw_after.physics_last_tick.set(None);
+                    }
+                }
+                sw_after.last_render.set(Some(Instant::now()));
+                let ticket = sw_pending_draw.swap(0, Ordering::SeqCst);
+                if ticket != 0 {
+                    let _ = sw_weak.upgrade_in_event_loop(move |ui| {
+                        ui.invoke_desktop_drawn(ticket.to_string().into())
+                    });
+                }
+            }),
+        );
         let render = c.clone();
         let weak = ui.as_weak();
         // One owner for material setup/passes/teardown AND existing desktop frame acknowledgement.
-        ui.window()
-            .set_rendering_notifier(move |state, api| match state {
+        match ui.window().set_rendering_notifier(move |state, api| match state {
                 slint::RenderingState::RenderingSetup => {
                     render.failed.set(false);
                     render.luma_key.borrow_mut().take();
@@ -544,11 +590,9 @@ impl Controller {
                         .is_some_and(|ui| ui.get_blur_workbench())
                     {
                         // The workbench is the first explicit cached Layer. Settings and dialogs
-                        // are siblings, rendered at full sharpness after it. Keep depth-of-field
-                        // blur subtle (0.35) so raised Settings/Dialogs visibly bend & refract
-                        // wallpaper contours around their curved 3D glass bevels!
+                        // are siblings, rendered at full sharpness after it.
                         i_slint_renderer_femtovg::blur_first_cached_layer(
-                            0.35,
+                            3.,
                             render.backdrop_blur_rev.get(),
                         );
                     }
@@ -640,9 +684,52 @@ impl Controller {
                     render.release();
                 }
                 _ => {}
-            })
-            .map_err(|e| anyhow::anyhow!("原生绘制通知不可用：{e:?}"))?;
+            }) {
+            Ok(()) => {}
+            Err(slint::SetRenderingNotifierError::Unsupported) => {
+                c.enter_software_mode(ui, i_slint_backend_winit::software_fallback_reason());
+            }
+            Err(e) => anyhow::bail!("原生绘制通知不可用：{e:?}"),
+        }
         Ok(c)
+    }
+
+    fn enter_software_mode(&self, ui: &Workbench, fallback_reason: Option<String>) {
+        let first = !self.software_mode.replace(true);
+        self.failed.set(true);
+        clear_liquid_glass_surfaces();
+        self.sync_non_inline_ink(ui);
+        if ui.get_inline_glass() {
+            ui.set_inline_glass(false);
+        }
+        if ui.get_material_active() {
+            ui.set_material_active(false);
+        }
+        if ui.get_settings_preparing() {
+            ui.set_settings_preparing(false);
+        }
+        if first {
+            if let Some(reason) = fallback_reason.filter(|s| !s.trim().is_empty()) {
+                portcanvas_native_probe::debug_log::warn(
+                    "graphics",
+                    &format!("OpenGL unavailable, fell back to software renderer: {reason}"),
+                );
+                *self.software_reason.borrow_mut() = reason.clone();
+                *self.error.borrow_mut() = reason;
+                *self.driver.borrow_mut() = "Software (OpenGL fallback)".to_owned();
+                ui.set_material_status(
+                    "OpenGL 不可用，已自动切换为软件渲染（已关闭液态玻璃）。".into(),
+                );
+            } else {
+                portcanvas_native_probe::debug_log::info(
+                    "graphics",
+                    "software renderer active (SLINT_BACKEND)",
+                );
+                *self.driver.borrow_mut() = "Software".to_owned();
+                ui.set_material_status("当前使用软件渲染模式（已关闭液态玻璃）。".into());
+            }
+            ui.window().request_redraw();
+        }
     }
 
     fn wake_physics(&self, ui: &Workbench) {
@@ -793,12 +880,7 @@ impl Controller {
         let has_frame = ui.get_bg_has_frame() && !ui.get_bg_color_preview();
         let bg_custom = ui.get_bg_custom();
         let bg_color_preview = ui.get_bg_color_preview();
-        let adaptive_text = ui.get_adaptive_text();
         let dark_theme = ui.get_material_tint().red() < 128;
-        if !adaptive_text {
-            self.sync_non_inline_ink(ui);
-            return;
-        }
         let bg_color = if bg_color_preview {
             ui.get_bg_picker_color()
         } else if bg_custom {
@@ -983,7 +1065,6 @@ impl Controller {
             dialog_scrim_kind,
             settings_active,
             dialog_active,
-            adaptive_text,
         };
         let is_video = ui.get_bg_video() && has_frame;
         let now = Instant::now();
@@ -1078,8 +1159,8 @@ impl Controller {
                 });
                 let pop_sample = popup_rect.map(|rect| {
                     if popup_dark_backdrop {
-                        // Context menu over dark `#161a20` log viewer terminal surface (v2.3.0 card 50%).
-                        sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
+                        // Context menu over dark `#161a20` log viewer terminal surface.
+                        sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
                     } else {
                         sample_overlay_luma_rgba(
                             bytes,
@@ -1194,7 +1275,7 @@ impl Controller {
                 let m = sample_surface_luma_color(bg_rgb, tint_rgb, base_opacity);
                 let pop_sample = popup_rect.map(|_| {
                     if popup_dark_backdrop {
-                        sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
+                        sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
                     } else {
                         sample_overlay_luma_color(
                             bg_rgb,
@@ -1240,7 +1321,7 @@ impl Controller {
             let m = sample_surface_luma_color(bg_rgb, tint_rgb, base_opacity);
             let pop_sample = popup_rect.map(|_| {
                 if popup_dark_backdrop {
-                    sample_card_luma_color([22, 26, 32], dark_theme, 0.50)
+                    sample_surface_luma_color([22, 26, 32], tint_rgb, 0.50)
                 } else {
                     sample_overlay_luma_color(
                         bg_rgb,
@@ -1282,22 +1363,18 @@ impl Controller {
                 terminal_float_rect.map(|_| float_sample),
             )
         };
-        // Adaptive text polarity (backgrounds remain 100% strictly theme-locked in Light/Dark!):
-        // - Main pane + top header stay unified so the header and workspace never clash;
-        // - Left nav rail evaluates its own text/icon ink polarity so dark wallpaper left edges
-        //   render crisp pure-white nav icons/labels instead of black-on-charcoal!
-        let shell_m = main_m * 0.80 + hdr_m * 0.20;
-        let shell_bf = main_bf * 0.80 + hdr_bf * 0.20;
-        let shell_dark = self
-            .main_ink
-            .borrow_mut()
-            .update(shell_m, shell_bf, deterministic, now);
         let nav_dark = self
             .nav_ink
             .borrow_mut()
             .update(nav_m, nav_bf, deterministic, now);
-        let header_dark = shell_dark;
-        let work_dark = shell_dark;
+        let header_dark = self
+            .header_ink
+            .borrow_mut()
+            .update(hdr_m, hdr_bf, deterministic, now);
+        let work_dark = self
+            .main_ink
+            .borrow_mut()
+            .update(main_m, main_bf, deterministic, now);
         if ui.get_nav_on_dark() != nav_dark {
             ui.set_nav_on_dark(nav_dark);
         }
@@ -1411,7 +1488,13 @@ impl Controller {
         ui.set_high_contrast(policy.high_contrast);
         ui.set_material_solid(policy.solid());
         ui.set_material_status(
-            if policy.notice().is_empty() && self.failed.get() {
+            if self.software_mode.get() {
+                if self.software_reason.borrow().is_empty() {
+                    "当前使用软件渲染模式（已关闭液态玻璃）。"
+                } else {
+                    "OpenGL 不可用，已自动切换为软件渲染（已关闭液态玻璃）。"
+                }
+            } else if policy.notice().is_empty() && self.failed.get() {
                 "GPU 玻璃不可用，当前显示基础材质。"
             } else {
                 policy.notice()
@@ -1780,13 +1863,12 @@ impl Controller {
         self.last_frame_quality.set(quality);
         let base_opacity = self.render_opacity.get().clamp(0.0, 1.0);
         let dark_theme = ui.get_material_tint().red() < 128;
-        // Liquid Glass UI v2.3.0 surface hierarchy:
-        // - Workbench panels: #F8FBFF (light) / #1B1E24 (dark)
-        // - Raised overlays & floating docks: #FFFFFF (light) / #252931 (dark)
-        let tint_rgb = glass_surface_tint_rgb(dark_theme, false);
-        let raised_tint_rgb = glass_surface_tint_rgb(dark_theme, true);
+        let tint_rgb = if dark_theme {
+            [19u8, 28, 43]
+        } else {
+            [242u8, 247, 255]
+        };
         let tint = tint_rgb.map(|c| c as f32 / 255.0);
-        let raised_tint = raised_tint_rgb.map(|c| c as f32 / 255.0);
 
         let win_phys = ui.window().size();
         let win_size = win_phys.to_logical(ui.window().scale_factor());
@@ -1878,8 +1960,6 @@ impl Controller {
                     shadow_elevation: f32,
                     opacity: f32,
                     backdrop_kind: i32,
-                    surface_mode: i32,
-                    surface_tint: [f32; 3],
                     press_boost: f32,
                     clarity_morph: f32,
                     dispersion: f32,
@@ -1893,11 +1973,10 @@ impl Controller {
                 opacity,
                 quality,
                 backdrop_kind,
-                surface_mode,
                 press_boost,
                 clarity_morph,
                 dispersion,
-                tint: surface_tint,
+                tint,
                 legacy_v086: false,
                 clip_to_scissor: false,
                 cutout_local: None, // Never punch through parent glass to raw wallpaper!
@@ -1908,11 +1987,8 @@ impl Controller {
             })
         };
 
-        // Fixed 50% card material-control tier for Settings & all secondary modals/popups/menus/toasts
-        // (maps once to a=0.25 -> exact 0.5442 light / 0.5849 dark tint, independent of workspace slider).
+        // Fixed 50% opacity for Settings & all secondary modals/popups/context menus (independent of slider).
         const SECONDARY_MODAL_OPACITY: f32 = 0.50;
-        const MODE_WORKBENCH: i32 = 0;
-        const MODE_CARD: i32 = 1;
         // Unified default 5-tier Liquid Glass shadow elevation scale (L0 inset = 0.0):
         // L1 Base Shell (1.0) < L2 Active Crystal (1.6) < L3 Floating Dock (2.4)
         // < L3+ Popover/Menu/Tooltip (2.95) < L4 Top-Level Modal (3.8).
@@ -1923,9 +1999,9 @@ impl Controller {
         const SHADOW_ELEV_L4_MODAL: f32 = 3.8;
         let floating_ui_op = (base_opacity * 0.72 + 0.12).min(1.0);
         let panel_disp = if quality == 2 {
-            0.072
+            0.095
         } else if quality == 1 {
-            0.036
+            0.045
         } else {
             0.0
         };
@@ -1940,26 +2016,25 @@ impl Controller {
         };
 
         // Inline FemtoVG Liquid Glass Slot Table (matched by sentinel rgba(7, 13, slot_id, 1/255)):
-        // 0: L1 Base shell panels (workbench profile, #F8FBFF / #1B1E24, shared full-window cache)
-        // 1: L4 Settings modal panel (card 50% profile, #FFFFFF / #252931, cached across open/settled)
-        // 2: L4 Dialogs, QuickConnect, AI modals, terminal rename (card 50% profile, #FFFFFF / #252931)
-        // 3: L3 Scroll-through floating UI docks (AI composer dock, queued tray, raised tint)
+        // 0: L1 Base shell panels (nav, header, work, terminal, fullscreen floating toolbars)
+        // 1: L4 Settings modal panel (fixed 50% Liquid Glass over blurred workbench, cached when settled)
+        // 2: L4 Dialogs, QuickConnect, AI modals, terminal rename (fixed 50% modal elevation)
+        // 3: L3 Scroll-through floating UI docks (AI bottom composer, queued tray, desktop toolbar)
         // 4: L2 Left nav rail active vertical jelly crystal bubble
         // 5: L2 Settings sidebar active vertical jelly crystal bubble
         // 6: L2 iOS 26/27 LiquidSlider active crystal refracting thumb
         // 7: L2 SegmentedChoice active crystal sliding pill
         // 8: L2 Interactive button (ActionButton / DesktopTool / NavButton) press clarity lens
-        // 9: L3+ Floating popovers, menus, dropdowns, tooltips, FAB, preview card, toast (card 50%)
-        // 10: L2 CheckBox clear overhanging refractive glass cap
+        // 9: L3+ Floating popovers, context menus, dropdowns, tooltips, FAB, preview card, toast (fixed 50%)
         let slots = [
             // Slot 0 (L1): Primary wallpaper shell panels (shared full-window GPU backdrop cache!)
-            make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, MODE_WORKBENCH, tint, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
-            // Slot 1 (L4): Settings modal panel (pre-softened backdrop_kind=2 -> crisp curved 3D bevel refraction!)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 2, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
-            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (pre-softened backdrop_kind=2)
-            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 2, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
+            make(0.0, 24.0, SHADOW_ELEV_L1_SHELL, base_opacity, 0, 1.12, 0.0, panel_disp, slot0_cache, slot0_key, work_ink_light),
+            // Slot 1 (L4): Settings modal panel (fixed 50% opacity, cached across fade-in & settled!)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, slot1_cache, slot1_key, settings_ink_light),
+            // Slot 2 (L4): Dialogs / QuickConnect / AI modals / terminal rename (fixed 50%)
+            make(0.0, 56.0, SHADOW_ELEV_L4_MODAL, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, slot2_ink_light),
             // Slot 3 (L3): Scroll-through floating UI docks (AI composer dock & queued tray)
-            make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, MODE_WORKBENCH, raised_tint, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
+            make(0.0, 32.0, SHADOW_ELEV_L3_DOCK, floating_ui_op, 1, 1.10, 0.0, panel_disp, 0, 0, work_ink_light),
             // Slot 4 (L2): Active left nav rail vertical crystal slider bubble
             make(
                 16.0 + nav_m * 14.0,
@@ -1967,8 +2042,6 @@ impl Controller {
                 nav_m * SHADOW_ELEV_L2_CRYSTAL,
                 base_opacity,
                 0,
-                MODE_WORKBENCH,
-                tint,
                 nav_m * 1.44,
                 nav_m,
                 nav_m * 0.09,
@@ -1983,8 +2056,6 @@ impl Controller {
                 set_m * SHADOW_ELEV_L2_CRYSTAL,
                 SECONDARY_MODAL_OPACITY,
                 0,
-                MODE_CARD,
-                raised_tint,
                 set_m * 1.42,
                 set_m,
                 set_m * 0.085,
@@ -1993,15 +2064,13 @@ impl Controller {
                 settings_ink_light,
             ),
             // Slot 6 (L2): Active iOS 26/27 LiquidSlider crystal thumb (auto-pill: corner_radius = -1.0)
-            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.44, 1.0, 0.09, 0, 0, settings_ink_light),
             // Slot 7 (L2): Active SegmentedChoice crystal sliding pill (auto-pill: corner_radius = -1.0)
-            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
+            make(-1.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.40, 1.0, 0.08, 0, 0, settings_ink_light),
             // Slot 8 (L2): Active interactive button press clarity lens (inherits exact Slint border-radius)
-            make(0.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
-            // Slot 9 (L3+): Floating popovers / menus / dropdowns / tooltips / FAB / preview / toast (v2.3.0 card 50%)
-            make(0.0, 36.0, SHADOW_ELEV_L3_POPOVER, SECONDARY_MODAL_OPACITY, 1, MODE_CARD, raised_tint, 1.12, 0.0, panel_disp, 0, 0, popup_ink_light),
-            // Slot 10 (L2): CheckBox clear overhanging refractive glass cap (inherits cap border-radius)
-            make(0.0, 10.0, 1.15, 0.0, 0, MODE_WORKBENCH, raised_tint, 1.24, 0.85, 0.05, 0, 0, work_ink_light),
+            make(0.0, 18.0, SHADOW_ELEV_L2_CRYSTAL, 0.0, 0, 1.34, 1.0, 0.055, 0, 0, work_ink_light),
+            // Slot 9 (L3+): Floating popovers / menus / dropdowns / tooltips / FAB / preview / toast (fixed 50%)
+            make(0.0, 36.0, SHADOW_ELEV_L3_POPOVER, SECONDARY_MODAL_OPACITY, 1, 1.12, 0.0, panel_disp, 0, 0, popup_ink_light),
         ];
         set_liquid_glass_surfaces(&slots);
 
@@ -2030,6 +2099,8 @@ impl Controller {
             "released": self.released.get(),
             "driver": *self.driver.borrow(),
             "error": *self.error.borrow(),
+            "softwareRenderer": self.software_mode.get(),
+            "softwareReason": *self.software_reason.borrow(),
             "nativeMaterial": native_material,
             "policy": self.policy.get(),
             "os": self.os_report,
@@ -2130,9 +2201,6 @@ mod tests {
         // Dedicated Slot 9 (L3+ Popovers / ContextMenu / ToolHint / Toast): independent polarities
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x49, 1), Some((9, Some(false))));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xC9, 1), Some((9, Some(true))));
-        // Dedicated Slot 10 (L2 CheckBox overhanging clear glass cap): independent polarities
-        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x4A, 1), Some((10, Some(false))));
-        assert_eq!(decode_liquid_glass_sentinel(7, 13, 0xCA, 1), Some((10, Some(true))));
         // Legacy sentinels without override bit fall back to slot spec
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x00, 1), Some((0, None)));
         assert_eq!(decode_liquid_glass_sentinel(7, 13, 0x02, 1), Some((2, None)));

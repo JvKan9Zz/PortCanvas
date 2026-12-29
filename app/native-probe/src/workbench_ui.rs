@@ -1,7 +1,6 @@
 slint::slint! {
     export {ActivityPattern} from "action_button.slint";
     import {CheckBox} from "check_box.slint";
-    import {LiquidSwitch} from "liquid_switch.slint";
     import {SelectBox as ComboBox} from "select_box.slint";
     import {SelectPopup,SelectPopupHost} from "select_popup.slint";
     import {ContextMenu,ContextMenuHost} from "context_menu.slint";
@@ -46,6 +45,9 @@ slint::slint! {
         title:"PortCanvas · v"+root.app-version;
         icon:@image-url("../assets/portcanvas.png");
         preferred-width:1200px;preferred-height:820px;min-width:1000px;min-height:700px;
+        callback bg-window-resized();
+        changed width=>{root.bg-window-resized();}
+        changed height=>{root.bg-window-resized();}
         default-font-family:root.native-macos?root.macos-font-family:root.windows-font-family;default-font-size:14px;
         in property <string> macos-font-family:"PingFang SC";changed macos-font-family=>{AppColors.macos-cjk-font=root.macos-font-family;}
         in property <string> windows-font-family:"";changed windows-font-family=>{AppColors.windows-ui-font=root.windows-font-family;}
@@ -143,9 +145,6 @@ slint::slint! {
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        // 10-bit modal mask ensures EVERY modal transition — including nested `true -> true`
-        // overlays (e.g. a dialog opening over open Settings/AI config) — immediately clears
-        // stale SelectPopup, ContextMenu, and AiModelEffortPicker popups!
         property <int> secondary-overlay-mask:
             (root.settings-open ? 1 : 0)
             + (root.quick-open ? 2 : 0)
@@ -164,7 +163,7 @@ slint::slint! {
         function sync-adaptive-surface(){AppColors.adaptive-surface-dark=root.painted-dialog!=0&&root.painted-dialog!=14?root.dialog-on-dark:root.secondary-overlay-open?root.settings-on-dark:root.work-on-dark;}
         changed secondary-overlay-mask=>{if root.secondary-overlay-mask!=0{SelectPopup.opened=false;ContextMenu.opened=false;}root.sync-adaptive-surface();}
         changed painted-dialog=>{root.sync-adaptive-surface();}
-        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
+        out property <bool> blur-workbench:root.inline-glass&&!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion&&root.settings-open?200ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
         changed settings-progress=>{if root.settings-progress==0&&!root.settings-open{settings-entry.focus();}}
         property <bool> settings-entering:false;
@@ -173,7 +172,7 @@ slint::slint! {
         Timer {interval:AppColors.motion?16ms:1ms;running:root.settings-entering;triggered=>{root.settings-entering=false;}}
         changed settings-section=>{root.settings-entering=true;root.settings-tab-synced(root.settings-section);if root.settings-section==1&&root.settings-open{root.refresh-logs();}if root.settings-section==2&&root.settings-open{root.ai-refresh-skills();}}
         in property <string> log-usage;in property <bool> log-usage-known:false;
-        changed settings-open=>{SelectPopup.opened=false;ContextMenu.opened=false;root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open&&root.settings-section==2{root.ai-refresh-skills();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-skills.focus();}else if root.settings-section==3{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
+        changed settings-open=>{root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open&&root.settings-section==2{root.ai-refresh-skills();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-skills.focus();}else if root.settings-section==3{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
         in-out property <bool> connection-details-open:false;
         changed busy=>{if root.busy{root.connection-details-open=true;}}
         in-out property <string> display:":0";
@@ -440,7 +439,7 @@ slint::slint! {
         in property <image> bg-frame;in property <bool> bg-has-frame;in property <bool> bg-custom;in property <color> bg-color:#eaf0f8;
         in property <int> bg-width;in property <int> bg-height;in property <bool> bg-busy;in property <bool> bg-cancellable;
         in-out property <string> bg-hex:"#eaf0f8";in-out property <float> bg-volume:0;in-out property <float> bg-material:100;changed bg-material=>{AppColors.glass-opacity=clamp(root.bg-material,0,100)/100.0;root.glass-opacity-changed();}
-        in-out property <int> glass-quality:2;changed glass-quality=>{root.material-controls();}in-out property <bool> adaptive-text:true;changed adaptive-text=>{root.material-controls();}in property <bool> glass-loaded:false;in property <string> glass-error;callback glass-controls(bool);
+        in-out property <int> glass-quality:2;changed glass-quality=>{root.material-controls();}in property <bool> glass-loaded:false;in property <string> glass-error;callback glass-controls(bool);
         in property <string> bg-status;in property <string> bg-error;
         in property <float> bg-saved-crop-x;in property <float> bg-saved-crop-y;in property <float> bg-saved-crop-width:1;in property <float> bg-saved-crop-height:1;
         in property <image> bg-preview;in property <int> bg-preview-width:1;in property <int> bg-preview-height:1;
@@ -451,9 +450,7 @@ slint::slint! {
         // seamlessly even on solid colors, default gradient, AND live color/crop previews!
         property <bool> bg-draft-preview:root.bg-color-preview||root.bg-crop-preview;
         property <bool> use-material-frame:root.material-active&&(root.inline-glass||!root.bg-draft-preview);
-        callback bg-sync();callback bg-window-resized();callback bg-action(string);callback bg-controls();callback bg-progress(string,string,string);callback bg-ready(string,string);
-        changed width=>{root.bg-window-resized();}
-        changed height=>{root.bg-window-resized();}
+        callback bg-sync();callback bg-action(string);callback bg-controls();callback bg-progress(string,string,string);callback bg-ready(string,string);
         callback bg-crop-response(bool);callback bg-crop-reset();callback bg-crop-gesture(int,float,float);callback bg-crop-arrow(float,float,bool);
         changed bg-busy=>{root.bg-sync();}
         in property <image> desktop-frame;
@@ -548,7 +545,7 @@ slint::slint! {
         callback select-log(string);callback toggle-log(string,bool);callback select-all-logs(bool);callback remove-logs();
         callback choose-log-directory();callback open-log-directory(bool);callback fullscreen();callback set-theme(int);
         changed theme=>{AppColors.preferred-accent=root.theme==1?#2b8169:root.theme==2?#53657f:#356ce5;}
-        changed page=>{SelectPopup.opened=false;ContextMenu.opened=false;root.page-entering=true;root.nav-page-synced(root.nav-index);if root.page!=5{root.desktop-tools-open=false;root.desktop-menu-region={x:0,y:0,width:0,height:0};root.desktop-expand(false);}if root.page!=10{root.ai-session-menu-open=false;root.ai-preview-region={x:0,y:0,width:0,height:0};root.ai-scroll-btn-region={x:0,y:0,width:0,height:0};root.ai-session-menu-region={x:0,y:0,width:0,height:0};}root.bg-sync();root.monitor-sync();root.decl-sync();root.files-sync();root.desktop-view-changed();root.terminal-cancel-completion();if root.page==3{root.refresh-logs();}if root.page==10{root.ai-sync();}if root.page==9&&root.plugin-active-id==""&&root.plugin-filter==1{root.plugin-refresh();}if root.terminal-visible{root.terminal-reload();}}
+        changed page=>{root.page-entering=true;root.nav-page-synced(root.nav-index);if root.page!=5{root.desktop-tools-open=false;root.desktop-menu-region={x:0,y:0,width:0,height:0};root.desktop-expand(false);}if root.page!=10{root.ai-session-menu-open=false;root.ai-preview-region={x:0,y:0,width:0,height:0};root.ai-scroll-btn-region={x:0,y:0,width:0,height:0};root.ai-session-menu-region={x:0,y:0,width:0,height:0};}root.bg-sync();root.monitor-sync();root.decl-sync();root.files-sync();root.desktop-view-changed();root.terminal-cancel-completion();if root.page==3{root.refresh-logs();}if root.page==10{root.ai-sync();}if root.page==9&&root.plugin-active-id==""&&root.plugin-filter==1{root.plugin-refresh();}if root.terminal-visible{root.terminal-reload();}}
         changed native-hidden=>{AppColors.motion=!root.material-solid&&!root.native-hidden;root.bg-sync();root.monitor-sync();root.decl-sync();root.files-sync();root.desktop-view-changed();if root.native-hidden{root.terminal-cancel-completion();}if !root.native-hidden&&root.page==3{root.refresh-logs();}if !root.native-hidden&&root.terminal-visible{root.terminal-reload();}}
         Timer {interval:1200ms;running:root.page==3&&root.log-live&&!root.native-hidden&&root.can-interact;triggered=>{root.poll-logs();}}
 
@@ -579,8 +576,6 @@ slint::slint! {
         changed appearance=>{Palette.color-scheme=root.appearance==0?ColorScheme.light:root.appearance==1?ColorScheme.dark:ColorScheme.unknown;}
         changed dialog-kind=>{
             if root.dialog-kind!=0 {
-                SelectPopup.opened=false;
-                ContextMenu.opened=false;
                 root.painted-dialog=root.dialog-kind;
                 root.bg-sync();
                 if root.dialog-kind==14{picker-view.focus-selection();}
@@ -634,9 +629,9 @@ slint::slint! {
         // FORM: Code-led extension of the approved PortCanvas desktop structure; no new identity choice.
         // FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
         main-focus:=FocusScope {enabled:!root.secondary-overlay-open&&!root.system-busy&&!root.migration-busy;
-            key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if ContextMenu.handle-key(event.text){return accept;}return reject;}
+            key-pressed(event)=>{if ContextMenu.handle-key(event.text){return accept;}return reject;}
             nav-panel:=MaterialPanel {visible:!root.stage-expanded;x:root.native-macos?6px:16px;y:root.native-macos?5px:root.body-top;width:root.native-macos?85px:84px;height:root.native-macos?parent.height - 21px:parent.height - root.body-top - 16px;border-radius:root.native-macos?16px:24px;glass-slot:0;surface-dark:root.inline-glass?root.nav-on-dark:AppColors.dark;material:root.material-nav;active:root.use-material-frame;strength:root.bg-material;solid:root.material-solid;
-                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:8px;padding-bottom:8px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:4px;
+                VerticalBox {padding-left:9px;padding-right:9px;padding-top:root.native-macos&&!root.window-is-fullscreen?0px:10px;padding-bottom:10px;spacing:root.native-macos&&!root.window-is-fullscreen?0px:12px;
                     if root.native-macos&&!root.window-is-fullscreen:Rectangle {height:50px;vertical-stretch:0;background:transparent;
                         Rectangle {x:3px;y:40px;width:parent.width - 6px;height:1px;background:AppColors.edge;}
                     }
@@ -651,7 +646,7 @@ slint::slint! {
                             y:root.inline-glass?(root.nav-bubble-cy * 1px - ph/2):(root.nav-index*64px);
                             width:pw;height:ph;
                             border-radius:root.inline-glass?(16px + root.nav-morph * 14px):16px;
-                            background:root.inline-glass?(AppColors.dark?(root.nav-on-dark?rgba(255,255,255,0.09 + 0.05 * AppColors.eff-op):rgba(15,23,42,0.14 + 0.14 * AppColors.eff-op)):(root.nav-on-dark?rgba(255,255,255,0.10 + 0.05 * AppColors.eff-op):rgba(255,255,255,0.62 + 0.28 * AppColors.eff-op))):AppColors.soft;
+                            background:root.inline-glass?(AppColors.dark?(root.nav-on-dark?rgba(255,255,255,0.16 + 0.08 * AppColors.eff-op):rgba(15,23,42,0.14 + 0.14 * AppColors.eff-op)):(root.nav-on-dark?rgba(255,255,255,0.14 + 0.06 * AppColors.eff-op):rgba(255,255,255,0.32 + 0.44 * AppColors.eff-op))):AppColors.soft;
                             opacity:root.inline-glass&&!root.material-solid?clamp(1.0 - root.nav-morph,0.0,1.0):1.0;
                             animate y {duration:!root.inline-glass&&AppColors.motion?220ms:0ms;easing:cubic-bezier(0.22,0.61,0.36,1);}
                         }
@@ -693,7 +688,7 @@ slint::slint! {
                             moved=>{if self.pressed{root.nav-pointer(1,self.mouse-y/1px);}}
                         }
                     }
-                    Rectangle {min-height:0px;vertical-stretch:1;background:transparent;}
+                    Rectangle {min-height:8px;vertical-stretch:1;background:transparent;}
                     settings-entry:=NavButton {text:root.english?"Settings":"设置";icon:@image-url("icons/settings.svg");surface-dark:root.inline-glass?root.nav-on-dark:AppColors.dark;selected:false;enabled:root.main-can-interact;clicked=>{root.settings-open=true;}}
                 }
             }
@@ -737,10 +732,10 @@ slint::slint! {
             // DEVICE PATH: flat selectable list, scrollable credentials, always-reachable actions.
             // Preserve the existing profile, trust, cancellation and migration callbacks.
             if !root.stage-expanded&&root.page==9&&root.plugin-active-id!="":HorizontalBox {padding:0px;spacing:10px;vertical-stretch:0;height:42px;
-                VerticalLayout {alignment:center;horizontal-stretch:0;DesktopTool {surfaced:true;height:34px;text:root.tr("返回插件",root.english);icon:@image-url("icons/chevron-right.svg");icon-angle:180deg;enabled:root.main-can-interact;clicked=>{root.plugin-close-active();}}}
+                VerticalLayout {alignment:center;horizontal-stretch:0;DesktopTool {surfaced:true;height:34px;border-radius:10px;text:root.tr("返回插件",root.english);icon:@image-url("icons/chevron-right.svg");icon-angle:180deg;enabled:root.main-can-interact;clicked=>{root.plugin-close-active();}}}
                 Text {text:root.plugin-active-title;font-size:22px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
-                if root.plugin-active-version!="":VerticalLayout {alignment:center;horizontal-stretch:0;Rectangle {property <length> pad-x:CapsuleMetrics.pad-pure-text(24px);preferred-width:active-ver.preferred-width + self.pad-x * 2;height:24px;border-radius:12px;background:AppColors.soft;
-                    active-ver:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:"v"+root.plugin-active-version;font-size:11px;color:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                if root.plugin-active-version!="":VerticalLayout {alignment:center;horizontal-stretch:0;Rectangle {preferred-width:active-ver.preferred-width+14px;height:24px;border-radius:8px;background:AppColors.soft;
+                    active-ver:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:"v"+root.plugin-active-version;font-size:11px;color:AppColors.muted;vertical-alignment:center;}
                 }}
                 Rectangle {background:transparent;horizontal-stretch:1;}
                 if root.decl-header-status!="":VerticalLayout {alignment:center;horizontal-stretch:0;ConnectionBadge {text:root.tr(root.decl-header-status,root.english);phase:root.decl-header-phase;}}
@@ -752,7 +747,7 @@ slint::slint! {
                     if root.page==8&&root.connected&&root.monitor-host-summary!="":Text {text:(root.connected-device-name!=""?root.connected-device-name:root.device-name)+" · "+root.monitor-host-summary;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
                 }
                 if root.page==10&&root.ai-configured:VerticalLayout {alignment:center;horizontal-stretch:0;padding-left:6px;
-                    DesktopTool {surfaced:true;height:30px;show-text:!root.terminal-visible||root.width>=1180px;label:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);text:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);icon:@image-url("icons/sidebar.svg");checked:root.ai-sidebar-open;enabled:root.main-can-interact;clicked=>{root.ai-sidebar-open=!root.ai-sidebar-open;}}
+                    DesktopTool {surfaced:true;height:30px;border-radius:9px;show-text:!root.terminal-visible||root.width>=1180px;label:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);text:root.tr(root.ai-sidebar-open?"收起侧栏":"会话栏",root.english);icon:@image-url("icons/sidebar.svg");checked:root.ai-sidebar-open;enabled:root.main-can-interact;clicked=>{root.ai-sidebar-open=!root.ai-sidebar-open;}}
                 }
                 Rectangle {background:transparent;horizontal-stretch:1;}
                 if root.page==5:HorizontalBox {padding:0px;spacing:8px;
@@ -767,14 +762,12 @@ slint::slint! {
                 if root.page==10&&root.ai-configured:HorizontalBox {padding:0px;spacing:8px;
                     VerticalLayout {alignment:center;horizontal-stretch:0;
                         Rectangle {
-                            property <length> pad-l:CapsuleMetrics.pad-icon(30px, 14px);
-                            property <length> pad-r:CapsuleMetrics.pad-text(30px);
                             min-width:44px;
                             max-width:root.terminal-visible?160px:240px;
-                            preferred-width:ai-ws-pill-row.preferred-width + self.pad-l + self.pad-r;
+                            preferred-width:ai-ws-pill-row.preferred-width + 18px;
                             height:30px;
                             horizontal-stretch:0;
-                            border-radius:15px;
+                            border-radius:9px;
                             border-width:1px;
                             border-color:AppColors.edge;
                             background:ai-ws-pill-touch.has-hover?AppColors.soft:AppColors.card;
@@ -784,13 +777,12 @@ slint::slint! {
                             accessible-enabled:root.main-can-interact;
                             accessible-action-default=>{if root.main-can-interact{root.ai-open-session-workspace();}}
                             ai-ws-pill-row:=HorizontalBox {
-                                x:parent.pad-l;width:max(0px,parent.width - parent.pad-l - parent.pad-r);height:parent.height;padding:0px;spacing:CapsuleMetrics.gap(30px);
+                                x:9px;width:parent.width - 18px;height:parent.height;padding:0px;spacing:6px;
                                 VerticalLayout {alignment:center;horizontal-stretch:0;
                                     Image {width:14px;height:14px;source:@image-url("icons/files.svg");colorize:AppColors.accent;}
                                 }
                                 Text {
                                     horizontal-stretch:1;
-                                    y:CapsuleMetrics.text-y-nudge;
                                     text:root.ai-session-workspace-name!=""?root.ai-session-workspace-name:root.tr("选择工作区",root.english);
                                     font-size:12px;color:AppColors.ink;vertical-alignment:center;overflow:elide;
                                 }
@@ -852,8 +844,7 @@ slint::slint! {
                 session-workspace:root.ai-session-workspace;session-workspace-name:root.ai-session-workspace-name;
                 install-dir-summary:root.ai-install-dir-summary;
                 model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;
-                model-confirmation-open:root.secondary-overlay-open||root.page!=10;
-                model-overlay-mask:root.secondary-overlay-mask;
+                model-confirmation-open:root.secondary-overlay-open;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;
@@ -1135,7 +1126,7 @@ slint::slint! {
         Rectangle {visible:root.settings-preparing||root.settings-open;background:transparent;
             Rectangle {visible:root.settings-open;background:#233450.with-alpha(0.13);}
             TouchArea {enabled:root.settings-open&&root.can-interact;clicked=>{root.settings-open=false;}}
-            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(672px,parent.height - 56px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
+            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(668px,parent.height - 56px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
                 opacity:root.settings-preparing?0.001:1.0;
                 TouchArea {}
                 settings-focus:=FocusScope {enabled:root.dialog-kind==0&&root.settings-open;
@@ -1192,7 +1183,7 @@ slint::slint! {
                                 Rectangle {background:transparent;vertical-stretch:1;}
                             }
                         }
-                        VerticalBox {padding:22px;spacing:14px;
+                        VerticalBox {padding:24px;spacing:20px;
                             HorizontalBox {padding:0px;vertical-stretch:0;
                                 Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":root.settings-section==2?"技能与规则":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
                                 Rectangle {background:transparent;horizontal-stretch:1;}
@@ -1200,15 +1191,14 @@ slint::slint! {
                             if root.settings-error!="":Text {text:root.tr(root.settings-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             if root.logs-error!=""&&root.settings-section==1:Text {text:root.tr(root.logs-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             SlimScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:2px;spacing:12px;
-                                    if root.settings-section==0:VerticalBox {padding:0px;spacing:12px;
-                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
-                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
-                    HorizontalBox {padding:0px;height:38px;vertical-stretch:0;Text {text:root.tr("外观",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}SegmentedChoice {width:260px;model:[root.tr("浅色",root.english),root.tr("深色",root.english),root.tr("跟随系统",root.english)];current-index:root.appearance;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-appearance(index);}}}
-                    GlassSettings {english:root.english;enabled:root.glass-loaded&&root.can-interact&&!root.bg-busy;quality<=>root.glass-quality;material<=>root.bg-material;adaptive-text<=>root.adaptive-text;error:root.glass-error;notice:root.material-status;tr(s,e)=>{return root.tr(s,e);}update(finished)=>{root.glass-controls(finished);}}
+                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:2px;spacing:18px;
+                                    if root.settings-section==0:VerticalBox {padding:0px;spacing:18px;
+                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
+                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
+                    HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("外观",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}SegmentedChoice {width:260px;model:[root.tr("浅色",root.english),root.tr("深色",root.english),root.tr("跟随系统",root.english)];current-index:root.appearance;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-appearance(index);}}}
+                    GlassSettings {english:root.english;enabled:root.glass-loaded&&root.can-interact&&!root.bg-busy;quality<=>root.glass-quality;material<=>root.bg-material;error:root.glass-error;notice:root.material-status;tr(s,e)=>{return root.tr(s,e);}update(finished)=>{root.glass-controls(finished);}}
                     background-settings:=BackgroundSettings {focus-ticket:root.color-focus-ticket;compact:true;video:root.bg-video;english:root.english;enabled:root.can-interact&&!root.busy;busy:root.bg-busy&&root.painted-dialog!=8;cancellable:root.bg-cancellable;
-                        frame:root.bg-frame;has-frame:root.bg-has-frame&&!root.bg-color-preview;color:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:root.bg-color;source-width:root.bg-width;source-height:root.bg-height;
-                        window-aspect:max(0.5,min(2.8,(root.width/1px)/max(1.0,root.height/1px)));
+                        frame:root.bg-frame;has-frame:root.bg-has-frame&&!root.bg-color-preview;color:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:root.bg-color;source-width:root.bg-width;source-height:root.bg-height;window-aspect:max(0.5,root.width/max(1px,root.height));
                         crop-x:root.bg-saved-crop-x;crop-y:root.bg-saved-crop-y;crop-width:root.bg-saved-crop-width;crop-height:root.bg-saved-crop-height;
                         hex<=>root.bg-hex;volume<=>root.bg-volume;status:root.bg-status;error:root.bg-error;
                         tr(s,e)=>{return root.tr(s,e);}picker-position(x,y)=>{root.color-anchor-x=x*1px;root.color-anchor-y=y*1px;}action(s)=>{root.bg-action(s);}controls=>{root.bg-controls();}
@@ -1243,7 +1233,7 @@ slint::slint! {
                                     if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
                         Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
                             VerticalBox {padding:12px;spacing:6px;
-                                LiquidSwitch {
+                                CheckBox {
                                     text:root.tr("AI 守卫（智能审批）",root.english);
                                     checked<=>root.ai-auto-review;
                                     enabled:root.can-interact;
@@ -1260,12 +1250,12 @@ slint::slint! {
                                 HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
                                     Text {text:root.tr("严格内核沙箱（独立组件）",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
                                     Rectangle {background:transparent;horizontal-stretch:1;}
-                                    Rectangle {property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);preferred-width:sandbox-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;horizontal-stretch:0;
-                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
-                                        sandbox-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(root.sandbox-status,root.english);horizontal-alignment:center;vertical-alignment:center;font-size:11px;color:root.sandbox-ready?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;}
+                                    Rectangle {preferred-width:sandbox-badge.preferred-width + 16px;height:22px;border-radius:11px;horizontal-stretch:0;
+                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                        sandbox-badge:=Text {x:8px;height:parent.height;text:root.tr(root.sandbox-status,root.english);vertical-alignment:center;font-size:11px;color:root.sandbox-ready?AppColors.accent:AppColors.muted;}
                                     }
                                 }
-                                LiquidSwitch {
+                                CheckBox {
                                     text:root.tr("严格内核沙箱（仅限本机 AI 命令）",root.english);
                                     checked<=>root.sandbox-enabled;
                                     enabled:root.can-interact&&!root.sandbox-busy&&(root.sandbox-ready||root.sandbox-enabled);
@@ -1288,8 +1278,8 @@ slint::slint! {
                         HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
                             Text {text:root.tr("技能目录",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
                             Rectangle {background:transparent;horizontal-stretch:1;}
-                            ActionButton {height:30px;icon:@image-url("icons/folder-add.svg");has-icon:true;text:root.tr("添加技能目录",root.english);enabled:root.can-interact;clicked=>{root.ai-add-skill-directory();}}
-                            ActionButton {height:30px;text:root.tr("刷新",root.english);enabled:root.can-interact;clicked=>{root.ai-refresh-skills();}}
+                            ActionButton {height:30px;border-radius:8px;icon:@image-url("icons/folder-add.svg");has-icon:true;text:root.tr("添加技能目录",root.english);enabled:root.can-interact;clicked=>{root.ai-add-skill-directory();}}
+                            ActionButton {height:30px;border-radius:8px;text:root.tr("刷新",root.english);enabled:root.can-interact;clicked=>{root.ai-refresh-skills();}}
                         }
                         Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
                             VerticalBox {padding:10px;spacing:8px;
@@ -1297,14 +1287,13 @@ slint::slint! {
                                     Text {text:row.label;font-size:12px;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;horizontal-stretch:1;}
                                     VerticalLayout {alignment:center;horizontal-stretch:0;
                                         Rectangle {
-                                            property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
-                                            preferred-width:dir-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
-                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
-                                            dir-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                                            preferred-width:dir-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                            dir-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
                                         }
                                     }
-                                    ActionButton {height:28px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,0,!row.active);}}
-                                    if row.removable: ActionButton {height:28px;text:root.tr("移除目录",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,2,false);}}
+                                    ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,0,!row.active);}}
+                                    if row.removable: ActionButton {height:28px;border-radius:8px;text:root.tr("移除目录",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,2,false);}}
                                 }
                             }
                         }
@@ -1313,10 +1302,9 @@ slint::slint! {
                             Text {text:root.tr("已发现技能",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
                             VerticalLayout {alignment:center;horizontal-stretch:0;
                                 Rectangle {
-                                    property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
-                                    preferred-width:skill-cnt.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
+                                    preferred-width:skill-cnt.preferred-width + 14px;height:22px;border-radius:7px;
                                     background:AppColors.soft;
-                                    skill-cnt:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.ai-skill-count;font-size:11px;color:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                                    skill-cnt:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.ai-skill-count;font-size:11px;color:AppColors.muted;vertical-alignment:center;}
                                 }
                             }
                             Rectangle {background:transparent;horizontal-stretch:1;}
@@ -1333,28 +1321,26 @@ slint::slint! {
                                         Text {text:row.label;font-size:13px;font-weight:AppColors.bold-weight;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;}
                                         VerticalLayout {alignment:center;horizontal-stretch:0;
                                             Rectangle {
-                                                property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
-                                                preferred-width:sk-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
-                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(AppColors.dark?0.20:0.12);
-                                                sk-badge:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?(AppColors.dark?#93c5fd:AppColors.accent-ink):AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}
+                                                preferred-width:sk-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                                sk-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
                                             }
                                         }
                                         VerticalLayout {alignment:center;horizontal-stretch:0;
                                             Rectangle {
-                                                property <length> pad-x:CapsuleMetrics.pad-pure-text(22px);
-                                                preferred-width:inv-badge.preferred-width + self.pad-x * 2;height:22px;border-radius:11px;
+                                                preferred-width:inv-badge.preferred-width + 12px;height:22px;border-radius:7px;
                                                 background:AppColors.soft;
                                                 inv-badge:=Text {
-                                                    x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;
+                                                    x:6px;width:parent.width - 12px;height:parent.height;
                                                     text:root.tr(row.model-invocable
                                                         ? (row.user-invocable ? "模型与手动均可调用" : "仅模型可调用")
                                                         : (row.user-invocable ? "仅手动调用" : "已禁止调用"), root.english);
-                                                    font-size:10.5px;color:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;
+                                                    font-size:10.5px;color:AppColors.muted;vertical-alignment:center;
                                                 }
                                             }
                                         }
                                         Rectangle {background:transparent;horizontal-stretch:1;}
-                                        ActionButton {height:28px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
+                                        ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
                                     }
                                     if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
                                     Text {text:row.path;font-size:10.5px;color:AppColors.muted.with-alpha(0.72);overflow:elide;min-width:0px;}
@@ -1366,7 +1352,7 @@ slint::slint! {
                         VerticalBox {padding-top:12px;padding-bottom:16px;padding-left:0px;padding-right:0px;spacing:12px;vertical-stretch:0;
                             HorizontalBox {padding:0px;Rectangle {background:transparent;horizontal-stretch:1;}Image {source:@image-url("../assets/portcanvas.png");width:76px;height:76px;horizontal-stretch:0;vertical-stretch:0;}Rectangle {background:transparent;horizontal-stretch:1;}}
                             Text {text:"PortCanvas";font-size:24px;font-weight:AppColors.bold-weight;color:AppColors.ink;horizontal-alignment:center;}
-                            HorizontalBox {padding:0px;Rectangle {background:transparent;horizontal-stretch:1;}Rectangle {property <length> pad-x:CapsuleMetrics.pad-pure-text(28px);preferred-width:version-label.preferred-width + self.pad-x * 2;height:28px;border-radius:14px;background:AppColors.soft;horizontal-stretch:0;version-label:=Text {x:parent.pad-x;y:CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.pad-x * 2);height:parent.height;text:"v"+root.app-version;font-size:11px;color:AppColors.muted;horizontal-alignment:center;vertical-alignment:center;}}Rectangle {background:transparent;horizontal-stretch:1;}}
+                            HorizontalBox {padding:0px;Rectangle {background:transparent;horizontal-stretch:1;}Rectangle {preferred-width:version-label.preferred-width+20px;height:28px;border-radius:14px;background:AppColors.soft;horizontal-stretch:0;version-label:=Text {x:10px;width:parent.width - 20px;height:parent.height;text:"v"+root.app-version;font-size:11px;color:AppColors.muted;vertical-alignment:center;}}Rectangle {background:transparent;horizontal-stretch:1;}}
                         }
                         Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
                         Text {text:root.tr("GitHub 仓库",root.english);font-size:13px;color:AppColors.ink;}
@@ -1499,26 +1485,21 @@ slint::slint! {
         }
         toast-measure:=Text {visible:false;text:root.toast-message;font-size:13px;}
         Rectangle {
-            property <length> dot-pad:CapsuleMetrics.pad-dot(42px, 6px);
-            property <length> trail-pad:CapsuleMetrics.pad-text(42px);
-            property <length> dot-gap:CapsuleMetrics.gap(42px);
             visible:root.toast-open||root.toast-phase>0;
             x:root.width - self.width - 30px;
-            y:root.height - self.height - 28px+(1-root.toast-phase)*10px;
-            width:clamp(toast-measure.preferred-width + self.dot-pad + 6px + self.dot-gap + self.trail-pad, 148px, min(440px, root.width - 160px));
-            height:toast-text.preferred-height+24px;
-            transform-origin:{x:self.width/2,y:self.height/2};
-            transform-scale:AppColors.motion?(0.92 + 0.08 * root.toast-phase):1.0;
+            y:root.height - self.height - 28px+(1-root.toast-phase)*12px;
+            width:clamp(toast-measure.preferred-width + 48px, 140px, min(440px, root.width - 160px));
+            height:toast-text.preferred-height+26px;
             opacity:root.toast-phase;
-            background:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#070dc901:#070d4901):(AppColors.high-contrast?Palette.background:AppColors.dark?#252931f2:#fffffff2);
-            border-radius:min(22px, self.height/2);
+            background:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#070dc901:#070d4901):(AppColors.high-contrast?Palette.background:AppColors.dark?#1f232af2:#fffffff2);
+            border-radius:CapsuleMetrics.radius(self.width,min(self.height,44px));
             border-width:root.inline-glass&&!AppColors.high-contrast?0px:1px;
             border-color:AppColors.high-contrast?Palette.border:AppColors.dark?#ffffff24:#536d8b28;
             drop-shadow-offset-y:8px;
             drop-shadow-blur:24px;
             drop-shadow-color:root.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
-            Rectangle {x:parent.dot-pad;y:(parent.height - 6px)/2;width:6px;height:6px;border-radius:3px;background:AppColors.accent;}
-            toast-text:=Text {x:parent.dot-pad + 6px + parent.dot-gap;y:12px + CapsuleMetrics.text-y-nudge;width:max(0px,parent.width - parent.dot-pad - 6px - parent.dot-gap - parent.trail-pad);text:root.toast-message;color:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#f2f5fa:rgb(11,18,32)):AppColors.ink;font-size:13px;wrap:word-wrap;}
+            Rectangle {x:16px;y:(parent.height - 6px)/2;width:6px;height:6px;border-radius:3px;background:AppColors.accent;}
+            toast-text:=Text {x:30px;y:13px + CapsuleMetrics.text-y-nudge;width:parent.width - 46px;text:root.toast-message;color:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#f8fafc:rgb(11,18,32)):AppColors.ink;font-size:13px;wrap:word-wrap;}
             TouchArea {}
         }
 

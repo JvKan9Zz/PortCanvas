@@ -88,6 +88,74 @@ mod renderer {
 
     #[cfg(feature = "renderer-software")]
     pub(crate) mod sw;
+
+    #[cfg(all(feature = "renderer-femtovg", supports_opengl, feature = "renderer-software"))]
+    pub(crate) mod fallback;
+}
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SOFTWARE_RENDERER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SOFTWARE_FALLBACK_REASON: Mutex<Option<String>> = Mutex::new(None);
+
+type SoftwareFrameHooks = (Rc<dyn Fn(u32, u32)>, Rc<dyn Fn()>);
+
+thread_local! {
+    static SOFTWARE_FRAME_HOOKS: RefCell<Option<SoftwareFrameHooks>> = const { RefCell::new(None) };
+}
+
+#[cfg(feature = "renderer-software")]
+pub(crate) fn mark_software_renderer_active() {
+    SOFTWARE_RENDERER_ACTIVE.store(true, Ordering::Release);
+}
+
+#[cfg(all(feature = "renderer-femtovg", supports_opengl, feature = "renderer-software"))]
+pub(crate) fn record_software_fallback(reason: String) {
+    SOFTWARE_RENDERER_ACTIVE.store(true, Ordering::Release);
+    if let Ok(mut guard) = SOFTWARE_FALLBACK_REASON.lock() {
+        *guard = Some(reason);
+    }
+}
+
+#[cfg(feature = "renderer-software")]
+pub(crate) fn run_software_before_render_hook(width: u32, height: u32) {
+    let hook = SOFTWARE_FRAME_HOOKS.with(|slot| slot.borrow().as_ref().map(|(b, _)| b.clone()));
+    if let Some(before) = hook {
+        before(width, height);
+    }
+}
+
+#[cfg(feature = "renderer-software")]
+pub(crate) fn run_software_after_render_hook() {
+    let hook = SOFTWARE_FRAME_HOOKS.with(|slot| slot.borrow().as_ref().map(|(_, a)| a.clone()));
+    if let Some(after) = hook {
+        after();
+    }
+}
+
+/// Returns `true` if the winit software renderer has been activated (either explicitly or
+/// via automatic OpenGL fallback).
+pub fn is_software_renderer_active() -> bool {
+    SOFTWARE_RENDERER_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Returns the OpenGL initialization error string if the backend automatically fell back
+/// from OpenGL to the software renderer.
+pub fn software_fallback_reason() -> Option<String> {
+    SOFTWARE_FALLBACK_REASON.lock().ok().and_then(|g| g.clone())
+}
+
+/// Registers thread-local before/after frame hooks invoked by the winit software renderer.
+pub fn set_software_frame_hooks(before: Box<dyn Fn(u32, u32)>, after: Box<dyn Fn()>) {
+    let before: Rc<dyn Fn(u32, u32)> = Rc::from(before);
+    let after: Rc<dyn Fn()> = Rc::from(after);
+    SOFTWARE_FRAME_HOOKS.with(|slot| *slot.borrow_mut() = Some((before, after)));
+}
+
+/// Clears any registered thread-local software renderer frame hooks.
+pub fn clear_software_frame_hooks() {
+    SOFTWARE_FRAME_HOOKS.with(|slot| *slot.borrow_mut() = None);
 }
 
 #[cfg(enable_accesskit)]
@@ -120,6 +188,8 @@ fn default_renderer_factory(
             renderer::skia::WinitSkiaRenderer::new_suspended(shared_backend_data)
         } else if #[cfg(feature = "renderer-femtovg-wgpu")] {
             renderer::femtovg::WGPUFemtoVGRenderer::new_suspended(shared_backend_data)
+        } else if #[cfg(all(feature = "renderer-femtovg", supports_opengl, feature = "renderer-software"))] {
+            renderer::fallback::AutoFallbackRenderer::new_suspended(shared_backend_data)
         } else if #[cfg(all(feature = "renderer-femtovg", supports_opengl))] {
             renderer::femtovg::GlutinFemtoVGRenderer::new_suspended(shared_backend_data)
         } else if #[cfg(feature = "renderer-software")] {

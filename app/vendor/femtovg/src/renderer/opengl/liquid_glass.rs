@@ -79,19 +79,6 @@ void main() {
         sum += texture(source, clamp_uv(u + vec2(h.x, -h.y)));
         sum += texture(source, clamp_uv(u - vec2(h.x, -h.y)));
         pixel = sum * 0.125;
-    } else if (mode == 2) {
-        // Exact 9-tap separable 2D binomial Gaussian ([1,2,1] x [1,2,1] / 16):
-        // isotropic bell curve with strong center peak (zero hollow-ring or Orton double-vision!).
-        vec4 sum = texture(source, clamp_uv(u)) * 4.0;
-        sum += (texture(source, clamp_uv(u + vec2(-h.x, 0.0)))
-              + texture(source, clamp_uv(u + vec2( h.x, 0.0)))
-              + texture(source, clamp_uv(u + vec2(0.0, -h.y)))
-              + texture(source, clamp_uv(u + vec2(0.0,  h.y)))) * 2.0;
-        sum += texture(source, clamp_uv(u + vec2(-h.x, -h.y)))
-             + texture(source, clamp_uv(u + vec2( h.x, -h.y)))
-             + texture(source, clamp_uv(u + vec2(-h.x,  h.y)))
-             + texture(source, clamp_uv(u + vec2( h.x,  h.y)));
-        pixel = sum * 0.0625;
     } else {
         vec4 sum = texture(source, clamp_uv(u + vec2(-h.x * 2.0, 0.0)));
         sum += texture(source, clamp_uv(u + vec2(-h.x, h.y))) * 2.0;
@@ -123,11 +110,8 @@ uniform float shadow_elevation;   // Analytical 3-layer elevation (0=off, 1=L1 .
 uniform float dpi_scale;          // Physical px per logical px
 uniform vec3 tint;                // Theme tint RGB
 uniform int quality;              // 0 = Perf, 1 = Balanced, 2 = Full
-uniform float opacity;            // 0.0 .. 1.0 raw controller value
-uniform int backdrop_kind;        // 0 = Wallpaper, 1 = LiveUI popup/menu, 2 = Pre-softened L4 modal
-uniform int is_card;              // 0 = workbench (full range), 1 = card/overlay (0..0.50 optical range)
-uniform int blur_valid_flag;      // 1 only when `blurred` holds a current valid blur texture
-uniform int ink_light;            // 1 = light/white foreground ink on this panel, 0 = dark charcoal ink
+uniform float opacity;            // 0.0 .. 1.0
+uniform int backdrop_kind;        // 0 = Wallpaper, 1 = LiveUI guardrail
 uniform float press_boost;        // 1.0 resting, >1.0 pressed/sliding swell
 uniform float clarity_morph;      // 0.0 resting .. 1.0 pressed/sliding crystal morph
 uniform float dispersion;         // Resting chromatic dispersion
@@ -178,7 +162,7 @@ vec3 sampleBackdrop(vec2 s_uv, float blur_mix, float rim_u) {
     }
     vec3 sharp = texture(source, cu).rgb;
     vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-    float kw = clamp(blur_mix / 0.92, 0.0, 1.0);
+    float kw = smoothstep(0.02, 0.92, blur_mix);
     // Balanced tier (and Full tier once Kawase dominates at blur_mix >= 0.48) skips the 2 micro-taps
     // to slash fragment memory bandwidth on iGPUs while keeping C1-continuous blur progression!
     if (quality < 2 || blur_mix >= 0.48) {
@@ -201,30 +185,15 @@ vec3 sampleBackdrop(vec2 s_uv, float blur_mix, float rim_u) {
 
 vec3 sampleDispersionTap(vec2 s_uv, float blur_mix) {
     vec2 cu = clampCapUv(s_uv);
-    if (blur_mix <= 0.04) {
+    if (blur_mix <= 0.06) {
         return texture(source, cu).rgb;
     }
-    if (blur_mix >= 0.90) {
+    if (blur_mix >= 0.88) {
         return texture(blurred, capToBlurUv(cu)).rgb;
     }
     vec3 sharp = texture(source, cu).rgb;
     vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-    return mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
-}
-
-// Optical blur weight:
-// - Workbench wallpaper (`bg_kind == 0`) uses true progressive-radius `blurred` (continuous sigma
-//   from ~1.1px at 5% to ~6.7px at 100%), so hand off cleanly to 100% pure `blurred` by 10%
-//   opacity -> completely eliminates sharp+blur Orton double-vision / halo AND halves iGPU fetches!
-// - Raised UI popups/modals (`bg_kind >= 1`) preserve >= 0.84 frosted guardrail.
-float computeBlurMix(float amount, int bg_kind) {
-    if (bg_kind == 0) {
-        return smoothstep(0.0, 0.10, amount) * 0.92;
-    }
-    float p_b = (amount > 0.0001) ? pow(amount, 0.72) : 0.0;
-    float base_blur = smoothstep(0.0, 0.62, p_b) * 0.92;
-    float ui_guardrail = (bg_kind == 1) ? 0.86 : 0.84;
-    return max(base_blur, ui_guardrail);
+    return mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
 }
 
 vec3 boostSaturation(vec3 c, float sat) {
@@ -242,59 +211,6 @@ vec3 protectExtremeGlare(vec3 c, float strength) {
     return mix(c, c * 0.78, excess * strength);
 }
 
-// Liquid Glass UI v2.3.0 exact card vs workbench material curves (shared across Pre-SDF fast path,
-// flat interior fast path, and bevel path for strict zero-seam C0/C1 continuity).
-// - Workbench shells (`card_mode == 0`): crystal-luminous low-tint light glass (`0.16` at 30%) and
-//   smoked obsidian dark glass, NEVER chalky white fog.
-// - Raised cards / modals / menus (`card_mode != 0`): translucent luminous glass (`0.36` light /
-//   `0.60` dark at 50% overlay control — airy Glass-Lab-2.3 light tint + WCAG-safe dark obsidian).
-float computeTintMix(float a, float dark_f, int card_mode) {
-    if (card_mode != 0) {
-        float t_norm = smoothstep(0.0, 1.0, clamp(a * 4.0, 0.0, 1.0));
-        return mix(0.36, 0.60, dark_f) * t_norm;
-    }
-    if (dark_f > 0.5) {
-        float p_dark = (a > 0.0001) ? pow(a, 1.02) : 0.0;
-        return min(0.06 + 0.78 * p_dark + 0.34 * a * (1.0 - a), 0.86);
-    }
-    float p_light = (a > 0.0001) ? pow(a, 1.32) : 0.0;
-    return 0.03 + 0.64 * p_light;
-}
-
-// Luminous glass vibrancy curve (Glass-Lab-2.3): boosts underlying backdrop chroma so light glass
-// glows like real crystal optics instead of washing into flat grey fog.
-float computeRestSaturation(float amount, float dark_f, int card_mode) {
-    if (dark_f > 0.5) {
-        return mix(1.22, 1.12, amount);
-    }
-    float peak = (card_mode != 0) ? 1.54 : 1.50;
-    return mix(1.32, peak, smoothstep(0.05, 0.70, amount));
-}
-
-// Broad normalized-coordinate skylight + 3D directional glass dome relief (Glass-Lab-2.3):
-// Strictly independent of SDF depth `d`, so Pre-SDF fast path, flat interior, and curved bevel
-// share identical volumetric shading with zero inner-frame seam!
-vec3 applyGlassDomeLighting(vec3 col, vec2 p, vec2 hs, float a, float dark_f, int card_mode, float cm) {
-    vec2 np = clamp(p / max(hs, vec2(1.0)), vec2(-1.0), vec2(1.0));
-    float dome_sky = smoothstep(-0.85, 0.95, -np.y * 0.78 - np.x * 0.32);
-    float dome_center = clamp(1.0 - dot(np, np) * 0.28, 0.0, 1.0);
-    float base_lift = (card_mode != 0) ? mix(0.055, 0.048, dark_f) : mix(0.024, 0.022, dark_f);
-    col += mix(vec3(1.0), vec3(0.78, 0.90, 1.0), dark_f)
-        * (dome_sky * dome_center * base_lift * (1.0 - cm * 0.35));
-
-    // Directional 3D volumetric glass dome curvature: subtle top-left sky catch & gentle lower-right depth.
-    float relief = ((card_mode != 0)
-        ? mix(0.65, 1.0, smoothstep(0.04, 0.45, a))
-        : (0.28 + 0.32 * smoothstep(0.04, 0.75, a))) * (1.0 - cm * 0.55);
-    vec2 tilt = np * (0.35 + 0.65 * np * np);
-    vec3 n = normalize(vec3(tilt, 1.0));
-    float light = dot(n.xy, vec2(-0.52, -0.85));
-    float sky = pow(max(dot(n, normalize(vec3(-0.42, -0.78, 1.0))), 0.0), 9.0);
-    col *= 1.0 - relief * max(-light, 0.0) * ((card_mode != 0) ? 0.065 : 0.050);
-    col = mix(col, vec3(1.0), relief * sky * mix((card_mode != 0) ? 0.20 : 0.055, (card_mode != 0) ? 0.11 : 0.045, dark_f));
-    return col;
-}
-
 void main() {
     // Exact logical coordinate centered at widget center (x right, y down).
     vec2 p = vec2(gl_FragCoord.x - widget_center_gl.x, -(gl_FragCoord.y - widget_center_gl.y)) / max(dpi_scale, 1.0);
@@ -303,21 +219,23 @@ void main() {
     float r = min(corner_radius, min_hs);
 
     float pillness = smoothstep(0.65, 0.98, r / max(min_hs, 1.0));
-    float max_bevel = mix(36.0, min_hs * 0.78, pillness);
-    float bevel = min(min_hs * 0.82, max(20.0, min(r * 1.45, max_bevel)));
+    float max_bevel = mix(24.0, min_hs * 0.68, pillness);
+    float bevel = min(min_hs * 0.76, max(14.0, min(r * 1.15, max_bevel)));
 
-    // Pre-SDF iGPU ULTRA-FAST PATH: strictly inside the flat interior (hs - abs(p) >= bevel + 1.5),
-    // skips all transcendental pow() SDF evaluations, cutout tests, and bevel/Fresnel math while
-    // applying identical Glass-Lab-2.3 dome volume and vibrancy (100% seamless at depth == bevel!).
-    if (fallback_mode == 0 && cutout_alpha <= 0.001 && clarity_morph <= 0.0001 && pillness < 0.05) {
+    // Pre-SDF iGPU ULTRA-FAST PATH (~85% of panel pixels): strictly inside the flat interior
+    // (hs - abs(p) >= bevel + 1.5), alpha == 1.0, shadow == 0, and bevel == 0 — skips all
+    // transcendental pow() SDF evaluations, cutout tests, and bevel/Fresnel math completely!
+    if (fallback_mode == 0 && cutout_alpha <= 0.001 && clarity_morph < 0.01 && pillness < 0.05) {
         vec2 inset_d = hs - abs(p);
         if (inset_d.x >= bevel + 1.5 && inset_d.y >= bevel + 1.5) {
-            float a = clamp(opacity, 0.0, 1.0) * ((is_card != 0) ? 0.50 : 1.0);
-            float amount = a;
+            float amount = clamp(opacity, 0.0, 1.0);
             float dark = 1.0 - step(0.5, dot(tint, vec3(0.2126, 0.7152, 0.0722)));
-            float blur_mix = computeBlurMix(amount, backdrop_kind);
-            float tint_mix = computeTintMix(a, dark, is_card);
-            float glare_guard = (dark > 0.5) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.52 : 0.0;
+            float base_blur = smoothstep(0.0, 0.72, amount) * 0.96;
+            float ui_guardrail = (backdrop_kind == 1) ? 0.58 : 0.0;
+            float blur_mix = max(base_blur, ui_guardrail);
+            float base_tint_mix = mix(amount * 0.80, smoothstep(0.0, 1.0, amount) * 0.86, 0.5);
+            float tint_mix = (dark > 0.5) ? min(base_tint_mix + amount * (1.0 - amount) * 0.34, 0.88) : base_tint_mix;
+            float glare_guard = (dark > 0.5) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.55 : 0.0;
             vec2 cu = clampCapUv((gl_FragCoord.xy - cap_origin_gl) / cap_alloc);
             vec3 color;
             if (quality == 0 || blur_mix <= 0.002) {
@@ -327,14 +245,13 @@ void main() {
             } else {
                 vec3 sharp = texture(source, cu).rgb;
                 vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-                color = mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
+                color = mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
             }
             if (quality > 0) {
-                color = boostSaturation(color, computeRestSaturation(amount, dark, is_card));
+                color = boostSaturation(color, mix(1.12, 1.0, amount));
                 color = protectExtremeGlare(color, glare_guard);
             }
             color = mix(color, tint, tint_mix);
-            color = applyGlassDomeLighting(color, p, hs, a, dark, is_card, 0.0);
             pixel = vec4(clamp(color, 0.0, 1.0), 1.0) * global_alpha;
             return;
         }
@@ -378,7 +295,7 @@ void main() {
         settle_att = min(settle_att, clamp(global_alpha, 0.0, 1.0));
     }
 
-    float raw_amount = clamp(opacity, 0.0, 1.0) * ((is_card != 0) ? 0.50 : 1.0);
+    float raw_amount = clamp(opacity, 0.0, 1.0);
     // Press / active tab morph clears resting frost completely so held droplets turn 100% crystal-clear (Feedback #4 & Image 4).
     float amount = raw_amount * (1.0 - cm);
     float dark = 1.0 - step(0.5, dot(tint, vec3(0.2126, 0.7152, 0.0722)));
@@ -468,20 +385,25 @@ void main() {
 
     vec2 base_uv = (gl_FragCoord.xy - cap_origin_gl) / cap_alloc;
 
-    // Smooth continuous 0% -> 100% Glass-Lab-2.3 optical curve (card vs workbench):
-    // - Card overlays use luminous translucent glass (`0.36` light / `0.52` dark at 50% control)
-    //   with crisp curved-rim refraction & RGB prism dispersion;
-    // - Workbench panels stay crystal-clear & vibrant across 0..100% with zero chalky veil;
-    // - Active clarity_morph clears both blur and tint cleanly to 0 for crystal droplets.
-    float blur_mix = computeBlurMix(amount, backdrop_kind) * (1.0 - cm);
-    float tint_mix = computeTintMix(raw_amount, dark, is_card) * (1.0 - cm);
-    float glare_guard = (dark > 0.5 && cm < 0.25) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.52 : 0.0;
+    // Smooth continuous 0% -> 100% iOS 26 Clear-to-Tinted optical curve (zero sudden 99.9% solid snap!):
+    // - 0%: crystal clear lens (blur=0, tint=0);
+    // - 0%..88%: silky continuous blur ramp;
+    // - 100%: luminous frosted Tinted glass (~83% veil retaining soft ambient backdrop color & crisp rim highlight!).
+    float base_blur = smoothstep(0.0, 0.72, amount) * 0.96;
+    float ui_guardrail = (backdrop_kind == 1) ? 0.58 : 0.0;
+    float blur_mix = max(base_blur, ui_guardrail) * (1.0 - cm);
+    float base_tint_mix = mix(amount * 0.80, smoothstep(0.0, 1.0, amount) * 0.86, 0.5);
+    float tint_mix = (dark > 0.5) ? min(base_tint_mix + amount * (1.0 - amount) * 0.34, 0.88) : base_tint_mix;
+    float glare_guard = (dark > 0.5 && cm < 0.25) ? (1.0 - smoothstep(0.0, 0.42, amount)) * 0.55 : 0.0;
 
+    // Compact, juicy curved optical bevel matching the liquid-lens lab feel while keeping
+    // the entire flat text interior 100% zero-distortion!
     float depth = max(-d, 0.0);
 
-    // iGPU FAST PATH: Flat interior pixels skip bevel/refraction/Fresnel ALU while applying
-    // identical dome relief & vibrancy so `depth == bevel` is strictly seamless!
-    if (depth >= bevel && pillness < 0.05 && cm <= 0.0001) {
+    // iGPU FAST PATH: Flat interior pixels skip all bevel/refraction/Fresnel ALU and micro-taps!
+    // Uses the exact same smoothstep(0.02, 0.92, blur_mix) ramp as `sampleBackdrop` so `depth == bevel`
+    // is C1-seamless with zero transition seam between the flat center and the curved bevel rim!
+    if (depth >= bevel && pillness < 0.05 && cm < 0.01) {
         vec2 cu = clampCapUv(base_uv);
         vec3 color;
         if (quality == 0 || blur_mix <= 0.002) {
@@ -491,14 +413,13 @@ void main() {
         } else {
             vec3 sharp = texture(source, cu).rgb;
             vec3 kawase = texture(blurred, capToBlurUv(cu)).rgb;
-            color = mix(sharp, kawase, clamp(blur_mix / 0.92, 0.0, 1.0));
+            color = mix(sharp, kawase, smoothstep(0.02, 0.92, blur_mix));
         }
         if (quality > 0) {
-            color = boostSaturation(color, computeRestSaturation(amount, dark, is_card));
+            color = boostSaturation(color, mix(1.12, 1.0, amount));
             color = protectExtremeGlare(color, glare_guard);
         }
         color = mix(color, tint, tint_mix);
-        color = applyGlassDomeLighting(color, p, hs, raw_amount, dark, is_card, cm);
         vec4 out_glass = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
         pixel = (out_glass + out_shadow * (1.0 - alpha)) * eff_global_alpha;
         return;
@@ -520,20 +441,19 @@ void main() {
     float t = clamp(depth / bevel, 0.0, 1.0);
     float u = 1.0 - t;
 
-    float u_s = u * mix(0.935, 0.952, cm);
+    float u_s = u * mix(0.925, 0.942, cm);
     float u2 = u_s * u_s;
     float u3 = u2 * u_s;
     float u4 = u2 * u2;
-    float slope = u3 * pow(max(1.0 - u4, 0.005), -0.75);
-    float boost = clamp(press_boost, 0.0, 1.60);
-    // Refined Glass-Lab-2.3 optical bevel: smooth continuous refraction on workbench panels
-    // (zero cat-ear pinching) and prominent curved lens bending on raised modals/cards!
-    float steepness = ((backdrop_kind == 2) ? 2.12 : ((is_card != 0) ? mix(1.92, 2.08, pillness) : mix(1.66, 1.92, pillness))) * max(boost, 0.01);
+    float slope = u3 * pow(max(1.0 - u4, 0.006), -0.75);
+    float boost = clamp(press_boost, 0.0, 1.55);
+    // Unified lush liquid-lens bevel curvature: crisp watery Snell refraction right inside the
+    // outer bevel band across ALL opacities (0%..100%), keeping flat interiors 100% undistorted!
+    float steepness = mix(1.78, 1.88, pillness) * max(boost, 0.01);
     vec3 N = normalize(vec3(grad * slope * steepness, 1.0));
 
-    // Active iOS 26/27 pressed/sliding morph and raised modals carry subtle spectral rim dispersion.
-    float card_disp_boost = (backdrop_kind == 2 && quality == 2) ? 0.055 : ((is_card != 0 && quality == 2) ? 0.035 : 0.0);
-    float eff_disp = max(dispersion + card_disp_boost, cm * 0.14) * settle_att;
+    // Active iOS 26/27 pressed/sliding morph cranks up rim dispersion for the signature crystal-prism lip.
+    float eff_disp = max(dispersion, cm * 0.12) * settle_att;
 
     vec3 color;
     vec3 refract_delta = vec3(0.0);
@@ -541,171 +461,114 @@ void main() {
     if (quality == 0) {
         color = texture(source, clampCapUv(base_uv)).rgb;
     } else {
-        float ior = (quality == 2)
-            ? ((backdrop_kind == 2) ? 1.68 : ((is_card != 0) ? mix(1.62, 1.70, cm) : mix(1.54, 1.64, cm)))
-            : 1.42;
-        float max_safe_thick = min(bevel * ((backdrop_kind == 2) ? 1.08 : 0.96), min_hs * 0.54);
-        float thickness = ((quality == 2) ? max_safe_thick : (max_safe_thick * 0.72)) * mix(1.0, 1.14, cm) * settle_att;
+        float ior = (quality == 2) ? mix(1.62, 1.68, cm) : 1.42;
+        // Full-strength physical Snell refraction across ALL opacities (0%..100%) — strictly
+        // non-inverting so rim bending & liquid-lens wrap stay vivid even on frosted panels!
+        float max_safe_thick = min(bevel * 0.92, min_hs * 0.50);
+        float thickness = ((quality == 2) ? max_safe_thick : (max_safe_thick * 0.68)) * mix(1.0, 1.14, cm) * settle_att;
 
         vec3 R = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
-        vec2 refract_px = (R.xy / max(-R.z, 0.46)) * thickness;
-
-        // Smooth radial lens pull so cards, modals & panels show unmistakable continuous edge
-        // curvature without pinching dark wallpaper contours or creating an interior crease.
-        float rr_pull = pow(u, mix(3.2, 2.5, pillness)) * ((quality == 2) ? 1.0 : 0.65);
-        float pull_cap = (backdrop_kind == 2) ? min(bevel * 0.50, 17.0) : ((is_card != 0) ? min(bevel * 0.36, 12.0) : min(bevel * 0.18, 6.5));
-        vec2 radial_pull = -grad * (rr_pull * pull_cap * settle_att);
-        refract_px += radial_pull;
-
+        vec2 refract_px = (R.xy / max(-R.z, 0.50)) * thickness;
         float r_len = length(refract_px);
-        float r_cap = min(bevel * ((backdrop_kind == 2) ? 1.12 : 0.94), min_hs * 0.56) * settle_att;
+        float r_cap = min(bevel * 0.95, min_hs * 0.50) * settle_att;
         if (r_len > r_cap && r_len > 0.0001) {
             refract_px *= (r_cap / r_len);
         }
 
-        // Upright convex-lens magnification inside pills/droplets (and subtle edge lens wrap on cards).
-        float mag = (mix(0.045, 0.095, cm) * pillness + 0.032 * cm * (1.0 - pillness)) * (1.0 - amount * 0.6) * ((quality == 2) ? 1.0 : 0.0) * settle_att;
+        // Subtle upright convex-lens magnification inside pills/droplets (smoothly fades to 0 on settle).
+        float mag = (mix(0.035, 0.085, cm) * pillness + 0.03 * cm * (1.0 - pillness)) * (1.0 - amount * 0.7) * ((quality == 2) ? 1.0 : 0.0) * settle_att;
         vec2 dome_mag = -p * mag;
         vec2 total_px = refract_px + dome_mag;
 
         // Convert top-down logical displacement (+y down) to GL bottom-left UV displacement (-v down).
         vec2 sample_uv = base_uv + vec2(total_px.x, -total_px.y) * dpi_scale / cap_alloc;
 
-        // Keep bevel refraction silky and seam-free per surface class:
-        // - Sharp UI menus (`backdrop_kind == 1`, SelectPopup/ContextMenu): frosted Kawase bevel (zero text smear!).
-        // - Pre-softened L4 modals (`backdrop_kind == 2`, Settings/Dialogs): clear curved optical bevel so
-        //   soft-focus beams & contours visibly hook, refract, and rainbow-disperse around the 24px rim!
-        // - Workbench wallpaper panels (`backdrop_kind == 0`): matched progressive single-radius blur_mix
-        //   (zero sharp+blur Orton halo and zero unsharp-mask ringing on high-contrast curved edges!).
-        float edge_blur = (backdrop_kind == 1)
-            ? mix(blur_mix, blur_mix * 0.60, smoothstep(0.28, 0.98, u))
-            : ((backdrop_kind == 2)
-                ? blur_mix * (1.0 - smoothstep(0.14, 0.94, u) * 0.93)
-                : blur_mix);
+        // Keep mean luminance & opacity identical to center while letting the curved bevel lip
+        // sample sharper refracted & RGB-dispersed rays so refraction/dispersion stay sharp at 0%..100%!
+        float edge_blur = blur_mix * (1.0 - smoothstep(0.38, 1.0, u) * 0.65);
         vec3 g_ref = sampleBackdrop(sample_uv, edge_blur, u);
-
-        if (u > 0.18) {
-            vec2 cu_flat = clampCapUv(base_uv);
-            vec3 flat_ref;
-            if (blur_mix <= 0.002) {
-                flat_ref = texture(source, cu_flat).rgb;
-            } else if (blur_mix >= 0.92) {
-                flat_ref = texture(blurred, capToBlurUv(cu_flat)).rgb;
-            } else {
-                vec3 s_f = texture(source, cu_flat).rgb;
-                vec3 k_f = texture(blurred, capToBlurUv(cu_flat)).rgb;
-                flat_ref = mix(s_f, k_f, clamp(blur_mix / 0.92, 0.0, 1.0));
-            }
+        color = g_ref;
+        if (u > 0.28 && tint_mix > 0.05) {
+            vec3 flat_ref = (blur_mix >= 0.92)
+                ? texture(blurred, capToBlurUv(clampCapUv(base_uv))).rgb
+                : sampleDispersionTap(base_uv, blur_mix);
             refract_delta = g_ref - flat_ref;
         }
-        if (eff_disp > 0.001 && u > 0.22) {
-            float rim_disp = eff_disp * pow(smoothstep(0.22, 0.98, u), 1.5);
+        if (eff_disp > 0.001 && u > 0.28) {
+            float rim_disp = eff_disp * smoothstep(0.28, 0.98, u);
             vec2 d_uv = vec2(refract_px.x, -refract_px.y) * rim_disp * dpi_scale / cap_alloc;
-            float disp_blur = (backdrop_kind == 1)
-                ? max(edge_blur, 0.62)
-                : ((backdrop_kind == 2)
-                    ? max(edge_blur * 0.60, 0.14)
-                    : edge_blur);
-            float r_ch = sampleDispersionTap(sample_uv + d_uv, disp_blur).r;
-            float b_ch = sampleDispersionTap(sample_uv - d_uv, disp_blur).b;
-            disp_delta = clamp(vec3(r_ch - g_ref.r, 0.0, b_ch - g_ref.b), vec3(-0.30), vec3(0.30));
+            float r_ch = sampleDispersionTap(sample_uv + d_uv, edge_blur).r;
+            float b_ch = sampleDispersionTap(sample_uv - d_uv, edge_blur).b;
+            disp_delta = vec3(r_ch - g_ref.r, 0.0, b_ch - g_ref.b);
+            color.r = r_ch;
+            color.b = b_ch;
         }
 
-        float sat_boost = mix(computeRestSaturation(amount, dark, is_card), 1.32, cm * settle_att);
-        color = boostSaturation(g_ref, sat_boost);
+        // Exact center-to-bevel saturation parity at rest (so solid backgrounds NEVER tint differently
+        // inside the bevel!), boosting vibrancy only during active pressed/sliding crystal morph.
+        float sat_boost = mix(mix(1.12, 1.0, amount), 1.24, cm * settle_att);
+        color = boostSaturation(color, sat_boost);
         color = protectExtremeGlare(color, glare_guard);
     }
 
-    // Fixed directional dual-lobe studio lighting (Glass-Lab-2.3: 137 deg key + bottom-right bounce).
-    vec2 L1 = normalize(vec2(-0.68, -0.73));
-    vec2 L2 = normalize(vec2(0.68, 0.73));
+    // Fixed directional dual-lobe studio lighting (Decision 6).
+    vec2 L1 = vec2(-0.6224, -0.7827);
+    vec2 L2 = vec2(0.6224, 0.7827);
     float ndl1 = dot(grad, L1);
     float ndl2 = dot(grad, L2);
     float fresnel = (1.0 - clamp(N.z, 0.0, 1.0));
     fresnel *= fresnel;
 
-    // Monolithic luminous glass tint (ZERO chalky contrast-guard fog!).
+    // Strictly uniform frost opacity & luminance across center AND curved bevel rim — ZERO fake
+    // dark inner meniscus band and ZERO edge/center layering at every opacity (0%..100%)!
     color = mix(color, tint, tint_mix);
 
-    // Zero-mean optical refraction & spectral RGB dispersion carry through translucent tint:
-    // Preserves vivid edge bending & rainbow caustics across 0%..100% with zero ring on solid backgrounds.
-    if (quality >= 1) {
-        float bevel_env = smoothstep(0.16, 0.96, u) * settle_att;
-        float carry_scale = (backdrop_kind == 2)
-            ? 0.78
-            : ((backdrop_kind == 1)
-                ? ((quality == 2) ? 0.42 : 0.28)
-                : ((quality == 2) ? 0.22 : 0.16));
-        float carry_extra = tint_mix * carry_scale;
-        float prism_w = mix(1.0, (quality == 2) ? 0.88 : 0.55, tint_mix);
-        color += refract_delta * (carry_extra * bevel_env);
-        color += disp_delta * (prism_w * bevel_env);
+    // Zero-mean optical refraction & chromatic dispersion carry through frosted tint:
+    // - Over uniform backgrounds: refract_delta == 0 and disp_delta == 0 (100% seamless, zero ring!)
+    // - Over real contours crossing the edge: keeps bent refraction & RGB chromatic dispersion vivid
+    //   at ALL opacities (0%..100%) without altering average edge opacity!
+    if (quality >= 1 && tint_mix > 0.02) {
+        float bevel_env = smoothstep(0.30, 0.95, u) * settle_att;
+        color += refract_delta * (tint_mix * ((quality == 2) ? 0.34 : 0.22) * bevel_env);
+        color += disp_delta * (tint_mix * ((quality == 2) ? 0.72 : 0.45) * bevel_env);
     }
 
-    // Broad 3D directional glass dome lighting (100% seamless with Pre-SDF fast path).
-    color = applyGlassDomeLighting(color, p, hs, raw_amount, dark, is_card, cm);
+    // Razor-thin (1.0-1.5px) optical Fresnel specular edge glint — NEVER a thick 8-10px white band!
+    // Uses soft energy-preserving blend on light glass so it never clips a flat #FFFFFF rim plateau
+    // and never washes out underlying refracted/dispersed colors!
+    float razor_rim = exp(-depth / (0.85 + 0.25 / max(dpi_scale, 1.0)));
+    float spec_key = pow(max(ndl1, 0.0), 1.65);
+    float spec_bounce = pow(max(ndl2, 0.0), 2.20) * 0.65;
+    float spec_ambient = mix(0.08, 0.12, dark) + cm * mix(0.05, 0.12, dark);
 
-    // Grazing-angle outward MIRROR reflection strictly confined to the outer 3-6px lip (Glass-Lab-2.3):
-    vec3 rim_env = tint;
-    if (quality == 2 && u > 0.35) {
-        vec2 mirror_uv = base_uv + vec2(grad.x, -grad.y) * (12.0 * dpi_scale) / cap_alloc;
-        vec2 m_cu = clampCapUv(mirror_uv);
-        vec3 raw_env = (blur_valid_flag != 0)
-            ? texture(blurred, capToBlurUv(m_cu)).rgb
-            : texture(source, m_cu).rgb;
-        rim_env = boostSaturation(raw_env, 1.55);
-        float grazing = (is_card != 0) ? 0.18 : 0.06;
-        float mirror_w = exp(-depth / 3.4) * smoothstep(0.35, 0.98, u)
-            * (mix(0.42, 0.32, dark) + grazing) * settle_att;
-        color = mix(color, mix(color, rim_env, 0.62) + rim_env * 0.14, mirror_w);
-    }
-
-    // Clean 360deg corner-wrapping studio Fresnel specular bevel + grazing caustic (Glass-Lab-2.3):
-    float razor_rim = exp(-depth / (1.30 + 0.25 / max(dpi_scale, 1.0)));
-    float soft_lip = exp(-depth / 5.5) * 0.16;
-    float spec_key = pow(max(ndl1, 0.0), 1.95);
-    float spec_bounce = pow(max(ndl2, 0.0), 2.50) * 0.58;
-    float spec_ambient = mix(0.10, 0.13, dark) + cm * mix(0.06, 0.14, dark);
-
-    vec3 spec_tint = mix(
-        mix(vec3(1.0), rim_env * 0.45 + 0.55, 0.28),
-        mix(vec3(0.86, 0.95, 1.0), rim_env * 0.50 + 0.50, 0.36),
-        dark
-    );
-    float clear_weight = (1.0 - amount * 0.14) * (1.0 + cm * 0.42) * settle_att;
+    vec3 spec_tint = mix(vec3(1.0), vec3(0.86, 0.95, 1.0), dark * 0.55);
+    float clear_weight = (1.0 - amount * 0.18) * (1.0 + cm * 0.38) * settle_att;
 
     if (quality == 2) {
-        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.90 + spec_bounce * 0.52)
-            + soft_lip * (0.34 + spec_key * 0.66);
+        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.85 + spec_bounce * 0.50);
+        // Tight outer 2-3px grazing caustic only (u^11 -> zero wide white inner ring!).
         float u2c = u * u;
         float u4c = u2c * u2c;
-        float u9 = u4c * u4c * u;
-        float bevel_caustic = u9 * fresnel * 0.30 * (0.18 + spec_key * 0.82 + spec_bounce * 0.44);
-        float card_frost_rim = (is_card != 0)
-            ? exp(-depth / 1.75) * mix(0.30, 0.18, dark) * (0.32 + 0.95 * spec_bounce + 0.55 * spec_key)
-            : 0.0;
-        float spec_l = ((edge_spec + card_frost_rim) * mix(0.80, 0.70, dark) + bevel_caustic * mix(0.48, 0.52, dark)) * clear_weight;
-        if (dark > 0.5) {
-            color += spec_tint * spec_l;
-        } else {
-            color = mix(color, spec_tint, clamp(spec_l * 0.86, 0.0, 0.84));
-        }
-    } else if (quality == 1) {
-        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.66 + spec_bounce * 0.38) + soft_lip * 0.28;
-        float spec_l = edge_spec * mix(0.64, 0.56, dark) * clear_weight;
+        float u11 = u4c * u4c * u2c * u;
+        float bevel_caustic = u11 * fresnel * 0.24 * (0.16 + spec_key * 0.84 + spec_bounce * 0.40);
+        float spec_l = (edge_spec * mix(0.72, 0.68, dark) + bevel_caustic * mix(0.45, 0.50, dark)) * clear_weight;
         if (dark > 0.5) {
             color += spec_tint * spec_l;
         } else {
             color = mix(color, spec_tint, clamp(spec_l * 0.82, 0.0, 0.76));
         }
+    } else if (quality == 1) {
+        float edge_spec = razor_rim * (spec_ambient + spec_key * 0.60 + spec_bounce * 0.34);
+        float spec_l = edge_spec * mix(0.58, 0.52, dark) * clear_weight;
+        if (dark > 0.5) {
+            color += spec_tint * spec_l;
+        } else {
+            color = mix(color, spec_tint, clamp(spec_l * 0.78, 0.0, 0.70));
+        }
     } else {
-        float edge_spec = razor_rim * (0.10 + spec_key * 0.28);
-        color = mix(color, spec_tint, clamp(edge_spec * 0.36 * clear_weight, 0.0, 0.44));
+        float edge_spec = razor_rim * (0.10 + spec_key * 0.24);
+        color = mix(color, spec_tint, clamp(edge_spec * 0.32 * clear_weight, 0.0, 0.40));
     }
-
-    // Crisp 0.85px crystal silhouette hairline: separates raised glass cleanly with zero dull fog border.
-    float hairline = (1.0 - smoothstep(0.0, 0.85, depth)) * mix(0.05, 0.15, dark) * settle_att;
-    color = mix(color, mix(vec3(0.08, 0.14, 0.26), vec3(0.94, 0.97, 1.0), dark), hairline);
 
     vec4 out_glass = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
     pixel = (out_glass + out_shadow * (1.0 - alpha)) * eff_global_alpha;
@@ -823,9 +686,6 @@ struct GlassUniforms {
     quality: Option<<glow::Context as HasContext>::UniformLocation>,
     opacity: Option<<glow::Context as HasContext>::UniformLocation>,
     backdrop_kind: Option<<glow::Context as HasContext>::UniformLocation>,
-    is_card: Option<<glow::Context as HasContext>::UniformLocation>,
-    blur_valid_flag: Option<<glow::Context as HasContext>::UniformLocation>,
-    ink_light: Option<<glow::Context as HasContext>::UniformLocation>,
     press_boost: Option<<glow::Context as HasContext>::UniformLocation>,
     clarity_morph: Option<<glow::Context as HasContext>::UniformLocation>,
     dispersion: Option<<glow::Context as HasContext>::UniformLocation>,
@@ -843,9 +703,8 @@ struct CachedBackdrop {
     source_alloc: (u32, u32),
     blur_tex: <glow::Context as HasContext>::Texture,
     blur_alloc: (u32, u32),
-    // (cache_key, cap_x0, gl_cap_y0, cap_w, cap_h, quality, blur_key)
-    // blur_key: 0 = unblurred, 1..=101 = workbench progressive opacity %, 200 = overlay blur.
-    valid_key: Option<(u64, i32, i32, u32, u32, i32, u8)>,
+    // (cache_key, cap_x0, gl_cap_y0, cap_w, cap_h, quality, has_blur)
+    valid_key: Option<(u64, i32, i32, u32, u32, i32, bool)>,
     blur_valid: (u32, u32),
 }
 
@@ -972,9 +831,6 @@ unsafe fn cache_glass_uniforms(
         quality: gl.get_uniform_location(p, "quality"),
         opacity: gl.get_uniform_location(p, "opacity"),
         backdrop_kind: gl.get_uniform_location(p, "backdrop_kind"),
-        is_card: gl.get_uniform_location(p, "is_card"),
-        blur_valid_flag: gl.get_uniform_location(p, "blur_valid_flag"),
-        ink_light: gl.get_uniform_location(p, "ink_light"),
         press_boost: gl.get_uniform_location(p, "press_boost"),
         clarity_morph: gl.get_uniform_location(p, "clarity_morph"),
         dispersion: gl.get_uniform_location(p, "dispersion"),
@@ -1677,20 +1533,11 @@ impl LiquidGlassEngine {
         let dpi = spec.dpi_scale.max(1.0);
         // Determine if local Dual-Kawase blur is actually needed for this surface.
         let cm = spec.clarity_morph.clamp(0.0, 1.0);
-        let mapped_op = spec.opacity.clamp(0.0, 1.0) * if spec.surface_mode != 0 { 0.50 } else { 1.0 };
-        let eff_opacity = mapped_op * (1.0 - cm);
+        let eff_opacity = spec.opacity.clamp(0.0, 1.0) * (1.0 - cm);
         let need_blur = !spec.legacy_v086
             && spec.quality > 0
-            && (eff_opacity > 0.005 || spec.backdrop_kind >= 1)
+            && (eff_opacity > 0.005 || spec.backdrop_kind == 1)
             && cm < 0.96;
-        let blur_key: u8 = if !need_blur {
-            0
-        } else if spec.backdrop_kind >= 1 {
-            200
-        } else {
-            1 + (eff_opacity.clamp(0.0, 1.0) * 100.0).round() as u8
-        };
-        let wp_shallow_blur = spec.backdrop_kind == 0 && eff_opacity <= 0.45;
 
         // Persistent caches (Slot 1 wallpaper, Slot 2 Settings overlay) read directly from `read_fbo`
         // (parent/screen target even during opacity fade-in!), avoiding 20x redundant blits & blurs!
@@ -1710,12 +1557,12 @@ impl LiquidGlassEngine {
         let (cap_x0, gl_cap_y0, cap_w, cap_h) = if use_cache_slot == 1 {
             (0i32, 0i32, read_w as u32, read_h as u32)
         } else {
-            // Backdrop VRAM capture needs full bevel refraction + 12px MIRROR halo margin (32..38px),
+            // Backdrop VRAM capture only needs refraction/blur halo margin (<=28px),
             // never the full L4 outer shadow_pad (up to 56px), saving blur fill-rate on modals.
             let pad_logical = if need_blur {
-                spec.shadow_pad.min(38.0).max(32.0)
+                spec.shadow_pad.min(28.0).max(24.0)
             } else {
-                spec.shadow_pad.min(32.0).max(24.0)
+                spec.shadow_pad.min(24.0).max(18.0)
             };
             let pad_phys = (pad_logical * dpi).ceil();
             let req_x0 = (read_x - pad_phys).floor().clamp(0.0, read_w as f32) as i32;
@@ -1792,7 +1639,7 @@ impl LiquidGlassEngine {
                 && (!need_blur
                     || matches!(
                         cache_ref.valid_key,
-                        Some((_, _, _, _, _, q, bk)) if q == spec.quality && bk == blur_key
+                        Some((_, _, _, _, _, q, true)) if q == spec.quality
                     ));
 
             if exact_blur_match {
@@ -1887,7 +1734,7 @@ impl LiquidGlassEngine {
                         safe_alloc,
                     )
                 } else if need_blur {
-                    let out_dim = if spec.quality == 2 || wp_shallow_blur { d1 } else { d2 };
+                    let out_dim = if spec.quality == 2 { d1 } else { d2 };
                     if out_dim.0 > cache.blur_alloc.0 || out_dim.1 > cache.blur_alloc.1 {
                         let aw = round_up_64(out_dim.0.max(cache.blur_alloc.0));
                         let ah = round_up_64(out_dim.1.max(cache.blur_alloc.1));
@@ -1909,173 +1756,56 @@ impl LiquidGlassEngine {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let stride_s = (0.5 * (cap_w as f32 / d1.0.max(1) as f32)).max(0.75);
-                    if spec.backdrop_kind == 0 {
-                        // True progressive-radius single optical blur for workbench wallpaper:
-                        // - 1%..45% (`wp_shallow_blur`): tight half-res `d1` 9-tap Gaussian (NO 1/4-res
-                        //   giant halo; ~2.1px clean optical frost at 30%, ZERO Orton double-vision!).
-                        // - 45%..100%: C0-continuous 3-pass `d1 -> d2 -> d1` ramp (~2.7px -> ~6.7px).
-                        if wp_shallow_blur {
-                            let t = (eff_opacity / 0.45).clamp(0.0, 1.0);
-                            if spec.quality == 2 {
-                                let k1 = (0.45 + 0.80 * t) * stride_s;
-                                let k2 = 0.15 + 1.35 * t;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    cache.source_tex,
-                                    (cap_w, cap_h),
-                                    cache.source_alloc,
-                                    self.blur_down1,
-                                    d1,
-                                    0,
-                                    k1,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down1,
-                                    d1,
-                                    self.blur_d1_alloc,
-                                    cache.blur_tex,
-                                    d1,
-                                    2,
-                                    k2,
-                                );
-                                self.stats.frame_blur_passes += 2;
-                                self.stats.total_blur_passes += 2;
-                            } else {
-                                let k1_bal = (0.50 + 0.95 * t) * stride_s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    cache.source_tex,
-                                    (cap_w, cap_h),
-                                    cache.source_alloc,
-                                    cache.blur_tex,
-                                    d1,
-                                    2,
-                                    k1_bal,
-                                );
-                                self.stats.frame_blur_passes += 1;
-                                self.stats.total_blur_passes += 1;
-                            }
-                        } else {
-                            let s = ((eff_opacity - 0.45) / 0.55).clamp(0.0, 1.0);
-                            if spec.quality == 2 {
-                                let k_d1 = (1.25 + 0.35 * s) * stride_s;
-                                let k_d2 = 0.48 + 1.12 * s;
-                                let k_u1 = 0.60 + 1.45 * s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    cache.source_tex,
-                                    (cap_w, cap_h),
-                                    cache.source_alloc,
-                                    self.blur_down1,
-                                    d1,
-                                    0,
-                                    k_d1,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down1,
-                                    d1,
-                                    self.blur_d1_alloc,
-                                    self.blur_down2,
-                                    d2,
-                                    0,
-                                    k_d2,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down2,
-                                    d2,
-                                    self.blur_d2_alloc,
-                                    cache.blur_tex,
-                                    d1,
-                                    2,
-                                    k_u1,
-                                );
-                                self.stats.frame_blur_passes += 3;
-                                self.stats.total_blur_passes += 3;
-                            } else {
-                                let k_bal = (0.95 + 0.95 * s) * stride_s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    cache.source_tex,
-                                    (cap_w, cap_h),
-                                    cache.source_alloc,
-                                    cache.blur_tex,
-                                    d2,
-                                    2,
-                                    k_bal,
-                                );
-                                self.stats.frame_blur_passes += 1;
-                                self.stats.total_blur_passes += 1;
-                            }
-                        }
+                    if spec.quality == 2 {
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            cache.source_tex,
+                            (cap_w, cap_h),
+                            cache.source_alloc,
+                            self.blur_down1,
+                            d1,
+                            0,
+                            1.4,
+                        );
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.blur_down1,
+                            d1,
+                            self.blur_d1_alloc,
+                            self.blur_down2,
+                            d2,
+                            0,
+                            1.8,
+                        );
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.blur_down2,
+                            d2,
+                            self.blur_d2_alloc,
+                            cache.blur_tex,
+                            d1,
+                            1,
+                            1.8,
+                        );
+                        self.stats.frame_blur_passes += 3;
+                        self.stats.total_blur_passes += 3;
                     } else {
-                        let is_ui_card = spec.surface_mode != 0;
-                        let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                            (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
-                        } else {
-                            (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
-                        };
-                        if spec.quality == 2 {
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                cache.source_tex,
-                                (cap_w, cap_h),
-                                cache.source_alloc,
-                                self.blur_down1,
-                                d1,
-                                0,
-                                k_d1,
-                            );
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.blur_down1,
-                                d1,
-                                self.blur_d1_alloc,
-                                self.blur_down2,
-                                d2,
-                                0,
-                                k_d2,
-                            );
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.blur_down2,
-                                d2,
-                                self.blur_d2_alloc,
-                                cache.blur_tex,
-                                d1,
-                                1,
-                                k_u1,
-                            );
-                            self.stats.frame_blur_passes += 3;
-                            self.stats.total_blur_passes += 3;
-                        } else {
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                cache.source_tex,
-                                (cap_w, cap_h),
-                                cache.source_alloc,
-                                cache.blur_tex,
-                                d2,
-                                0,
-                                k_bal,
-                            );
-                            self.stats.frame_blur_passes += 1;
-                            self.stats.total_blur_passes += 1;
-                        }
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            cache.source_tex,
+                            (cap_w, cap_h),
+                            cache.source_alloc,
+                            cache.blur_tex,
+                            d2,
+                            0,
+                            1.6,
+                        );
+                        self.stats.frame_blur_passes += 1;
+                        self.stats.total_blur_passes += 1;
                     }
                     cache.blur_valid = out_dim;
                     cache.valid_key = Some((
@@ -2085,7 +1815,7 @@ impl LiquidGlassEngine {
                         cap_w,
                         cap_h,
                         spec.quality,
-                        blur_key,
+                        true,
                     ));
                     (
                         cache.source_tex,
@@ -2102,7 +1832,7 @@ impl LiquidGlassEngine {
                         cap_w,
                         cap_h,
                         spec.quality,
-                        0,
+                        false,
                     ));
                     (
                         cache.source_tex,
@@ -2159,180 +1889,63 @@ impl LiquidGlassEngine {
                     safe_alloc,
                 )
             } else {
-                // 2. Local sub-rect blur pyramid (only when this surface needs blur!).
+                // 2. Local sub-rect Dual-Kawase blur pyramid (only when this surface needs blur!).
                 let (bt, bv, ba) = if need_blur {
                     self.gl
                         .bind_framebuffer(glow::FRAMEBUFFER, Some(self.scratch_fbo));
                     self.gl.use_program(Some(self.prog_blur));
-                    let stride_s = (0.5 * (cap_w as f32 / d1.0.max(1) as f32)).max(0.75);
-                    if spec.backdrop_kind == 0 {
-                        if wp_shallow_blur {
-                            let t = (eff_opacity / 0.45).clamp(0.0, 1.0);
-                            if spec.quality == 2 {
-                                let k1 = (0.45 + 0.80 * t) * stride_s;
-                                let k2 = 0.15 + 1.35 * t;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.capture_tex,
-                                    (cap_w, cap_h),
-                                    self.capture_alloc,
-                                    self.blur_down1,
-                                    d1,
-                                    0,
-                                    k1,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down1,
-                                    d1,
-                                    self.blur_d1_alloc,
-                                    self.blur_up1,
-                                    d1,
-                                    2,
-                                    k2,
-                                );
-                                self.stats.frame_blur_passes += 2;
-                                self.stats.total_blur_passes += 2;
-                                (self.blur_up1, d1, self.blur_up1_alloc)
-                            } else {
-                                let k1_bal = (0.50 + 0.95 * t) * stride_s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.capture_tex,
-                                    (cap_w, cap_h),
-                                    self.capture_alloc,
-                                    self.blur_down1,
-                                    d1,
-                                    2,
-                                    k1_bal,
-                                );
-                                self.stats.frame_blur_passes += 1;
-                                self.stats.total_blur_passes += 1;
-                                (self.blur_down1, d1, self.blur_d1_alloc)
-                            }
-                        } else {
-                            let s = ((eff_opacity - 0.45) / 0.55).clamp(0.0, 1.0);
-                            if spec.quality == 2 {
-                                let k_d1 = (1.25 + 0.35 * s) * stride_s;
-                                let k_d2 = 0.48 + 1.12 * s;
-                                let k_u1 = 0.60 + 1.45 * s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.capture_tex,
-                                    (cap_w, cap_h),
-                                    self.capture_alloc,
-                                    self.blur_down1,
-                                    d1,
-                                    0,
-                                    k_d1,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down1,
-                                    d1,
-                                    self.blur_d1_alloc,
-                                    self.blur_down2,
-                                    d2,
-                                    0,
-                                    k_d2,
-                                );
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.blur_down2,
-                                    d2,
-                                    self.blur_d2_alloc,
-                                    self.blur_up1,
-                                    d1,
-                                    2,
-                                    k_u1,
-                                );
-                                self.stats.frame_blur_passes += 3;
-                                self.stats.total_blur_passes += 3;
-                                (self.blur_up1, d1, self.blur_up1_alloc)
-                            } else {
-                                let k_bal = (0.95 + 0.95 * s) * stride_s;
-                                Self::run_blur_pass(
-                                    &self.gl,
-                                    &self.u_blur,
-                                    self.capture_tex,
-                                    (cap_w, cap_h),
-                                    self.capture_alloc,
-                                    self.blur_down2,
-                                    d2,
-                                    2,
-                                    k_bal,
-                                );
-                                self.stats.frame_blur_passes += 1;
-                                self.stats.total_blur_passes += 1;
-                                (self.blur_down2, d2, self.blur_d2_alloc)
-                            }
-                        }
+                    if spec.quality == 2 {
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.capture_tex,
+                            (cap_w, cap_h),
+                            self.capture_alloc,
+                            self.blur_down1,
+                            d1,
+                            0,
+                            1.4,
+                        );
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.blur_down1,
+                            d1,
+                            self.blur_d1_alloc,
+                            self.blur_down2,
+                            d2,
+                            0,
+                            1.8,
+                        );
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.blur_down2,
+                            d2,
+                            self.blur_d2_alloc,
+                            self.blur_up1,
+                            d1,
+                            1,
+                            1.8,
+                        );
+                        self.stats.frame_blur_passes += 3;
+                        self.stats.total_blur_passes += 3;
+                        (self.blur_up1, d1, self.blur_up1_alloc)
                     } else {
-                        let is_ui_card = spec.surface_mode != 0;
-                        let (k_d1, k_d2, k_u1, k_bal) = if is_ui_card {
-                            (1.35_f32, 1.85_f32, 1.85_f32, 1.75_f32)
-                        } else {
-                            (1.25_f32, 1.65_f32, 1.65_f32, 1.5_f32)
-                        };
-                        if spec.quality == 2 {
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.capture_tex,
-                                (cap_w, cap_h),
-                                self.capture_alloc,
-                                self.blur_down1,
-                                d1,
-                                0,
-                                k_d1,
-                            );
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.blur_down1,
-                                d1,
-                                self.blur_d1_alloc,
-                                self.blur_down2,
-                                d2,
-                                0,
-                                k_d2,
-                            );
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.blur_down2,
-                                d2,
-                                self.blur_d2_alloc,
-                                self.blur_up1,
-                                d1,
-                                1,
-                                k_u1,
-                            );
-                            self.stats.frame_blur_passes += 3;
-                            self.stats.total_blur_passes += 3;
-                            (self.blur_up1, d1, self.blur_up1_alloc)
-                        } else {
-                            Self::run_blur_pass(
-                                &self.gl,
-                                &self.u_blur,
-                                self.capture_tex,
-                                (cap_w, cap_h),
-                                self.capture_alloc,
-                                self.blur_down2,
-                                d2,
-                                0,
-                                k_bal,
-                            );
-                            self.stats.frame_blur_passes += 1;
-                            self.stats.total_blur_passes += 1;
-                            (self.blur_down2, d2, self.blur_d2_alloc)
-                        }
+                        Self::run_blur_pass(
+                            &self.gl,
+                            &self.u_blur,
+                            self.capture_tex,
+                            (cap_w, cap_h),
+                            self.capture_alloc,
+                            self.blur_down2,
+                            d2,
+                            0,
+                            1.6,
+                        );
+                        self.stats.frame_blur_passes += 1;
+                        self.stats.total_blur_passes += 1;
+                        (self.blur_down2, d2, self.blur_d2_alloc)
                     }
                 } else {
                     (self.capture_tex, (cap_w, cap_h), self.capture_alloc)
@@ -2403,16 +2016,6 @@ impl LiquidGlassEngine {
                 .uniform_1_f32(u.shadow_elevation.as_ref(), spec.shadow_elevation);
             self.gl
                 .uniform_1_i32(u.backdrop_kind.as_ref(), spec.backdrop_kind);
-            self.gl
-                .uniform_1_i32(u.is_card.as_ref(), if spec.surface_mode != 0 { 1 } else { 0 });
-            self.gl.uniform_1_i32(
-                u.blur_valid_flag.as_ref(),
-                if need_blur && fallback_mode == 0 { 1 } else { 0 },
-            );
-            self.gl.uniform_1_i32(
-                u.ink_light.as_ref(),
-                if spec.ink_is_light { 1 } else { 0 },
-            );
             self.gl
                 .uniform_1_f32(u.press_boost.as_ref(), spec.press_boost);
             self.gl
@@ -2605,42 +2208,5 @@ mod tests {
         assert_eq!(blur_d1_dims(2560, 1440, 1.0), (640, 360));
         assert_eq!(blur_d1_dims(1920, 1080, 1.5), (640, 360));
         assert_eq!(blur_d1_dims(800, 600, 1.0), (400, 300));
-    }
-
-    #[test]
-    fn v230_card_and_workbench_tint_curves_match_spec() {
-        let compute_tint = |opacity: f32, dark: bool, is_card: bool| -> f32 {
-            let a = opacity.clamp(0.0, 1.0) * if is_card { 0.50 } else { 1.0 };
-            if is_card {
-                let anchor = if dark { 0.62 } else { 0.58 };
-                let end_t = if dark { 0.92 } else { 0.91 };
-                let slope_t = (end_t - anchor) / 0.70;
-                if a >= 0.30 {
-                    anchor + (a - 0.30) * slope_t
-                } else {
-                    let f = a / 0.30;
-                    anchor * f + (anchor - 0.30 * slope_t) * f * (1.0 - f)
-                }
-            } else if dark {
-                let p = if a > 0.0001 { a.powf(1.12) } else { 0.0 };
-                (0.06 + 0.74 * p + 0.30 * a * (1.0 - a)).min(0.84)
-            } else {
-                let p = if a > 0.0001 { a.powf(1.25) } else { 0.0 };
-                0.04 + 0.70 * p
-            }
-        };
-        // Fixed 50% card material-control tier (a = 0.25) -> 0.5442 light / 0.5849 dark.
-        assert!((compute_tint(0.50, false, true) - 0.5442).abs() < 0.0005);
-        assert!((compute_tint(0.50, true, true) - 0.5849).abs() < 0.0005);
-        // 60% card slider hits 0.30 optical anchor -> 0.58 light / 0.62 dark.
-        assert!((compute_tint(0.60, false, true) - 0.58).abs() < 1e-5);
-        assert!((compute_tint(0.60, true, true) - 0.62).abs() < 1e-5);
-        // 0% card stays crystal clear (0.0); workbench endpoints match v2.3.0 spec.
-        assert_eq!(compute_tint(0.0, false, true), 0.0);
-        assert_eq!(compute_tint(0.0, true, true), 0.0);
-        assert!((compute_tint(0.0, false, false) - 0.04).abs() < 1e-5);
-        assert!((compute_tint(1.0, false, false) - 0.74).abs() < 1e-5);
-        assert!((compute_tint(0.0, true, false) - 0.06).abs() < 1e-5);
-        assert!((compute_tint(1.0, true, false) - 0.80).abs() < 1e-5);
     }
 }

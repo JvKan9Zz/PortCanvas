@@ -289,7 +289,6 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
             opacity: spec.opacity,
             quality: spec.quality,
             backdrop_kind: spec.backdrop_kind,
-            surface_mode: spec.surface_mode,
             press_boost: spec.press_boost,
             clarity_morph: spec.clarity_morph,
             dispersion: spec.dispersion,
