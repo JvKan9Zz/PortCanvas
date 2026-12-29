@@ -26,6 +26,16 @@ const STATUSES: [&str; 7] = [
 fn value<'a>(record: &'a Value, key: &str) -> &'a str {
     record[key].as_str().unwrap_or("")
 }
+fn compact_command(input: &str) -> String {
+    let mut out = String::new();
+    for part in input.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
 fn sync_vec_model<T: Clone + PartialEq + 'static>(
     current: ModelRc<T>,
     items: Vec<T>,
@@ -389,7 +399,7 @@ impl Controller {
                     };
                     LogRow {
                     id: value(r, "id").into(),
-                    command: value(r, "command").into(),
+                    command: compact_command(value(r, "command")).into(),
                     context: format!(
                         "{origin_prefix}{} · {} · {}",
                         value(&r["project"], "name"),
@@ -555,7 +565,7 @@ impl Controller {
                 if this.services.logs.settings().root!=root {ui.set_logs_error("日志位置已变化，请重新选择。".into());return;}
                 match result {Err(e)=>ui.set_logs_error(e.to_string().into()),Ok(records)=>{
                     if records.is_empty(){this.state.lock().unwrap().checked.clear();this.refresh();return;}
-                    let detail=records.iter().take(8).map(|r|format!("{} / {} / {}",value(&r["project"],"name"),value(r,"day"),value(r,"command").chars().take(70).collect::<String>())).collect::<Vec<_>>().join("\n");
+                    let detail=records.iter().take(8).map(|r|format!("{} / {} / {}",value(&r["project"],"name"),value(r,"day"),compact_command(value(r,"command")).chars().take(70).collect::<String>())).collect::<Vec<_>>().join("\n");
                     *this.pending.lock().unwrap()=Some((root,ids));
                     ui.set_dialog_title("清理本地日志".into());
                     ui.set_dialog_message(text(&format!("删除选中的{}份已结束或中断日志？\n{}\n仅处理电脑本地记录，运行中的日志保留。",records.len(),detail),ui.get_english()).into());ui.set_dialog_kind(3);
@@ -739,4 +749,23 @@ pub(super) fn open_folder(path: PathBuf, create: bool) -> Result<()> {
     anyhow::ensure!(result.0 as isize > 32, "无法打开目录。");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compact_command;
+
+    #[test]
+    fn compact_command_flattens_multiline_scripts_to_single_line() {
+        let script = "for led in /sys/class/leds/*; do\r\n  echo \"=== $led ===\"\n\tcat \"$led/trigger\"\ndone\n";
+        assert_eq!(
+            compact_command(script),
+            "for led in /sys/class/leds/*; do echo \"=== $led ===\" cat \"$led/trigger\" done"
+        );
+        assert_eq!(compact_command("   \n\t  "), "");
+        assert_eq!(
+            compact_command("ls -l /sys/class/leds/"),
+            "ls -l /sys/class/leds/"
+        );
+    }
 }

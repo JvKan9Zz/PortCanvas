@@ -5,6 +5,7 @@ import {VerticalBox,HorizontalBox,ListView,ScrollView} from "std-widgets.slint";
 import {SelectBox} from "select_box.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
 import {ContextMenu} from "context_menu.slint";
+import {SelectableText} from "selectable_text.slint";
 export struct LogRow {id:string,command:string,context:string,status:string,tone:int,removable:bool,checked:bool,selected:bool}
 export struct LogFact {label:string,value:string}
 component LogSelectionBox inherits CheckBox {
@@ -98,13 +99,13 @@ export component LogsView inherits VerticalBox {
                 }
                 if root.rows.length>0:Rectangle {background:transparent;vertical-stretch:1;
                     log-list:=ListView {x:0px;width:max(0px,parent.width - log-bar.width);height:parent.height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                    for record in root.rows:Rectangle {height:98px;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
+                    for record in root.rows:Rectangle {height:98px;clip:true;background:record.selected?AppColors.soft:row-touch.has-hover?AppColors.field:transparent;
                         LogSelectionBox {x:12px;y:10px;width:24px;selected:record.checked;enabled:root.enabled&&record.removable;accessible-label:root.tr("选择日志 "+record.command,root.english);toggled=>{root.toggle(record.id,self.checked);}}
-                        VerticalBox {x:42px;y:12px;width:parent.width - 58px;height:parent.height - 24px;padding:0px;spacing:6px;
-                            Text {text:record.command;color:AppColors.ink;font-size:13px;overflow:elide;vertical-stretch:0;}
-                            Text {text:record.context;color:AppColors.muted;font-size:11px;overflow:elide;vertical-stretch:0;}
-                            Rectangle {property <color> tone:record.tone==1?(AppColors.effective-dark?#a9dcc3:#35745b):record.tone==2?AppColors.danger:record.tone==3?(AppColors.effective-dark?#f0d49a:#89651f):AppColors.muted;width:status-label.preferred-width+12px;horizontal-stretch:0;height:20px;vertical-stretch:0;border-radius:5px;background:self.tone.with-alpha(0.08);
-                                status-label:=Text {x:6px;width:parent.width - 12px;height:parent.height;text:record.status;font-size:11px;color:parent.tone;vertical-alignment:center;}
+                        VerticalBox {x:42px;y:12px;width:max(0px,parent.width - 58px);height:parent.height - 24px;padding:0px;spacing:6px;
+                            Text {min-width:0px;height:18px;text:record.command;color:AppColors.ink;font-size:13px;overflow:elide;vertical-alignment:center;vertical-stretch:0;}
+                            Text {min-width:0px;height:16px;text:record.context;color:AppColors.muted;font-size:11px;overflow:elide;vertical-alignment:center;vertical-stretch:0;}
+                            Rectangle {property <color> tone:record.tone==1?(AppColors.effective-dark?#a9dcc3:#35745b):record.tone==2?AppColors.danger:record.tone==3?(AppColors.effective-dark?#f0d49a:#89651f):AppColors.muted;width:min(parent.width,status-label.preferred-width+12px);horizontal-stretch:0;height:20px;vertical-stretch:0;border-radius:5px;background:self.tone.with-alpha(0.08);
+                                status-label:=Text {x:6px;width:max(0px,parent.width - 12px);height:parent.height;text:record.status;font-size:11px;color:parent.tone;overflow:elide;vertical-alignment:center;}
                             }
                         }
                         row-keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.select(record.id);return accept;}return reject;}}
@@ -148,8 +149,21 @@ export component LogsView inherits VerticalBox {
                 if root.selected:Rectangle {vertical-stretch:1;background:transparent;
                     SlimScrollView {x:16px;y:14px;width:max(0px,parent.width - 32px);height:max(0px,parent.height - 28px);viewport-width:self.visible-width;viewport-height:max(self.visible-height,detail-content.preferred-height);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                     detail-content:=VerticalBox {x:0px;y:0px;width:parent.visible-width;height:max(parent.height,self.preferred-height);padding:0px;spacing:12px;
-                        Rectangle {height:42px;vertical-stretch:0;border-radius:10px;background:AppColors.inset;
-                            Text {x:12px;width:parent.width - 24px;height:parent.height;text:root.command;color:AppColors.ink;overflow:elide;vertical-alignment:center;}
+                        cmd-box:=Rectangle {height:min(124px,max(42px,cmd-measure.preferred-height + 20px));vertical-stretch:0;border-radius:10px;background:AppColors.inset;clip:true;
+                            cmd-measure:=TextInput {visible:false;enabled:false;width:cmd-scroll.visible-width;text:root.command;wrap:word-wrap;single-line:false;font-size:13px;}
+                            cmd-scroll:=SlimScrollView {
+                                property <string> command-key:root.command;
+                                changed command-key=>{self.viewport-y=0px;}
+                                x:12px;y:10px;width:max(0px,parent.width - 18px);height:max(0px,parent.height - 20px);
+                                viewport-width:self.visible-width;viewport-height:max(self.visible-height,cmd-measure.preferred-height);
+                                vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                                SelectableText {
+                                    x:0px;y:0px;width:cmd-scroll.viewport-width;height:cmd-scroll.viewport-height;
+                                    text:root.command;font-size:13px;text-color:AppColors.ink;wrap:word-wrap;
+                                    vertical-alignment:cmd-measure.preferred-height<=cmd-scroll.visible-height?center:top;
+                                    enabled:root.enabled;
+                                }
+                            }
                         }
                         if root.warning!="":Text {text:root.warning;color:AppColors.danger;font-size:11px;wrap:word-wrap;vertical-stretch:0;}
                         Rectangle {background:AppColors.terminal;border-radius:10px;border-width:1px;border-color:AppColors.edge;clip:true;height:max(220px,details-panel.height - 170px);vertical-stretch:0;
@@ -185,10 +199,10 @@ export component LogsView inherits VerticalBox {
                         }
                         HorizontalBox {padding:0px;spacing:14px;vertical-stretch:0;
                             VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
-                                for fact in root.left-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
+                                for fact in root.left-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {min-width:0px;text:fact.label;color:AppColors.muted;font-size:11px;}Text {min-width:0px;text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
                             }
                             VerticalBox {padding:0px;spacing:10px;preferred-width:0px;horizontal-stretch:1;
-                                for fact in root.right-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {text:fact.label;color:AppColors.muted;font-size:11px;}Text {text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
+                                for fact in root.right-facts:VerticalBox {padding:0px;spacing:3px;vertical-stretch:0;Text {min-width:0px;text:fact.label;color:AppColors.muted;font-size:11px;}Text {min-width:0px;text:fact.value;color:AppColors.ink;font-size:12px;overflow:elide;}}
                             }
                         }
                         Text {text:root.file;color:AppColors.muted;font-size:10px;overflow:elide;vertical-stretch:0;}
