@@ -13,13 +13,19 @@ export component LiquidSlider inherits Rectangle {
     preferred-height:38px;min-height:38px;min-width:64px;horizontal-stretch:1;vertical-stretch:0;
     background:transparent;forward-focus:keys;
 
+    property <bool> holding:false;
     property <bool> dragging:false;
+    property <float> start-value:0;
+    out property <bool> is-holding:root.holding;
+    out property <bool> is-dragging:root.dragging;
+    out property <float> active-morph:root.thumb-morph;
+    changed enabled=>{if !root.enabled{root.holding=false;root.dragging=false;}}
     property <float> raw-fraction:max(0,min(1,(root.value - root.minimum)/max(0.001,root.maximum - root.minimum)));
     property <float> visual-fraction:root.raw-fraction;
     animate visual-fraction {duration:AppColors.motion&&!root.dragging?190ms:0ms;easing:cubic-bezier(0.25,0.88,0.32,1);}
 
-    property <float> thumb-morph:AppColors.motion&&root.enabled&&touch.pressed?1.0:0.0;
-    animate thumb-morph {duration:AppColors.motion?(touch.pressed?135ms:245ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
+    property <float> thumb-morph:AppColors.motion&&root.enabled&&root.holding?1.0:0.0;
+    animate thumb-morph {duration:AppColors.motion?(root.holding?135ms:245ms):0ms;easing:root.holding?cubic-bezier(0.22,1.20,0.36,1):cubic-bezier(0.25,0.88,0.32,1);}
 
     property <length> track-pad:23px;
     property <length> track-w:max(1px,root.width - root.track-pad*2);
@@ -68,8 +74,8 @@ export component LiquidSlider inherits Rectangle {
         y:(parent.height - root.thumb-h)/2;
         width:root.thumb-w;height:root.thumb-h;
         border-radius:min(self.width,self.height)/2;
-        border-width:!root.enabled||AppColors.high-contrast?1px:0px;
-        border-color:AppColors.edge;
+        border-width:AppColors.keyboard-focus&&keys.has-focus?2px:(!root.enabled||AppColors.high-contrast?1px:0px);
+        border-color:AppColors.keyboard-focus&&keys.has-focus?AppColors.accent:AppColors.edge;
         background:!root.enabled?AppColors.inset:AppColors.high-contrast?AppColors.field:#ffffff;
         drop-shadow-offset-y:2px;drop-shadow-blur:6px;
         drop-shadow-color:!root.enabled||AppColors.high-contrast?transparent:rgba(2,6,18,0.28);
@@ -89,18 +95,22 @@ export component LiquidSlider inherits Rectangle {
     accessible-action-increment=>{root.commit(root.value+root.step);}accessible-action-decrement=>{root.commit(root.value - root.step);}
     accessible-action-set-value(v)=>{if v.is-float(){root.commit(v.to-float());}}
     keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{
-        if event.text==Key.RightArrow||event.text==Key.UpArrow{root.commit(root.value+root.step);return accept;}
-        if event.text==Key.LeftArrow||event.text==Key.DownArrow{root.commit(root.value - root.step);return accept;}
-        if event.text==Key.Home{root.commit(root.minimum);return accept;}if event.text==Key.End{root.commit(root.maximum);return accept;}return reject;
+        if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}
+        if event.text==Key.RightArrow||event.text==Key.UpArrow{AppColors.keyboard-focus=true;root.commit(root.value+root.step);return accept;}
+        if event.text==Key.LeftArrow||event.text==Key.DownArrow{AppColors.keyboard-focus=true;root.commit(root.value - root.step);return accept;}
+        if event.text==Key.Home{AppColors.keyboard-focus=true;root.commit(root.minimum);return accept;}if event.text==Key.End{AppColors.keyboard-focus=true;root.commit(root.maximum);return accept;}return reject;
     }}
     touch:=TouchArea {enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
-            if event.button==PointerEventButton.left{
-                if event.kind==PointerEventKind.down{keys.focus();root.dragging=false;root.position(self.mouse-x);}
-                if event.kind==PointerEventKind.up||event.kind==PointerEventKind.cancel{root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
+            // Slint emits Cancel with PointerEventButton.other; handle Cancel before left-button filter.
+            if event.kind==PointerEventKind.cancel{
+                if root.holding{root.holding=false;root.dragging=false;root.set-value(root.start-value);}
+            } else if event.button==PointerEventButton.left{
+                if event.kind==PointerEventKind.down{AppColors.keyboard-focus=false;root.holding=true;root.start-value=root.value;root.dragging=false;root.position(self.mouse-x);}
+                if event.kind==PointerEventKind.up&&root.holding{root.holding=false;root.dragging=false;root.position(self.mouse-x);root.released(root.value);}
             }
         }
-        moved=>{if self.pressed{root.dragging=true;root.position(self.mouse-x);}}
+        moved=>{if self.pressed&&root.holding{root.dragging=true;root.position(self.mouse-x);}}
     }
 }

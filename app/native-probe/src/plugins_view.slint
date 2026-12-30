@@ -1,5 +1,7 @@
+import {SlimScrollView} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {CapsuleMetrics} from "capsule_metrics.slint";
 import {SegmentedChoice} from "settings_controls.slint";
 
 export struct PluginCard {
@@ -29,19 +31,22 @@ export struct PluginCard {
 component BadgePill inherits Rectangle {
     in property <string> text;
     in property <color> tone: AppColors.muted;
-    preferred-width: label.preferred-width + 14px;
+    property <length> pad-x: CapsuleMetrics.pad-pure-text(self.height);
+    preferred-width: label.preferred-width + root.pad-x * 2;
     height: 22px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 7px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     background: root.tone.with-alpha(0.11);
     label:= Text {
-        x: 7px;
-        width: parent.width - 14px;
+        x: root.pad-x;
+        y: CapsuleMetrics.text-y-nudge;
+        width: max(0px, parent.width - root.pad-x * 2);
         height: parent.height;
         text: root.text;
         font-size: 11px;
         color: root.tone;
+        horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
@@ -411,7 +416,7 @@ export component PluginsView inherits VerticalBox {
         }
     }
 
-    if root.items.length > 0: ScrollView {
+    if root.items.length > 0: SlimScrollView {
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, grid-host.preferred-height);
         vertical-scrollbar-policy: always-off;
@@ -421,7 +426,7 @@ export component PluginsView inherits VerticalBox {
         grid-host:= VerticalBox {
             x: 0px;
             y: 0px;
-            width: parent.width;
+            width: parent.visible-width;
             height: self.preferred-height;
             padding-left: 0px;
             padding-right: 0px;

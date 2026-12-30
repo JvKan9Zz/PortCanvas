@@ -9,15 +9,15 @@ export component SettingsTab inherits Rectangle {
     animate press-scale {duration:AppColors.motion?(touch.pressed?100ms:240ms):0ms;easing:touch.pressed?cubic-bezier(0.22,1.4,0.36,1):cubic-bezier(0.2,1.35,0.35,1);}
     property <color> icon-col:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):root.surface-dark?(root.selected?#ffffff:#cbd5e1):(root.selected?AppColors.accent:rgb(71,85,105));
     property <color> text-col:AppColors.high-contrast?(root.selected?Palette.accent-background:Palette.foreground):root.surface-dark?(root.selected?#ffffff:#e2e8f0):(root.selected?AppColors.accent:rgb(15,23,42));
-    height:42px;background:transparent;border-width:0px;
+    height:42px;background:transparent;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:0px;border-color:AppColors.accent;border-radius:12px;
     // Exact vertical centering inside 42px row height so icon & label align dead-center with sliding pill.
     Image {x:14px;y:(parent.height - 20px)/2;width:20px;height:20px;source:root.icon;colorize:root.icon-col;
         transform-origin:{x:10px,y:10px};transform-scale:root.press-scale;
     }
     Text {x:46px;y:0px;width:parent.width - 58px;height:parent.height;text:root.text;color:root.text-col;font-size:13px;font-weight:root.selected?AppColors.medium-weight:AppColors.body-weight;vertical-alignment:center;}
     forward-focus:keys;accessible-role:tab;accessible-label:root.text;accessible-checkable:true;accessible-checked:root.selected;accessible-action-default=>{if root.enabled{root.clicked();}}
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled&&!root.shared-selection;clicked=>{keys.focus();root.clicked();}}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.clicked();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled&&!root.shared-selection;clicked=>{AppColors.keyboard-focus=false;root.clicked();}}
 }
 // Authentic horizontal Liquid Glass SegmentedChoice slider:
 // - Borderless soft resting inset pill (zero jarring 1px white border in light mode);
@@ -37,6 +37,10 @@ export component SegmentedChoice inherits Rectangle {
     property <length> segment:(root.width - root.seg-pad*2)/root.count;
     property <bool> holding:false;
     property <bool> dragging:false;
+    out property <bool> is-holding:root.holding;
+    out property <bool> is-dragging:root.dragging;
+    out property <float> active-morph:root.morph;
+    changed enabled=>{if !root.enabled{root.holding=false;root.dragging=false;}}
     property <length> hold-cx:root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment;
     property <length> target-cx:root.holding?root.hold-cx:(root.seg-pad + (clamp(root.current-index,0,root.count - 1) + 0.5)*root.segment);
     property <length> pill-cx:root.target-cx;
@@ -72,7 +76,7 @@ export component SegmentedChoice inherits Rectangle {
     // Single unified centered label layer ALWAYS behind the Slot 7 crystal bubble!
     for label[index] in root.model:item:=Rectangle {
         x:root.seg-pad + index*root.segment;y:0px;width:root.segment;height:parent.height;
-        background:transparent;border-width:0px;
+        background:transparent;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:0px;border-color:AppColors.accent;border-radius:min(self.width,self.height)/2;
         Text {
             x:2px;y:0px;width:parent.width - 4px;height:parent.height;
             text:label;font-size:12px;
@@ -81,7 +85,7 @@ export component SegmentedChoice inherits Rectangle {
             horizontal-alignment:center;vertical-alignment:center;
         }
         accessible-role:radio-button;accessible-label:label;accessible-checkable:true;accessible-checked:index==root.current-index;accessible-action-default=>{if root.enabled{root.selected(index);}}
-        forward-focus:keys;keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.selected(index);return accept;}if event.text==Key.LeftArrow{root.selected(max(0,index - 1));return accept;}if event.text==Key.RightArrow{root.selected(min(root.model.length - 1,index + 1));return accept;}return reject;}}
+        forward-focus:keys;keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.selected(index);return accept;}if event.text==Key.LeftArrow{AppColors.keyboard-focus=true;root.selected(max(0,index - 1));return accept;}if event.text==Key.RightArrow{AppColors.keyboard-focus=true;root.selected(min(root.model.length - 1,index + 1));return accept;}return reject;}}
     }
 
     // Slot 7: Active swollen crystal Liquid Glass sliding bubble (refracts intact track & labels!)
@@ -98,12 +102,16 @@ export component SegmentedChoice inherits Rectangle {
         enabled:root.enabled;
         mouse-cursor:MouseCursor.pointer;
         pointer-event(event)=>{
-            if event.button==PointerEventButton.left{
+            // Slint emits Cancel with PointerEventButton.other; handle Cancel before left-button filter.
+            if event.kind==PointerEventKind.cancel{
+                if root.holding||root.dragging{root.holding=false;root.dragging=false;}
+            } else if event.button==PointerEventButton.left{
                 if event.kind==PointerEventKind.down{
+                    AppColors.keyboard-focus=false;
                     root.holding=true;
                     root.dragging=false;
                     root.hold-cx=root.clamp-cx(self.mouse-x);
-                } else if event.kind==PointerEventKind.up||event.kind==PointerEventKind.cancel{
+                } else if event.kind==PointerEventKind.up&&root.holding{
                     let idx=root.x-to-idx(self.mouse-x);
                     root.holding=false;
                     root.dragging=false;
@@ -121,12 +129,12 @@ export component SegmentedChoice inherits Rectangle {
 }
 export component EnvironmentOption inherits Rectangle {
     in property <string> text;in property <string> detail;in property <bool> selected;in property <bool> enabled:true;callback clicked();callback move();
-    preferred-height:72px;min-height:72px;vertical-stretch:0;border-radius:12px;border-width:1px;border-color:AppColors.edge;background:root.selected?AppColors.soft:AppColors.field;
+    preferred-height:72px;min-height:72px;vertical-stretch:0;border-radius:12px;border-width:AppColors.keyboard-focus&&keys.has-focus?2px:1px;border-color:AppColors.keyboard-focus&&keys.has-focus?AppColors.accent:AppColors.edge;background:root.selected?AppColors.soft:AppColors.field;
     animate background,border-color {duration:AppColors.motion?160ms:0ms;}
     Rectangle {x:16px;y:28px;width:15px;height:15px;border-radius:8px;border-width:1px;border-color:root.selected?AppColors.accent-ink:AppColors.muted;background:transparent;Rectangle {visible:root.selected;x:3px;y:3px;width:9px;height:9px;border-radius:5px;background:AppColors.accent;}}
     VerticalBox {x:44px;y:14px;width:parent.width - 80px;height:parent.height - 28px;padding:0px;spacing:4px;Text {text:root.text;color:AppColors.ink;font-size:13px;font-weight:AppColors.medium-weight;}Text {text:root.detail;color:AppColors.muted;font-size:11px;wrap:word-wrap;}}
     Image {visible:root.selected;x:parent.width - 28px;y:28px;width:16px;height:16px;source:@image-url("icons/check.svg");colorize:AppColors.accent;}
     forward-focus:keys;accessible-role:radio-button;accessible-label:root.text+" "+root.detail;accessible-checkable:true;accessible-checked:root.selected;accessible-action-default=>{if root.enabled{root.clicked();}}
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}if event.text==Key.UpArrow||event.text==Key.DownArrow{root.move();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled;clicked=>{keys.focus();root.clicked();}}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.clicked();return accept;}if event.text==Key.UpArrow||event.text==Key.DownArrow{AppColors.keyboard-focus=true;root.move();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled;clicked=>{AppColors.keyboard-focus=false;root.clicked();}}
 }

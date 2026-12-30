@@ -22,6 +22,75 @@ fn test_dir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::var_os("WCS_TEST_ROOT").expect("isolated test root")).unwrap()
 }
 
+#[tokio::test]
+async fn sandbox_defaults_and_missing_component_fail_closed() -> Result<()> {
+    use portcanvas_core::ai::{sandbox, Skills};
+    let mut old = serde_json::to_value(Config::default())?;
+    assert_eq!(old.as_object_mut().unwrap().remove("localKernelSandbox"), Some(json!(false)));
+    assert!(!serde_json::from_value::<Config>(old)?.local_kernel_sandbox);
+    let dir = test_dir();
+    let root = dir.path();
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(root.to_owned()), devices: None, references: vec![],
+    };
+    let policy = sandbox::Policy::new(Permission::Full, Some(root), std::iter::empty());
+    let req = ToolRequest::RunLocalCommand { command: "echo forbidden > marker".into(), cwd: None, timeout_seconds: None };
+    let result = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+        &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&policy)).await;
+    assert!(result.is_err() && !root.join("marker").exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn sandbox_import_execute_remove() -> Result<()> {
+    use portcanvas_core::ai::{sandbox, Skills};
+    let Some(exe) = std::env::var_os("WCS_TEST_SANDBOX") else { return Ok(()) };
+    let dir = test_dir();
+    let root = dir.path();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace)?;
+    // Python-created temporary parents can grant OWNER RIGHTS without a normal user ACE.
+    let user = std::env::var("USERNAME")?;
+    assert!(std::process::Command::new("icacls.exe").arg(&workspace)
+        .args(["/grant", &format!("{user}:(OI)(CI)F")]).output()?.status.success());
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    let d = &context.diagnostics;
+    sandbox::import(d, Path::new(&exe)).await?;
+    let bad = root.join("PortCanvasSandbox.exe");
+    fs::write(&bad, "invalid")?;
+    assert!(sandbox::import(d, &bad).await.is_err());
+    assert!(sandbox::imported(d));
+    let policy = sandbox::Policy::new(Permission::Full, Some(&workspace), std::iter::empty());
+    fs::write(root.join("keep"), "keep")?;
+    for (command, allowed) in [
+        ("Set-Content inside yes -ErrorAction Stop", true),
+        ("Set-Content ../outside no -ErrorAction Stop", false),
+        ("Remove-Item ../keep -ErrorAction Stop", false),
+        ("del ../keep", false),
+    ] {
+        let req = ToolRequest::RunLocalCommand {command: command.into(), cwd: None, timeout_seconds: None};
+        let result = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+            &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&policy)).await;
+        assert_eq!(result.is_ok(), allowed, "{command}: {result:?}");
+    }
+    assert!(workspace.join("inside").exists() && root.join("keep").exists() && !root.join("outside").exists());
+    // A rejected root must expose the helper's diagnostic without a raw JSON envelope.
+    let denied = sandbox::Policy::new(Permission::Full, Some(&std::env::temp_dir()), std::iter::empty());
+    let req = ToolRequest::RunLocalCommand { command: "echo forbidden > marker".into(), cwd: None, timeout_seconds: None };
+    let error = req.execute_local_with_sandbox(&context, &Skills::default(), Permission::Full, true,
+        &std::sync::Mutex::new(TurnFileTracker::default()), &CancellationToken::new(), Some(&denied)).await.unwrap_err().to_string();
+    assert!(error.contains("内核沙箱执行失败") && !error.contains("sandboxError"), "{error}");
+    assert!(!workspace.join("marker").exists());
+    sandbox::remove(d)?;
+    assert!(!sandbox::imported(d) && sandbox::find(d).is_err());
+    Ok(())
+}
+
 #[test]
 fn sessions_inherit_defaults_and_preserve_overrides() -> Result<()> {
     let dir = test_dir();
@@ -271,7 +340,7 @@ fn text_image_and_large_attachments() -> Result<()> {
         matches!(Attachment::from_file(&log, &diagnostics)?.body, AttachmentBody::Text {text} if text.contains("visible") && !text.contains("synthetic-test-value"))
     );
     let large = dir.path().join("large.txt");
-    let sample = "ordinary text sample\n".repeat(16_384) + "selected line\n";
+    let sample = "ordinary text sample\n".repeat(30_000) + "selected line\n";
     fs::write(&large, &sample)?;
     let attachment = Attachment::from_file(&large, &diagnostics)?;
     assert!(
@@ -280,7 +349,7 @@ fn text_image_and_large_attachments() -> Result<()> {
     );
     let read = ToolRequest::parse(
         "read_attachment",
-        json!({"attachment_id": attachment.id, "start_line": 16_385, "lines": 1}),
+        json!({"attachment_id": attachment.id, "start_line": 30_001, "lines": 1}),
     )?;
     let context = ToolContext {
         diagnostics,
@@ -314,23 +383,62 @@ async fn mock(
 }
 
 #[tokio::test]
+async fn runtime_context_is_current_and_present_for_every_protocol() -> Result<()> {
+    use portcanvas_core::ai::{RuntimeContext, RuntimeDevice};
+    let client = Client::new()?;
+    for protocol in [Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini] {
+        let (base, server) = mock("200 OK", completed_sse(protocol)).await?;
+        let mut channel = Channel::new(8);
+        channel.base_url = base;
+        channel.protocol = protocol;
+        channel.name = "test channel".into();
+        channel.model = "test-model".into();
+        let client = client.clone().with_runtime(RuntimeContext {
+            sandbox: Some(portcanvas_core::ai::sandbox::Policy::new(
+                Permission::Smart, Some(Path::new("/workspace")), std::iter::empty())),
+
+            workspace: Some(std::path::PathBuf::from("/workspace")),
+            permission: Permission::Smart,
+            skills: Vec::new(),
+            turn_instruction: None,
+            project_rules: None,
+            device: Some(RuntimeDevice {
+                name: "controller".into(),
+                address: "device.example:22".into(),
+                directory: Some("/home/robot".into()),
+            }),
+        });
+        client.stream_with_effort(&channel, &[], &[], &[], ReasoningEffort::Low,
+            &CancellationToken::new(), |_| {}).await?;
+        let (_, body) = server.await??;
+        let request = body.to_string();
+        for value in ["<runtime_context>", "local_kernel_sandbox", "workspace-write", "writableRoots", "test channel", "test-model", "reasoning_effort",
+                      "local_time", "Smart approval", "/workspace", "/home/robot", "device.example:22"] {
+            assert!(request.contains(value), "{protocol:?} missing {value}");
+        }
+        assert!(!request.contains("direct the user to the Files page"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()> {
     use portcanvas_core::ai::Usage;
     let client = Client::new()?;
     for (protocol, sse, expected) in [
         (Protocol::OpenAi,
-            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":197}}\n\n", "data: [DONE]\n\n"),
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":197}}\n\n", "data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n"),
             (200, 10, 197)),
         (Protocol::OpenAi,
-            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n", "data: [DONE]\n\n"),
+            concat!("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n", "data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n"),
             (200, 10, 0)),
         (Protocol::Anthropic,
             concat!("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":180,\"cache_creation_input_tokens\":10,\"output_tokens\":1}}}\n\n",
-                    "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"fixture\"}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n",
                     "data: {\"type\":\"message_stop\"}\n\n"),
             (200, 17, 180)),
         (Protocol::Gemini,
-            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":180}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":180}}\n\n",
             (200, 15, 180)),
     ] {
         let (base, task) = mock("200 OK", vec![sse.as_bytes().to_vec()]).await?;
@@ -342,7 +450,7 @@ async fn usage_events_measure_tokens_and_cache_for_each_protocol() -> Result<()>
         let response = client.stream(&channel, &[], &[], &[], &CancellationToken::new(), |event| events.push(event)).await?;
         let expected = Usage { prompt_tokens: Some(expected.0), completion_tokens: Some(expected.1), cached_tokens: Some(expected.2) };
         assert_eq!(response.usage, expected);
-        assert_eq!(events.last(), Some(&ChatEvent::Usage(expected)));
+        assert_eq!(events.iter().rfind(|event| matches!(event, ChatEvent::Usage(_))), Some(&ChatEvent::Usage(expected)));
         let (_, request) = task.await??;
         if protocol == Protocol::OpenAi {
             assert_eq!(request["stream_options"]["include_usage"], true);
@@ -364,7 +472,7 @@ async fn incompatible_endpoint_retries_once_without_stream_options() -> Result<(
             vec![br#"{"error":"unknown field stream_options"}"#.to_vec()],
         )
         .await?;
-        let (_, second) = serve(&listen, "200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        let (_, second) = serve(&listen, "200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
         Ok::<_, anyhow::Error>((first, second))
     });
     let client = Client::new()?;
@@ -483,23 +591,16 @@ fn context_window_recognizes_model_families_then_provider_defaults() {
 }
 
 #[test]
-fn web_tools_are_configurable_and_require_approval_in_ask_all() -> Result<()> {
+fn web_tools_ignore_legacy_off_toggle_and_require_approval_in_ask_all() -> Result<()> {
     let dir = test_dir();
     let store = Store::new(dir.path());
-    assert!(store.config()?.web_search_enabled);
-    let config: Config = serde_json::from_value(json!({"channels": []}))?;
-    assert!(config.web_search_enabled);
-    store.save_config(&Config {
-        web_search_enabled: false,
-        ..config
-    })?;
-    let saved = store.config()?;
-    assert!(!saved.web_search_enabled);
-    let disabled = ToolSpec::available(false, false, false, false, saved.web_search_enabled);
-    assert!(!disabled
-        .iter()
-        .any(|spec| matches!(spec.name, "web_search" | "fetch_webpage")));
-    let enabled = ToolSpec::available(false, false, false, false, true);
+    let legacy: Config = serde_json::from_value(json!({"webSearchEnabled": false}))?;
+    store.save_config(&legacy)?;
+    assert_eq!(store.config()?.default_permission, Permission::Smart);
+    let enabled = ToolSpec::available(false, false, false, false);
+    for name in ["web_search", "fetch_webpage"] {
+        assert!(enabled.iter().any(|spec| spec.name == name));
+    }
     for (name, arguments) in [
         (
             "web_search",
@@ -535,14 +636,14 @@ async fn web_tools_cannot_read_private_targets_or_execute_unapproved_requests() 
 }
 
 #[tokio::test]
-async fn web_instructions_and_tools_only_reach_the_model_when_enabled() -> Result<()> {
+async fn web_instructions_follow_the_toolset_in_each_request() -> Result<()> {
     let client = Client::new()?;
     for enabled in [false, true] {
-        let (base, task) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+        let (base, task) = mock("200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
         let mut channel = Channel::new(8);
         channel.base_url = base;
         channel.model = "sample".into();
-        let specs = ToolSpec::available(false, false, false, false, enabled);
+        let specs = if enabled { ToolSpec::available(false, false, false, false) } else { Vec::new() };
         client
             .stream(
                 &channel,
@@ -560,8 +661,8 @@ async fn web_instructions_and_tools_only_reach_the_model_when_enabled() -> Resul
             assert_eq!(
                 request["tools"]
                     .as_array()
-                    .unwrap()
-                    .iter()
+                    .into_iter()
+                    .flatten()
                     .any(|tool| tool["function"]["name"] == name),
                 enabled
             );
@@ -685,7 +786,7 @@ async fn streamed_text_reasoning_and_tool_calls_across_protocols() -> Result<()>
                 &channel,
                 &history,
                 &[],
-                &ToolSpec::available(false, false, false, false, false),
+                &ToolSpec::available(false, false, false, false),
                 &CancellationToken::new(),
                 |event| events.push(event),
             )
@@ -771,7 +872,7 @@ async fn compatible_text_turns_and_empty_tool_arguments_round_trip() -> Result<(
         },
     ];
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::available(false, true, false, false, false);
+    let specs = ToolSpec::available(false, true, false, false);
     let response = client
         .stream(&channel, &history, &[], &specs, &cancel, |_| {})
         .await?;
@@ -789,7 +890,7 @@ async fn compatible_text_turns_and_empty_tool_arguments_round_trip() -> Result<(
         failed: false,
     }];
     let exchange = [Exchange { response, results }];
-    let (base, second) = mock("200 OK", vec![b"data: [DONE]\n\n".to_vec()]).await?;
+    let (base, second) = mock("200 OK", vec![b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec()]).await?;
     channel.base_url = base;
     client
         .stream(&channel, &history, &exchange, &specs, &cancel, |_| {})
@@ -911,9 +1012,9 @@ fn effort_and_assistant_metadata_default_for_old_json_and_persist() -> Result<()
 
 fn completed_sse(protocol: Protocol) -> Vec<Vec<u8>> {
     vec![match protocol {
-        Protocol::OpenAi => b"data: [DONE]\n\n".to_vec(),
-        Protocol::Anthropic => b"data: {\"type\":\"message_stop\"}\n\n".to_vec(),
-        Protocol::Gemini => b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n".to_vec(),
+        Protocol::OpenAi => b"data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\ndata: [DONE]\n\n".to_vec(),
+        Protocol::Anthropic => b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"fixture\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n".to_vec(),
+        Protocol::Gemini => b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture\"}]},\"finishReason\":\"STOP\"}]}\n\n".to_vec(),
     }]
 }
 
@@ -1279,7 +1380,7 @@ async fn mock_agent_repairs_two_real_workspace_files_and_undo_restores_them() ->
     }];
     let client = Client::new()?;
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::available(true, false, false, false, false);
+    let specs = ToolSpec::available(true, false, false, false);
     let mut tracker = TurnFileTracker::default();
     let mut exchanges = Vec::new();
     for _ in 0..steps {
@@ -1528,9 +1629,9 @@ impl WorkbenchBridge for MockWorkbench {
 
 #[tokio::test]
 async fn workbench_schemas_dispatch_all_seven_components_through_the_approval_gate() -> Result<()> {
-    let all = ToolSpec::with_workbench(true, true, true, false, false, true);
-    let connected_only = ToolSpec::with_workbench(false, true, false, false, false, false);
-    let offline = ToolSpec::with_workbench(false, false, false, false, false, false);
+    let all = ToolSpec::with_workbench(true, true, true, false, true);
+    let connected_only = ToolSpec::with_workbench(false, true, false, false, false);
+    let offline = ToolSpec::with_workbench(false, false, false, false, false);
     assert_eq!(all.iter().filter(|spec| spec.name == "list_remote_files").count(), 1);
     for name in ["list_remote_files", "read_remote_file", "search_remote_file", "preview_remote_edit"] {
         assert!(connected_only.iter().any(|spec| spec.name == name), "{name} should be available once connected");
@@ -1672,7 +1773,7 @@ async fn automatic_tool_frame_round_trips_in_all_protocols_and_retries_as_text()
     let bridge = MockWorkbench::default();
     let client = Client::new()?;
     let cancel = CancellationToken::new();
-    let specs = ToolSpec::with_workbench(false, true, false, false, false, true);
+    let specs = ToolSpec::with_workbench(false, true, false, false, true);
     for protocol in [Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini] {
         let name = "capture_desktop_frame";
         let tool = match protocol {
@@ -2156,5 +2257,135 @@ async fn declarative_plugin_actions_dispatch_enabled_and_reject_disabled_or_unde
     assert_eq!(recorded[0].0, "enabled-demo");
     assert_eq!(recorded[0].1, "start_job");
     assert_eq!(recorded[0].2.as_ref().unwrap()["gain"], json!(75));
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_only_approval_scope_and_audit_do_not_expand_permissions() -> Result<()> {
+    use portcanvas_core::ai::{ApprovalAudit, SessionGrant, Skills, TurnFileTracker};
+    let fixture = test_dir();
+    let root = fixture.path();
+    let workspace = root.join("workspace");
+    let external = root.join("external");
+    fs::create_dir_all(workspace.join("match_program"))?;
+    fs::create_dir_all(&external)?;
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    fs::write(workspace.join("input.txt"), "fixture")?;
+    let write = ToolRequest::parse("write_local_file", json!({
+        "path": external.join("child/result.txt"), "content": "new",
+        "justification": "User requested a result file"
+    }))?;
+    assert_eq!(write.approval(Permission::ReadOnly), Approval::Denied);
+    let cancel = CancellationToken::new();
+    let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+    assert!(write.execute_local(&context, &Skills::default(), Permission::ReadOnly, true, &tracker, &cancel).await.is_err());
+    assert!(!external.join("child").exists());
+    let scope = write.approval_scope(&context)?.unwrap();
+    let base = SessionGrant::Directory(fs::canonicalize(&external)?);
+    assert!(base.covers(&scope));
+    assert!(!base.covers(&SessionGrant::Directory(root.join("external-sibling"))));
+    let command = |command: &str| ToolRequest::RunLocalCommand {
+        command: command.into(), cwd: None, timeout_seconds: None,
+    };
+    let trusted_command = command("cp input.txt result.txt").approval_scope(&context)?.unwrap();
+    let next_command = command("cp input.txt output.txt").approval_scope(&context)?.unwrap();
+    assert!(trusted_command.covers(&next_command));
+    let different = command("copy input.txt other.txt").approval_scope(&context)?.unwrap();
+    assert!(!trusted_command.covers(&different));
+    assert!(command("cp input.txt output.txt; rm input.txt").approval_scope(&context)?.is_none());
+    let local_delete = ToolRequest::DeleteLocalFile { path: "input.txt".into() };
+    assert!(local_delete.requires_single_approval_with_context(&context, None));
+    assert!(local_delete.approval_scope(&context)?.is_none());
+    let hard = ToolRequest::WriteLocalFile { path: "match_program/program.py".into(), content: "x".into() };
+    assert!(hard.requires_single_approval_with_context(&context, None));
+    assert!(hard.approval_scope(&context)?.is_none());
+    assert!(!hard.auto_review_candidate(&context, None));
+    assert!(write.auto_review_candidate(&context, None));
+    assert!(command("cargo test --quiet").auto_review_candidate(&context, None));
+    assert!(!command("rm -rf build").auto_review_candidate(&context, None));
+    assert!(!local_delete.auto_review_candidate(&context, None));
+    let ordinary_read = ToolRequest::ReadWorkspaceFile { path: "input.txt".into(), start_line:None, lines:None, line_numbers:false };
+    assert_eq!(context.execute(&ordinary_read, Permission::ReadOnly, false)?, "fixture");
+    let remote_write = ToolRequest::WriteRemoteFile { path: "/home/demo/input.txt".into(), content: "new".into() };
+    assert!(remote_write.execute_workbench(&MockWorkbench::default(), Permission::ReadOnly, true, &cancel).await.is_err());
+
+    let store = Store::new(root);
+    let session = Session::new(&Config::default());
+    let ticket = uuid::Uuid::new_v4();
+    for decision in ["asked", "allowed-once"] {
+        store.record_approval(session.id, &ApprovalAudit { at: chrono::Utc::now(), request_id: ticket,
+            tool: "write_local_file", permission: Permission::Smart, decision })?;
+    }
+    let audit = fs::read_to_string(root.join("ai/approval-audit").join(format!("{}.jsonl",session.id)))?;
+    let events: Vec<Value> = audit.lines().map(serde_json::from_str).collect::<Result<_,_>>()?;
+    assert_eq!(events[0]["requestId"], json!(ticket));
+    assert_eq!(events[0]["decision"], "asked");
+    assert_eq!(events[1]["decision"], "allowed-once");
+    assert_eq!(serde_json::from_str::<Permission>("\"smart\"")?, Permission::Smart);
+    assert_eq!(serde_json::from_str::<Permission>("\"ask_all\"")?, Permission::AskAll);
+    assert_eq!(serde_json::from_str::<Permission>("\"full\"")?, Permission::Full);
+    assert_eq!(serde_json::from_str::<Permission>("\"read_only\"")?, Permission::ReadOnly);
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_tools_reject_git_configuration_hooks_and_escaped_paths() -> Result<()> {
+    use portcanvas_core::ai::{Skills, TurnFileTracker};
+    let dir = test_dir();
+    let root = dir.path();
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join(".git/hooks"))?;
+    fs::write(workspace.join(".git/config"), "git metadata")?;
+    let content = "change";
+    let env = workspace.join(".env.testing-fixture");
+    fs::write(&env, "PATH=ignored")?;
+    let outside = root.join("outside.txt");
+    fs::write(&outside, "keep")?;
+    let context = ToolContext {
+        diagnostics: Diagnostics::new(root.join("install"), root.join("data"), root.join("plugins"), root.join("logs")),
+        workspace: Some(workspace.clone()), devices: None, references: vec![],
+    };
+    let tracker = std::sync::Mutex::new(TurnFileTracker::default());
+    let cancel = CancellationToken::new();
+    let skills = Skills::default();
+    let mut paths: Vec<std::path::PathBuf> = vec![".git/config".into(), ".git/hooks/pre-commit".into(),
+        ".GIT/HOOKS/new-hook".into(), ".env.testing-fixture".into(), "../outside.txt".into()];
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root, workspace.join("link-out"))?;
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(root, workspace.join("link-out"));
+    if fs::symlink_metadata(workspace.join("link-out")).is_ok() {
+        paths.push("link-out/outside.txt".into());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::{ffi::OsString, path::PathBuf};
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<_> = env.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = [0u16; 32768];
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        if len > 0 && len < short.len() {
+            let alias = PathBuf::from(OsString::from_wide(&short[..len]));
+            if alias.file_name() != env.file_name() {
+                paths.push(PathBuf::from(alias.file_name().unwrap()));
+            }
+        }
+    }
+
+    for path in paths {
+        let write = ToolRequest::WriteWorkspaceFile { path: path.clone(), content: content.into() };
+        assert!(context.execute(&write, Permission::Full, true).is_err(), "workspace: {path:?}");
+        let edit = ToolRequest::EditWorkspaceFile { path: path.clone(), old: "git metadata".into(), new: content.into() };
+        assert!(context.execute(&edit, Permission::Full, true).is_err(), "workspace edit: {path:?}");
+        let write = ToolRequest::WriteLocalFile { path: workspace.join(&path), content: content.into() };
+        assert!(write.execute_local(&context, &skills, Permission::Full, true, &tracker, &cancel).await.is_err(), "local: {path:?}");
+    }
+    assert_eq!(fs::read_to_string(workspace.join(".git/config"))?, "git metadata");
+    assert_eq!(fs::read_to_string(outside)?, "keep");
     Ok(())
 }

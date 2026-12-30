@@ -1214,9 +1214,12 @@ impl Controller {
         if ui.get_terminal_cursor_visible() != cursor_visible {
             ui.set_terminal_cursor_visible(cursor_visible);
         }
-        let (history, _) = s.current().map(|p| p.terminal.scrollback()).unwrap_or_default();
+        let (history, offset) = s.current().map(|p| p.terminal.scrollback()).unwrap_or_default();
         if ui.get_terminal_history_lines() != history as i32 {
             ui.set_terminal_history_lines(history as i32);
+        }
+        if ui.get_terminal_history_offset() != offset as i32 {
+            ui.set_terminal_history_offset(offset as i32);
         }
     }
     fn schedule_grid_render(&self) {

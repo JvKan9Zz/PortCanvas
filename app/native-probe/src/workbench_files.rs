@@ -6,7 +6,10 @@ use portcanvas_core::{
     files::{Confirmation, Side},
     services::Services,
 };
-use portcanvas_native_probe::file_browser::{bytes, hit_row, selected_file_path, Panel};
+use portcanvas_native_probe::{
+    debug_log,
+    file_browser::{bytes, hit_row, selected_file_path, Panel},
+};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
@@ -37,6 +40,7 @@ pub struct Controller {
     jobs: Arc<Mutex<Vec<JoinHandle<()>>>>,
     panels: RefCell<[Panel; 2]>,
     models: [Rc<VecModel<FileRow>>; 2],
+    force_reset: [Cell<bool>; 2],
     generation: Cell<u64>,
     operation: Cell<u64>,
     mutating: Cell<bool>,
@@ -74,6 +78,7 @@ impl Controller {
             jobs,
             panels: RefCell::new(Default::default()),
             models: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
+            force_reset: [Cell::new(false), Cell::new(false)],
             generation: Cell::new(u64::MAX),
             operation: Cell::new(0),
             mutating: Cell::new(false),
@@ -131,12 +136,21 @@ impl Controller {
                 };
                 let mut panels = c.panels.borrow_mut();
                 let panel = &mut panels[index];
-                if panel.receive(ticket, result) && panel.error.is_empty() {
-                    if let Some(ui) = c.ui.upgrade() {
-                        if index == 0 {
-                            ui.set_file_local_path(panel.path.clone().into());
+                if panel.receive(ticket, result) {
+                    if index == 1 {
+                        if panel.error.is_empty() {
+                            debug_log::info("files", &format!("list remote ticket={ticket} path={} entries={}", panel.path, panel.entries.len()));
                         } else {
-                            ui.set_file_remote_path(panel.path.clone().into());
+                            debug_log::warn("files", &format!("list remote failed ticket={ticket} path={} err={}", panel.path, panel.error));
+                        }
+                    }
+                    if panel.error.is_empty() {
+                        if let Some(ui) = c.ui.upgrade() {
+                            if index == 0 {
+                                ui.set_file_local_path(panel.path.clone().into());
+                            } else {
+                                ui.set_file_remote_path(panel.path.clone().into());
+                            }
                         }
                     }
                 }
@@ -200,6 +214,17 @@ impl Controller {
                     && !c.cancel.borrow().is_cancelled()
                     && ui.get_dialog_kind() == 0;
                 if !accepted {
+                    debug_log::warn(
+                        "files",
+                        &format!(
+                            "confirm rejected epoch={epoch} deleting={deleting} cur_epoch={} gen_match={} mutating={} canceled={} dialog_kind={}",
+                            c.operation.get(),
+                            generation.parse::<u64>().ok() == Some(c.services.devices.generation()),
+                            c.mutating.get(),
+                            c.cancel.borrow().is_cancelled(),
+                            ui.get_dialog_kind(),
+                        ),
+                    );
                     c.respond_for(epoch, false);
                     return;
                 }
@@ -236,6 +261,16 @@ impl Controller {
                 if epoch.parse::<u64>().ok() != Some(c.operation.get()) {
                     return;
                 }
+                let state = c.services.files.snapshot();
+                let phase = state["phase"].as_str().unwrap_or("");
+                let op = state["operation"].as_str().unwrap_or("");
+                let done = state["completed"].as_u64().unwrap_or(0);
+                let total = state["totalFiles"].as_u64().unwrap_or(0);
+                if !error.is_empty() || phase == "failed" {
+                    debug_log::warn("files", &format!("finished epoch={epoch} op={op} phase={phase} done={done}/{total} err={error}"));
+                } else {
+                    debug_log::info("files", &format!("finished epoch={epoch} op={op} phase={phase} done={done}/{total} msg={}", state["message"].as_str().unwrap_or("")));
+                }
                 c.mutating.set(false);
                 c.respond(false);
                 if let Some(ui) = c.ui.upgrade() {
@@ -245,13 +280,12 @@ impl Controller {
                     if ui.get_dialog_kind() == 15 && error.is_empty() {
                         ui.set_dialog_kind(0);
                     }
-                    if !error.is_empty() {
-                        ui.set_file_error(text(&error, ui.get_english()).into());
-                    }
+                    ui.set_file_error(text(&error, ui.get_english()).into());
                 }
-                for p in c.panels.borrow_mut().iter_mut() {
+                for (i, p) in c.panels.borrow_mut().iter_mut().enumerate() {
                     p.loaded = false;
                     p.error.clear();
+                    c.force_reset[i].set(true);
                 }
                 c.sync();
             }
@@ -380,15 +414,23 @@ impl Controller {
                 ui.set_dialog_message(self.panels.borrow()[index].path.clone().into());
                 ui.set_dialog_kind(15);
             }
-            "go" => self.load(
-                index,
-                if index == 0 {
-                    ui.get_file_local_path().into()
-                } else {
-                    ui.get_file_remote_path().into()
-                },
-            ),
+            "go" => {
+                ui.set_file_error("".into());
+                self.load(
+                    index,
+                    if index == 0 {
+                        ui.get_file_local_path().into()
+                    } else {
+                        ui.get_file_remote_path().into()
+                    },
+                );
+            }
             "refresh" | "up" | "home" => {
+                ui.set_file_error("".into());
+                if action == "refresh" && index == 1 {
+                    self.force_reset[1].set(true);
+                    debug_log::info("files", "manual refresh remote");
+                }
                 let path = {
                     let p = &self.panels.borrow()[index];
                     match action {
@@ -514,11 +556,27 @@ impl Controller {
             })
         });
         let action = action.to_owned();
+        if action == "delete" || action == "mkdir" {
+            let names_log: Vec<&str> = options["names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            debug_log::info("files", &format!("start epoch={epoch} action={action} side={index} dir={directory} count={} names={names_log:?}", names_log.len()));
+        } else {
+            let count = options["names"].as_array().map(Vec::len).unwrap_or(0) + options["localItems"].as_array().map(Vec::len).unwrap_or(0);
+            debug_log::info("files", &format!("start epoch={epoch} action={action} count={count}"));
+        }
         self.spawn(async move{
             let result=async{anyhow::ensure!(!cancel.is_cancelled(),"操作已取消。");if action=="mkdir"{let path=services.files.mkdir_for_generation(side(index),directory,name,Some(generation)).await?;Ok(json!({"path":path}))}
                 else if deleting{services.files.remove_remote(serde_json::from_value(json!({"parent":directory,"names":options["names"],"generation":generation}))?,confirm).await}
                 else{services.files.transfer(serde_json::from_value(options)?,confirm).await}}.await;
-            let error=result.err().map(|e:anyhow::Error|e.to_string()).unwrap_or_default();let _=weak.upgrade_in_event_loop(move|ui|{if action=="mkdir"&&error.is_empty(){if index==0{ui.set_file_local_folder("".into());}else{ui.set_file_remote_folder("".into());}}ui.invoke_files_finished(epoch.to_string().into(),error.into());});
+            let error = match result {
+                Err(e) => e.to_string(),
+                Ok(ref snapshot) if snapshot["phase"] == "failed" => snapshot["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("文件操作失败。")
+                    .to_owned(),
+                Ok(_) => String::new(),
+            };
+            let _=weak.upgrade_in_event_loop(move|ui|{if action=="mkdir"&&error.is_empty(){if index==0{ui.set_file_local_folder("".into());}else{ui.set_file_remote_folder("".into());}}ui.invoke_files_finished(epoch.to_string().into(),error.into());});
         });
     }
     pub fn respond(&self, accepted: bool) {
@@ -534,6 +592,7 @@ impl Controller {
             }
         };
         if let Some((_, sender)) = target {
+            debug_log::info("files", &format!("confirm response epoch={epoch} accepted={accepted}"));
             let _ = sender.send(accepted);
         }
     }
@@ -580,7 +639,8 @@ impl Controller {
                 })
                 .collect::<Vec<_>>();
             let model = &self.models[index];
-            if model.row_count() != rows.len() {
+            let reset = !p.loading && p.loaded && self.force_reset[index].replace(false);
+            if reset || model.row_count() != rows.len() {
                 model.set_vec(rows);
             } else {
                 for (n, row) in rows.into_iter().enumerate() {
@@ -616,8 +676,9 @@ impl Controller {
         }
         let phase = state["phase"].as_str().unwrap_or("idle");
         let message = state["message"].as_str().unwrap_or_default();
+        let failed_banner = phase == "failed" && !ui.get_file_error().is_empty();
         ui.set_file_status(
-            if phase == "idle" {
+            if phase == "idle" || failed_banner {
                 String::new()
             } else {
                 text(message, english)

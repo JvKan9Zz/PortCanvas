@@ -17,6 +17,37 @@ mod workbench_ui;
 mod workbench_ai;
 #[cfg(windows)]
 mod windows_chrome;
+#[cfg(all(test, windows))]
+pub(crate) fn run_on_slint_test_thread<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> R {
+    use std::sync::{mpsc, OnceLock};
+    type Job = Box<dyn FnOnce() + Send>;
+    static SENDER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let tx = SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("slint-test-ui".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("spawn slint test ui thread");
+        tx
+    });
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    tx.send(Box::new(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = done_tx.send(res);
+    }))
+    .expect("send job to slint test ui thread");
+    match done_rx.recv().expect("receive slint test ui result") {
+        Ok(val) => val,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 fn main() {
     #[cfg(target_os="macos")]
     match portcanvas_native_probe::macos_update::dispatch_helper() {

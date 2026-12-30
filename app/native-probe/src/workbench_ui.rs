@@ -5,6 +5,7 @@ slint::slint! {
     import {SelectPopup,SelectPopupHost} from "select_popup.slint";
     import {ContextMenu,ContextMenuHost} from "context_menu.slint";
     import {ToolHint,ToolHintHost} from "tool_hint.slint";
+    import {SlimScrollView} from "slim_scrollbar.slint";
     import {ScrollView,ListView,TextEdit,VerticalBox,HorizontalBox,Palette,AboutSlint} from "std-widgets.slint";
     import {FormInput as LineEdit} from "form_input.slint";
     import {TerminalView,TerminalRenameBody,TerminalCell,TerminalTab,CompletionRow} from "terminal_view.slint";
@@ -17,10 +18,11 @@ slint::slint! {
     import {BackgroundSettings,BackgroundCropView} from "background_view.slint";
     import {DeclarativeView,DeclBlock,DeclControl,DeclButton,DeclKpi,DeclTask,DeclTaskAction} from "declarative_view.slint";
     import {MonitorView,MonitorKpi,CoreRow,StorageRow,NetRow,FactRow} from "monitor_view.slint";
-    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem} from "ai_view.slint";
+    import {AiView,AiConfigModalBody,AiDeleteConfirmBody,AiRenameSessionBody,AiDiffModalBody,AiModelSwitchConfirmBody,AiSessionItem,AiChannelTab,AiAttachmentItem,AiQueuedItem,AiFeedItem,AiFeedCard,AiFileChangeItem,AiDiffLineItem,AiFetchedModelItem,AiSkillRow} from "ai_view.slint";
     import {PluginsView,PluginCard} from "plugins_view.slint";
     import {FilesView,FileRow,FileArea} from "files_view.slint";
     import {ActionButton,ActionButton as Button,AppColors} from "action_button.slint";
+    import {CapsuleMetrics} from "capsule_metrics.slint";
     import {MaterialPanel,NavButton,DeviceListItem,ConnectionBadge,WindowControls,WindowDragRegion} from "workbench_chrome.slint";
     export struct ChromeLayout {nav:float,drawer:float,drawer-x:float,settings-y:float,settings-opacity:float,settings-tab:float,page:float,dialog-y:float,dialog-opacity:float,advanced:float,connection-height:float,busy-phase:float,busy-wave:float,busy:float,select-phase:float,select-y:float,select-height:float}
     export struct MaterialRect {x:float,y:float,width:float,height:float,radius:float}
@@ -38,10 +40,14 @@ slint::slint! {
         changed quick-open=>{if root.quick-open{quick-view.focus-first();}else{main-focus.focus();}}
         changed quick-phase=>{if root.quick-phase==0&&!root.quick-open{main-focus.focus();}}
         in property <int> terminal-history-lines;
+        in property <int> terminal-history-offset;
         in property <string> app-version;
         title:"PortCanvas · v"+root.app-version;
         icon:@image-url("../assets/portcanvas.png");
         preferred-width:1200px;preferred-height:820px;min-width:1000px;min-height:700px;
+        callback bg-window-resized();
+        changed width=>{root.bg-window-resized();}
+        changed height=>{root.bg-window-resized();}
         default-font-family:root.native-macos?root.macos-font-family:root.windows-font-family;default-font-size:14px;
         in property <string> macos-font-family:"PingFang SC";changed macos-font-family=>{AppColors.macos-cjk-font=root.macos-font-family;}
         in property <string> windows-font-family:"";changed windows-font-family=>{AppColors.windows-ui-font=root.windows-font-family;}
@@ -139,23 +145,34 @@ slint::slint! {
         property <color> ai-effective-bg:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:#eef3fb;
         property <float> ai-panel-alpha:root.material-solid?1.0:(AppColors.dark?0.24:0.22)+(AppColors.dark?0.76:0.78)*root.ai-glass-opacity;
         property <color> ai-fade-color:AppColors.surface.mix(root.ai-effective-bg,root.ai-panel-alpha);
-        out property <bool> secondary-overlay-open:root.settings-open||root.quick-open||root.painted-dialog!=0||root.ai-config-visible||root.ai-delete-visible||root.ai-rename-visible||root.terminal-rename-visible||root.ai-diff-visible||root.ai-switch-model-visible||root.ai-high-risk-visible;
+        property <int> secondary-overlay-mask:
+            (root.settings-open ? 1 : 0)
+            + (root.quick-open ? 2 : 0)
+            + (root.painted-dialog != 0 ? 4 : 0)
+            + (root.ai-config-visible ? 8 : 0)
+            + (root.ai-delete-visible ? 16 : 0)
+            + (root.ai-rename-visible ? 32 : 0)
+            + (root.terminal-rename-visible ? 64 : 0)
+            + (root.ai-diff-visible ? 128 : 0)
+            + (root.ai-switch-model-visible ? 256 : 0)
+            + (root.ai-high-risk-visible ? 512 : 0);
+        out property <bool> secondary-overlay-open:root.secondary-overlay-mask!=0;
         out property <bool> context-menu-open:ContextMenu.opened;
         out property <bool> select-popup-open:SelectPopup.opened;
         out property <bool> context-menu-dark-backdrop:ContextMenu.opened&&ContextMenu.dark-backdrop;
         function sync-adaptive-surface(){AppColors.adaptive-surface-dark=root.painted-dialog!=0&&root.painted-dialog!=14?root.dialog-on-dark:root.secondary-overlay-open?root.settings-on-dark:root.work-on-dark;}
-        changed secondary-overlay-open=>{root.sync-adaptive-surface();}
+        changed secondary-overlay-mask=>{if root.secondary-overlay-mask!=0{SelectPopup.opened=false;ContextMenu.opened=false;}root.sync-adaptive-surface();}
         changed painted-dialog=>{root.sync-adaptive-surface();}
-        out property <bool> blur-workbench:!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
+        out property <bool> blur-workbench:root.inline-glass&&!AppColors.macos&&!root.material-solid&&!root.native-hidden&&(root.settings-open||root.settings-progress>0||root.quick-open||(root.painted-dialog!=0&&root.painted-dialog!=14)||root.ai-config-visible||root.ai-config-progress>0||root.ai-delete-visible||root.ai-delete-progress>0||root.ai-rename-visible||root.ai-rename-progress>0||root.terminal-rename-visible||root.terminal-rename-progress>0||root.ai-diff-visible||root.ai-diff-progress>0||root.ai-switch-model-visible||root.ai-switch-model-progress>0||root.ai-high-risk-visible);
         animate settings-progress {duration:AppColors.motion&&root.settings-open?200ms:0ms;easing:cubic-bezier(0.16,1,0.3,1);}
         changed settings-progress=>{if root.settings-progress==0&&!root.settings-open{settings-entry.focus();}}
         property <bool> settings-entering:false;
         property <float> settings-content-phase:root.settings-entering&&AppColors.motion?0:1;
         animate settings-content-phase {duration:root.settings-entering||!AppColors.motion?0ms:220ms;easing:cubic-bezier(0.16,1,0.3,1);}
         Timer {interval:AppColors.motion?16ms:1ms;running:root.settings-entering;triggered=>{root.settings-entering=false;}}
-        changed settings-section=>{root.settings-entering=true;root.settings-tab-synced(root.settings-section);if root.settings-section==1&&root.settings-open{root.refresh-logs();}}
+        changed settings-section=>{root.settings-entering=true;root.settings-tab-synced(root.settings-section);if root.settings-section==1&&root.settings-open{root.refresh-logs();}if root.settings-section==2&&root.settings-open{root.ai-refresh-skills();}}
         in property <string> log-usage;in property <bool> log-usage-known:false;
-        changed settings-open=>{root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
+        changed settings-open=>{root.bg-sync();root.material-controls();root.terminal-cancel-completion();if root.settings-open&&root.settings-section==1{root.refresh-logs();}if root.settings-open&&root.settings-section==2{root.ai-refresh-skills();}if root.settings-open{if root.settings-section==1{settings-storage.focus();}else if root.settings-section==2{settings-skills.focus();}else if root.settings-section==3{settings-about.focus();}else{settings-general.focus();}}else{settings-entry.focus();}}
         in-out property <bool> connection-details-open:false;
         changed busy=>{if root.busy{root.connection-details-open=true;}}
         in-out property <string> display:":0";
@@ -228,6 +245,25 @@ slint::slint! {
         in property <bool> ai-configured:false;
         in-out property <bool> ai-sidebar-open:true;
         in-out property <bool> ai-config-open:false;
+        in property <[AiSkillRow]> ai-skill-dirs;
+        in-out property <bool> ai-auto-review;
+        callback ai-set-auto-review(bool);
+        in property <bool> sandbox-ready;
+        in property <bool> sandbox-supported;
+        in property <bool> sandbox-imported;
+        in property <bool> sandbox-busy;
+        in-out property <bool> sandbox-enabled;
+        in property <string> sandbox-path;
+        in property <string> sandbox-status;
+        callback set-sandbox(bool);
+        callback import-sandbox();
+        callback remove-sandbox();
+        callback refresh-sandbox();
+        in property <[AiSkillRow]> ai-skill-rows;
+        in property <int> ai-skill-count;
+        callback ai-refresh-skills();
+        callback ai-add-skill-directory();
+        callback ai-skill-action(string,int,bool);
         in property <bool> ai-streaming:false;
         in property <bool> ai-fetching-models:false;
         in property <string> ai-status;
@@ -261,8 +297,7 @@ slint::slint! {
         in property <[string]> ai-model-options;
         in-out property <int> ai-model-option-index:0;
         in-out property <int> ai-reasoning-effort:1;
-        in-out property <int> ai-permission-mode:1;
-        in-out property <bool> ai-web-search-enabled:true;
+        in-out property <int> ai-permission-mode:2;
         in property <[AiAttachmentItem]> ai-attachments;
         in property <[AiQueuedItem]> ai-queued-messages;
         in property <[AiFeedItem]> ai-feed;
@@ -297,12 +332,15 @@ slint::slint! {
         callback ai-frame-preview(string,string)->image;
         callback ai-toggle-pin-session(string);callback ai-refresh-session-times();
         callback ai-pick-session-workspace();callback ai-open-session-workspace();callback ai-reset-session-workspace();
-        callback ai-select-model-option(int);callback ai-confirm-model-switch(int);callback ai-set-reasoning-effort(int);callback ai-set-permission-mode(int);callback ai-set-web-search(bool);
+        callback ai-select-model-option(int);callback ai-confirm-model-switch(int);callback ai-set-reasoning-effort(int);callback ai-set-permission-mode(int);callback ai-respond-permission-mode(bool);
         callback ai-open-diff(string,string);callback ai-select-diff-file(string);callback ai-revert-turn(string);
-        callback ai-attach-files();callback ai-remove-attachment(string);
+        callback ai-attach-files();callback ai-attach-folder();
+        callback ai-slash-suggestions(string,bool)->[string];
+        pure callback ai-slash-name(string)->string;
+        in-out property <int> ai-composer-focus-ticket;callback ai-remove-attachment(string);
         callback ai-send();callback ai-send-quick-prompt(string);callback ai-stop();
         callback ai-steer-queued(string);callback ai-edit-queued(string);callback ai-delete-queued(string);
-        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,bool);callback ai-stop-terminal-command();callback ai-compact();
+        callback ai-toggle-item(string);callback ai-copy-text(string);callback ai-resend-message(string,string) -> bool;callback ai-respond-approval(string,int);callback ai-stop-terminal-command();callback ai-compact();
         pure callback ai-step-turn(int,int)->int;
         ai-step-turn(cur,dir)=>{return -1;}
         in-out property <bool> ai-session-menu-open:false;
@@ -552,7 +590,8 @@ slint::slint! {
                 else if root.settings-open{
                     if previous==14{root.color-focus-ticket+=1;}
                     else if root.settings-section==1{settings-storage.focus();}
-                    else if root.settings-section==2{settings-about.focus();}
+                    else if root.settings-section==2{settings-skills.focus();}
+                    else if root.settings-section==3{settings-about.focus();}
                     else{settings-general.focus();}
                 } else {main-focus.focus();}
                 root.dialog-closed();
@@ -660,11 +699,11 @@ slint::slint! {
                         Image {x:root.native-macos?34px:36px;y:(parent.height - self.height)/2;source:@image-url("../assets/wordmark.svg");image-fit:contain;width:root.native-macos?130px:138px;height:root.native-macos?28px:30px;}
                     }
                     if root.update-phase=="available":Rectangle {width:update-button.preferred-width;horizontal-stretch:0;background:transparent;
-                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.main-can-interact;clicked=>{root.settings-section=2;root.settings-open=true;}}
+                        update-button:=ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;icon:@image-url("icons/download.svg");has-icon:true;text:root.tr("发现新版本",root.english)+" v"+root.update-version;enabled:root.main-can-interact;clicked=>{root.settings-section=3;root.settings-open=true;}}
                     }
                     header-drag:=Rectangle {background:transparent;horizontal-stretch:1;}
                     if root.page!=0:Rectangle {width:96px;horizontal-stretch:0;background:transparent;
-                        ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;border-radius:9px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.main-can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
+                        ActionButton {y:(parent.height - self.height)/2;height:root.native-macos?28px:30px;text:root.english?"Terminal":"终端";icon:@image-url("icons/terminal.svg");has-icon:true;primary:root.terminal-open;width:parent.width;enabled:root.main-can-interact;accessible-checkable:true;accessible-checked:root.terminal-open;clicked=>{root.terminal-open=!root.terminal-open;}}
                     }
                     Rectangle {width:header-status.preferred-width;horizontal-stretch:0;background:transparent;
                         header-status:=ConnectionBadge {y:(parent.height - self.height)/2;surface-dark:root.inline-glass?root.header-on-dark:AppColors.dark;text:root.tr(root.connection-status,root.english);phase:root.connected?2:root.busy?1:root.error!=""?3:0;}
@@ -804,8 +843,8 @@ slint::slint! {
                 sessions:root.ai-sessions;active-session-id:root.ai-active-session-id;active-session-title:root.ai-active-session-title;
                 session-workspace:root.ai-session-workspace;session-workspace-name:root.ai-session-workspace-name;
                 install-dir-summary:root.ai-install-dir-summary;
-                model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;web-search-enabled<=>root.ai-web-search-enabled;
-                model-confirmation-open:root.ai-switch-model-open;
+                model-options:root.ai-model-options;model-option-index<=>root.ai-model-option-index;reasoning-effort<=>root.ai-reasoning-effort;permission-mode<=>root.ai-permission-mode;
+                model-confirmation-open:root.secondary-overlay-open;
                 glass-opacity:root.ai-glass-opacity;fade-color:root.ai-fade-color;has-wallpaper:root.ai-has-wallpaper;
                 attachments:root.ai-attachments;queued-messages:root.ai-queued-messages;feed:root.ai-feed;file-changes:root.ai-file-changes;draft<=>root.ai-draft;scroll-revision:root.ai-scroll-revision;
                 tps-text:root.ai-tps-text;cache-hit-text:root.ai-cache-hit-text;
@@ -821,9 +860,12 @@ slint::slint! {
                 new-session=>{root.ai-new-session();}select-session(id)=>{root.ai-select-session(id);}delete-session(id)=>{root.ai-delete-session(id);}request-rename-session(id,title)=>{root.ai-rename-session-id=id;root.ai-rename-session-title=title;}request-delete-session(id,title)=>{root.ai-delete-session-id=id;root.ai-delete-session-title=title;}
                 toggle-pin-session(id)=>{root.ai-toggle-pin-session(id);}refresh-session-times=>{root.ai-refresh-session-times();}
                 pick-session-workspace=>{root.ai-pick-session-workspace();}reset-session-workspace=>{root.ai-reset-session-workspace();}
-                select-model-option(i)=>{root.ai-select-model-option(i);}set-reasoning-effort(lv)=>{root.ai-set-reasoning-effort(lv);}set-permission-mode(i)=>{root.ai-set-permission-mode(i);}set-web-search(e)=>{root.ai-set-web-search(e);}
+                select-model-option(i)=>{root.ai-select-model-option(i);}set-reasoning-effort(lv)=>{root.ai-set-reasoning-effort(lv);}set-permission-mode(i)=>{root.ai-set-permission-mode(i);}
                 open-diff(tid,path)=>{root.ai-open-diff(tid,path);}revert-turn(tid)=>{root.ai-revert-turn(tid);}
-                attach-files=>{root.ai-attach-files();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
+                attach-files=>{root.ai-attach-files();}attach-folder=>{root.ai-attach-folder();}remove-attachment(id)=>{root.ai-remove-attachment(id);}
+                composer-focus-ticket<=>root.ai-composer-focus-ticket;
+                slash-suggestions(q,e)=>{return root.ai-slash-suggestions(q,e);}
+                slash-name(label)=>{return root.ai-slash-name(label);}
                 send=>{root.ai-send();}send-quick-prompt(p)=>{root.ai-send-quick-prompt(p);}stop=>{root.ai-stop();}
                 steer-queued(id)=>{root.ai-steer-queued(id);}edit-queued(id)=>{root.ai-edit-queued(id);}delete-queued(id)=>{root.ai-delete-queued(id);}
                 toggle-item(id)=>{root.ai-toggle-item(id);}copy-text(t)=>{root.ai-copy-text(t);}resend-message(id,t)=>{return root.ai-resend-message(id,t);}respond-approval(id,ok)=>{root.ai-respond-approval(id,ok);}stop-terminal=>{root.ai-stop-terminal-command();}compact-context=>{root.ai-compact();}
@@ -910,7 +952,7 @@ slint::slint! {
                 cursor-column:root.terminal-cursor-column;cursor-row:root.terminal-cursor-row;cursor-visible:root.terminal-cursor-visible;
                 phase:root.terminal-phase;status:root.terminal-status;info:root.terminal-information;error:root.terminal-error;log-status:root.terminal-log-status;log-error:root.terminal-log-error;
                 connected:root.connected;busy:root.terminal-busy;loading:root.terminal-loading;drawer-visible:root.terminal-visible;sending:root.terminal-sending;enabled:root.main-can-interact;english:root.english;surface-dark:root.inline-glass?root.terminal-float-on-dark:AppColors.dark;
-                history-lines:root.terminal-history-lines;
+                history-lines:root.terminal-history-lines;history-offset:root.terminal-history-offset;
                 draft<=>root.terminal-draft;project<=>root.terminal-project;
                 completions:root.terminal-completions;completion-index:root.terminal-completion-index;
                 completion-loading:root.terminal-completion-loading;completion-truncated:root.terminal-completion-truncated;
@@ -1066,7 +1108,7 @@ slint::slint! {
                     enabled: root.ai-high-risk-visible;
                     key-pressed(event) => {
                         if event.text == Key.Escape {
-                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, false);
+                            root.ai-respond-approval(root.ai-high-risk-approval.approval-id, 0);
                             return accept;
                         }
                         return reject;
@@ -1084,7 +1126,7 @@ slint::slint! {
         Rectangle {visible:root.settings-preparing||root.settings-open;background:transparent;
             Rectangle {visible:root.settings-open;background:#233450.with-alpha(0.13);}
             TouchArea {enabled:root.settings-open&&root.can-interact;clicked=>{root.settings-open=false;}}
-            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(640px,parent.height - 64px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
+            settings-panel:=MaterialPanel {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2+(1-root.settings-progress)*12px;width:min(840px,parent.width - 64px);height:min(668px,parent.height - 56px);glass-slot:1;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;active:root.use-material-frame&&!root.settings-preparing;strength:128;solid:root.material-solid||(!root.inline-glass&&!root.native-material);
                 opacity:root.settings-preparing?0.001:1.0;
                 TouchArea {}
                 settings-focus:=FocusScope {enabled:root.dialog-kind==0&&root.settings-open;
@@ -1094,7 +1136,7 @@ slint::slint! {
                         Rectangle {width:174px;horizontal-stretch:0;background:transparent;
                             VerticalBox {padding-left:16px;padding-right:16px;padding-top:24px;padding-bottom:24px;spacing:16px;
                                 Text {text:root.tr("设置",root.english);font-size:20px;font-weight:AppColors.bold-weight;color:AppColors.ink;height:44px;vertical-stretch:0;}
-                                Rectangle {height:142px;vertical-stretch:0;background:transparent;accessible-role:tab-list;
+                                Rectangle {height:192px;vertical-stretch:0;background:transparent;accessible-role:tab-list;
                                     property <int> active-set-idx:root.settings-hover-index>=0?root.settings-hover-index:root.settings-section;
                                     settings-pill:=Rectangle {
                                         property <length> pw:root.inline-glass?(root.settings-bubble-w * 1px):parent.width;
@@ -1109,7 +1151,8 @@ slint::slint! {
                                     }
                                     settings-general:=SettingsTab {y:0px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("通用",root.english);icon:@image-url("icons/general.svg");selected:active-set-idx==0;enabled:root.can-interact;clicked=>{root.settings-section=0;}}
                                     settings-storage:=SettingsTab {y:50px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("存储",root.english);icon:@image-url("icons/files.svg");selected:active-set-idx==1;enabled:root.can-interact;clicked=>{root.settings-section=1;}}
-                                    settings-about:=SettingsTab {y:100px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("关于",root.english);icon:@image-url("icons/about.svg");selected:active-set-idx==2;enabled:root.can-interact;clicked=>{root.settings-section=2;}}
+                                    settings-skills:=SettingsTab {y:100px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("技能",root.english);icon:@image-url("icons/plugins.svg");selected:active-set-idx==2;enabled:root.can-interact;clicked=>{root.settings-section=2;}}
+                                    settings-about:=SettingsTab {y:150px;width:parent.width;shared-selection:true;surface-dark:root.inline-glass?root.settings-on-dark:AppColors.dark;text:root.tr("关于",root.english);icon:@image-url("icons/about.svg");selected:active-set-idx==3;enabled:root.can-interact;clicked=>{root.settings-section=3;}}
                                     // Slot 5: Active vertical jelly crystal bubble over intact settings-panel glass!
                                     if root.inline-glass&&!root.material-solid&&root.settings-morph>0.005:Rectangle {
                                         property <length> pw:root.settings-bubble-w * 1px;
@@ -1142,20 +1185,20 @@ slint::slint! {
                         }
                         VerticalBox {padding:24px;spacing:20px;
                             HorizontalBox {padding:0px;vertical-stretch:0;
-                                Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
+                                Text {text:root.tr(root.settings-section==0?"通用":root.settings-section==1?"存储":root.settings-section==2?"技能与规则":"关于",root.english);font-size:18px;font-weight:AppColors.bold-weight;color:AppColors.ink;}
                                 Rectangle {background:transparent;horizontal-stretch:1;}
                             }
                             if root.settings-error!="":Text {text:root.tr(root.settings-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
                             if root.logs-error!=""&&root.settings-section==1:Text {text:root.tr(root.logs-error,root.english);color:AppColors.danger;wrap:word-wrap;vertical-stretch:0;}
-                            ScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
-                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;spacing:18px;
+                            SlimScrollView {viewport-width:self.visible-width;viewport-height:settings-content.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                                settings-content:=VerticalBox {y:(1-root.settings-content-phase)*5px;min-width:0px;padding:0px;padding-right:2px;spacing:18px;
                                     if root.settings-section==0:VerticalBox {padding:0px;spacing:18px;
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("语言",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:["简体中文","English"];current-index:root.english?1:0;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-language(index);}}}
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("主题色彩",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}ComboBox {controlled:true;width:150px;horizontal-stretch:0;model:[root.tr("浅蓝",root.english),root.tr("绿色",root.english),root.tr("石墨",root.english)];current-index:root.theme;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-theme(index);}}}
                     HorizontalBox {padding:0px;height:42px;vertical-stretch:0;Text {text:root.tr("外观",root.english);color:AppColors.ink;font-size:13px;vertical-alignment:center;}SegmentedChoice {width:260px;model:[root.tr("浅色",root.english),root.tr("深色",root.english),root.tr("跟随系统",root.english)];current-index:root.appearance;enabled:root.can-interact&&root.settings-open;selected(index)=>{root.set-appearance(index);}}}
                     GlassSettings {english:root.english;enabled:root.glass-loaded&&root.can-interact&&!root.bg-busy;quality<=>root.glass-quality;material<=>root.bg-material;error:root.glass-error;notice:root.material-status;tr(s,e)=>{return root.tr(s,e);}update(finished)=>{root.glass-controls(finished);}}
                     background-settings:=BackgroundSettings {focus-ticket:root.color-focus-ticket;compact:true;video:root.bg-video;english:root.english;enabled:root.can-interact&&!root.busy;busy:root.bg-busy&&root.painted-dialog!=8;cancellable:root.bg-cancellable;
-                        frame:root.bg-frame;has-frame:root.bg-has-frame&&!root.bg-color-preview;color:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:root.bg-color;source-width:root.bg-width;source-height:root.bg-height;
+                        frame:root.bg-frame;has-frame:root.bg-has-frame&&!root.bg-color-preview;color:root.bg-color-preview?root.bg-picker-color:root.bg-custom?root.bg-color:AppColors.dark?#121418:root.bg-color;source-width:root.bg-width;source-height:root.bg-height;window-aspect:max(0.5,root.width/max(1px,root.height));
                         crop-x:root.bg-saved-crop-x;crop-y:root.bg-saved-crop-y;crop-width:root.bg-saved-crop-width;crop-height:root.bg-saved-crop-height;
                         hex<=>root.bg-hex;volume<=>root.bg-volume;status:root.bg-status;error:root.bg-error;
                         tr(s,e)=>{return root.tr(s,e);}picker-position(x,y)=>{root.color-anchor-x=x*1px;root.color-anchor-y=y*1px;}action(s)=>{root.bg-action(s);}controls=>{root.bg-controls();}
@@ -1187,7 +1230,125 @@ slint::slint! {
                         }
                         Text {text:root.tr("留空表示不限；自动清理最早的已结束日志，保留正在记录的日志。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
                     }
-                                    if root.settings-section==2:VerticalBox {padding:0px;spacing:16px;
+                                    if root.settings-section==2:VerticalBox {padding:0px;spacing:14px;
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:12px;spacing:6px;
+                                CheckBox {
+                                    text:root.tr("AI 守卫（智能审批）",root.english);
+                                    checked<=>root.ai-auto-review;
+                                    enabled:root.can-interact;
+                                    toggled=>{root.ai-set-auto-review(self.checked);}
+                                }
+                                Text {
+                                    text:root.tr("开启后，在「智能审批」模式下遇普通跨目录写入或非破坏性本机命令时先由无工具独立复核；判拒绝或复核异常自动降级为人工审批。",root.english);
+                                    font-size:11.5px;color:AppColors.muted;wrap:word-wrap;
+                                }
+                            }
+                        }
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:12px;spacing:7px;
+                                HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    Text {text:root.tr("严格内核沙箱（独立组件）",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                                    Rectangle {background:transparent;horizontal-stretch:1;}
+                                    Rectangle {preferred-width:sandbox-badge.preferred-width + 16px;height:22px;border-radius:11px;horizontal-stretch:0;
+                                        background:(root.sandbox-ready?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                        sandbox-badge:=Text {x:8px;height:parent.height;text:root.tr(root.sandbox-status,root.english);vertical-alignment:center;font-size:11px;color:root.sandbox-ready?AppColors.accent:AppColors.muted;}
+                                    }
+                                }
+                                CheckBox {
+                                    text:root.tr("严格内核沙箱（仅限本机 AI 命令）",root.english);
+                                    checked<=>root.sandbox-enabled;
+                                    enabled:root.can-interact&&!root.sandbox-busy&&(root.sandbox-ready||root.sandbox-enabled);
+                                    toggled=>{root.set-sandbox(self.checked);}
+                                }
+                                Text {text:root.tr("默认关闭，保持原有行为。开启后，独立组件通过 Windows 受限令牌、Low 完整性和 NTFS ACL 将写入限制在工作区、信任目录和私有临时目录。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
+                                Text {text:root.tr("仅支持 NTFS，不限制读取和联网，不影响手动终端或板端 SSH。",root.english);font-size:11.5px;color:AppColors.muted;wrap:word-wrap;}
+                                if root.sandbox-path!="":Text {text:root.sandbox-path;font-size:11px;color:AppColors.muted;overflow:elide;min-width:0px;}
+                                if !root.sandbox-ready&&root.sandbox-supported:Text {text:root.tr(root.sandbox-enabled?"组件不可用，本机 AI 命令已阻止。可关闭沙箱或修复组件后刷新。":"请导入可信组件或刷新状态后再启用。",root.english);font-size:11px;color:AppColors.muted;wrap:word-wrap;}
+                                HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    ActionButton {height:30px;text:root.tr("导入组件…",root.english);enabled:root.sandbox-supported&&root.can-interact&&!root.sandbox-busy;clicked=>{root.import-sandbox();}}
+                                    if root.sandbox-imported:ActionButton {height:30px;text:root.tr("移除组件",root.english);enabled:root.can-interact&&!root.sandbox-busy;clicked=>{root.remove-sandbox();}}
+                                    ActionButton {height:30px;text:root.tr("刷新状态",root.english);enabled:root.sandbox-supported&&root.can-interact&&!root.sandbox-busy;clicked=>{root.refresh-sandbox();}}
+                                    Rectangle {horizontal-stretch:1;background:transparent;}
+                                }
+                            }
+                        }
+                        Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
+                        Text {text:root.tr("自动扫描 PortCanvas 自有目录、~/.gemini/config/skills、~/.agents/skills、~/.claude/skills 与当前工作区技能目录及 AGENTS.md。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                        HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                            Text {text:root.tr("技能目录",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                            Rectangle {background:transparent;horizontal-stretch:1;}
+                            ActionButton {height:30px;border-radius:8px;icon:@image-url("icons/folder-add.svg");has-icon:true;text:root.tr("添加技能目录",root.english);enabled:root.can-interact;clicked=>{root.ai-add-skill-directory();}}
+                            ActionButton {height:30px;border-radius:8px;text:root.tr("刷新",root.english);enabled:root.can-interact;clicked=>{root.ai-refresh-skills();}}
+                        }
+                        Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:10px;spacing:8px;
+                                for row in root.ai-skill-dirs: HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                    Text {text:row.label;font-size:12px;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;horizontal-stretch:1;}
+                                    VerticalLayout {alignment:center;horizontal-stretch:0;
+                                        Rectangle {
+                                            preferred-width:dir-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                            background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                            dir-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
+                                        }
+                                    }
+                                    ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,0,!row.active);}}
+                                    if row.removable: ActionButton {height:28px;border-radius:8px;text:root.tr("移除目录",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,2,false);}}
+                                }
+                            }
+                        }
+                        Rectangle {height:1px;vertical-stretch:0;background:AppColors.edge;}
+                        HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                            Text {text:root.tr("已发现技能",root.english);font-size:14px;font-weight:AppColors.bold-weight;color:AppColors.ink;vertical-alignment:center;}
+                            VerticalLayout {alignment:center;horizontal-stretch:0;
+                                Rectangle {
+                                    preferred-width:skill-cnt.preferred-width + 14px;height:22px;border-radius:7px;
+                                    background:AppColors.soft;
+                                    skill-cnt:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.ai-skill-count;font-size:11px;color:AppColors.muted;vertical-alignment:center;}
+                                }
+                            }
+                            Rectangle {background:transparent;horizontal-stretch:1;}
+                        }
+                        if root.ai-skill-count==0: Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                            VerticalBox {padding:14px;spacing:4px;
+                                Text {text:root.tr("暂未发现可用技能，可点击上方「添加技能目录」添加本地 Skill 文件夹。",root.english);font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                            }
+                        }
+                        if root.ai-skill-count>0: VerticalBox {padding:0px;spacing:10px;
+                            for row in root.ai-skill-rows: Rectangle {vertical-stretch:0;background:AppColors.inset;border-radius:12px;border-width:1px;border-color:AppColors.edge;
+                                VerticalBox {padding:12px;spacing:6px;
+                                    HorizontalBox {padding:0px;spacing:8px;vertical-stretch:0;
+                                        Text {text:row.label;font-size:13px;font-weight:AppColors.bold-weight;color:row.active?AppColors.ink:AppColors.muted;overflow:elide;min-width:0px;vertical-alignment:center;}
+                                        VerticalLayout {alignment:center;horizontal-stretch:0;
+                                            Rectangle {
+                                                preferred-width:sk-badge.preferred-width + 14px;height:22px;border-radius:7px;
+                                                background:(row.active?AppColors.accent:AppColors.muted).with-alpha(0.12);
+                                                sk-badge:=Text {x:7px;width:parent.width - 14px;height:parent.height;text:root.tr(row.active?"已启用":"已停用",root.english);font-size:11px;color:row.active?AppColors.accent:AppColors.muted;vertical-alignment:center;}
+                                            }
+                                        }
+                                        VerticalLayout {alignment:center;horizontal-stretch:0;
+                                            Rectangle {
+                                                preferred-width:inv-badge.preferred-width + 12px;height:22px;border-radius:7px;
+                                                background:AppColors.soft;
+                                                inv-badge:=Text {
+                                                    x:6px;width:parent.width - 12px;height:parent.height;
+                                                    text:root.tr(row.model-invocable
+                                                        ? (row.user-invocable ? "模型与手动均可调用" : "仅模型可调用")
+                                                        : (row.user-invocable ? "仅手动调用" : "已禁止调用"), root.english);
+                                                    font-size:10.5px;color:AppColors.muted;vertical-alignment:center;
+                                                }
+                                            }
+                                        }
+                                        Rectangle {background:transparent;horizontal-stretch:1;}
+                                        ActionButton {height:28px;border-radius:8px;text:root.tr(row.active?"停用":"启用",root.english);enabled:root.can-interact;clicked=>{root.ai-skill-action(row.path,1,!row.active);}}
+                                    }
+                                    if row.description!="": Text {text:row.description;font-size:12px;color:AppColors.muted;wrap:word-wrap;}
+                                    Text {text:row.path;font-size:10.5px;color:AppColors.muted.with-alpha(0.72);overflow:elide;min-width:0px;}
+                                }
+                            }
+                        }
+                    }
+                                    if root.settings-section==3:VerticalBox {padding:0px;spacing:16px;
                         VerticalBox {padding-top:12px;padding-bottom:16px;padding-left:0px;padding-right:0px;spacing:12px;vertical-stretch:0;
                             HorizontalBox {padding:0px;Rectangle {background:transparent;horizontal-stretch:1;}Image {source:@image-url("../assets/portcanvas.png");width:76px;height:76px;horizontal-stretch:0;vertical-stretch:0;}Rectangle {background:transparent;horizontal-stretch:1;}}
                             Text {text:"PortCanvas";font-size:24px;font-weight:AppColors.bold-weight;color:AppColors.ink;horizontal-alignment:center;}
@@ -1314,7 +1475,7 @@ slint::slint! {
                             Rectangle {background:transparent;horizontal-stretch:1;}
                             cancel-response:=ActionButton {enabled:!root.system-executing&&!root.migration-executing&&!(root.painted-dialog==15&&root.file-mutating);text:root.painted-dialog==22?(root.english?"Close":"关闭"):root.tr(root.painted-dialog==21?"知道了":root.painted-dialog==12?"保持当前":"取消",root.english);primary:root.painted-dialog==21;clicked=>{root.respond(false);}}
                             Rectangle {visible:root.painted-dialog!=19&&root.painted-dialog!=21;width:root.painted-dialog==19||root.painted-dialog==21?0px:confirm-response.preferred-width;height:confirm-response.height;horizontal-stretch:0;clip:true;background:transparent;
-                                confirm-response:=ActionButton {busy:root.painted-dialog==15&&root.file-mutating;enabled:!root.system-executing&&!root.migration-executing&&(root.painted-dialog!=16||(root.terminal-phase=="connected"&&!root.terminal-sending))&&(root.painted-dialog!=15||(!root.file-mutating&&root.file-folder-name!=""));text:root.tr(root.painted-dialog==22?"重新连接":root.painted-dialog==20?"确认安装":root.painted-dialog==18?"确认卸载":root.painted-dialog==17?"退出":root.painted-dialog==16?"保存并运行":root.painted-dialog==15?"创建":root.painted-dialog==13?"安装并重启":root.painted-dialog==12?(root.material-suggestion-target==1?"切换到均衡":"切换到轻量"):root.painted-dialog==2?"信任并连接":root.painted-dialog==3?"清理所选":(root.painted-dialog==4||root.painted-dialog==9)?"确认重启":root.painted-dialog==5?"确认关闭":root.painted-dialog==6?"确认覆盖":root.painted-dialog==7?"确认删除":root.painted-dialog==10?"确认导入":root.painted-dialog==11?"确认恢复":"确认移除",root.english);primary:root.painted-dialog==22||root.painted-dialog==20||root.painted-dialog==16||root.painted-dialog==15||root.painted-dialog==2||root.painted-dialog==8||root.painted-dialog==10||root.painted-dialog==13;danger:root.painted-dialog==3||root.painted-dialog==4||root.painted-dialog==5||root.painted-dialog==6||root.painted-dialog==7||root.painted-dialog==9||root.painted-dialog==11||root.painted-dialog==18;clicked=>{root.respond(true);}}
+                                confirm-response:=ActionButton {busy:root.painted-dialog==15&&root.file-mutating;enabled:!root.system-executing&&!root.migration-executing&&(root.painted-dialog!=16||(root.terminal-phase=="connected"&&!root.terminal-sending))&&(root.painted-dialog!=15||(!root.file-mutating&&root.file-folder-name!=""));text:root.tr(root.painted-dialog==23?"坚持开放":root.painted-dialog==22?"重新连接":root.painted-dialog==20?"确认安装":root.painted-dialog==18?"确认卸载":root.painted-dialog==17?"退出":root.painted-dialog==16?"保存并运行":root.painted-dialog==15?"创建":root.painted-dialog==13?"安装并重启":root.painted-dialog==12?(root.material-suggestion-target==1?"切换到均衡":"切换到轻量"):root.painted-dialog==2?"信任并连接":root.painted-dialog==3?"清理所选":(root.painted-dialog==4||root.painted-dialog==9)?"确认重启":root.painted-dialog==5?"确认关闭":root.painted-dialog==6?"确认覆盖":root.painted-dialog==7?"确认删除":root.painted-dialog==10?"确认导入":root.painted-dialog==11?"确认恢复":"确认移除",root.english);primary:root.painted-dialog==22||root.painted-dialog==20||root.painted-dialog==16||root.painted-dialog==15||root.painted-dialog==2||root.painted-dialog==8||root.painted-dialog==10||root.painted-dialog==13;danger:root.painted-dialog==23||root.painted-dialog==3||root.painted-dialog==4||root.painted-dialog==5||root.painted-dialog==6||root.painted-dialog==7||root.painted-dialog==9||root.painted-dialog==11||root.painted-dialog==18;clicked=>{root.respond(true);}}
                             }
                             FocusScope {width:0px;height:0px;enabled:root.painted-dialog!=8&&root.painted-dialog!=14;changed has-focus=>{if self.has-focus{cancel-response.focus();}}}
                         }
@@ -1331,14 +1492,14 @@ slint::slint! {
             height:toast-text.preferred-height+26px;
             opacity:root.toast-phase;
             background:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#070dc901:#070d4901):(AppColors.high-contrast?Palette.background:AppColors.dark?#1f232af2:#fffffff2);
-            border-radius:14px;
+            border-radius:CapsuleMetrics.radius(self.width,min(self.height,44px));
             border-width:root.inline-glass&&!AppColors.high-contrast?0px:1px;
             border-color:AppColors.high-contrast?Palette.border:AppColors.dark?#ffffff24:#536d8b28;
             drop-shadow-offset-y:8px;
             drop-shadow-blur:24px;
             drop-shadow-color:root.inline-glass&&!AppColors.high-contrast?transparent:AppColors.shadow-l3-color;
             Rectangle {x:16px;y:(parent.height - 6px)/2;width:6px;height:6px;border-radius:3px;background:AppColors.accent;}
-            toast-text:=Text {x:30px;y:13px;width:parent.width - 46px;text:root.toast-message;color:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#f8fafc:rgb(11,18,32)):AppColors.ink;font-size:13px;wrap:word-wrap;}
+            toast-text:=Text {x:30px;y:13px + CapsuleMetrics.text-y-nudge;width:parent.width - 46px;text:root.toast-message;color:root.inline-glass&&!AppColors.high-contrast?(root.settings-on-dark?#f8fafc:rgb(11,18,32)):AppColors.ink;font-size:13px;wrap:word-wrap;}
             TouchArea {}
         }
 

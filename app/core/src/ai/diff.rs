@@ -149,7 +149,16 @@ impl TurnFileTracker {
         } else {
             relative.to_owned()
         };
-        let key = path_key(&display);
+        self.apply_named(path, display, value)
+    }
+
+    pub(crate) fn apply_local(&mut self, path: &Path, value: Option<&str>) -> Result<()> {
+        let display = format!("local:{}", path.to_str().context("文件路径不是有效文本。")?);
+        self.apply_named(path, display, value)
+    }
+
+    fn apply_named(&mut self, path: &Path, display: String, value: Option<&str>) -> Result<()> {
+        let key = path_key(&path.to_string_lossy());
         let original = match self.files.get(&key) {
             Some(_) => None,
             None => Some(Snapshot::read(path)?),
@@ -267,6 +276,16 @@ impl TurnFileTracker {
             })
             .collect()
     }
+}
+
+pub(super) fn edit_preview(path: &str, before: Option<&str>, after: Option<&str>) -> Result<String> {
+    let kind = match (before, after) {
+        (None, _) => FileChangeKind::Created,
+        (_, None) => FileChangeKind::Deleted,
+        _ => FileChangeKind::Modified,
+    };
+    let (_, _, body) = line_diff(before.unwrap_or_default(), after.unwrap_or_default())?;
+    Ok(super::redact(&preview(path, kind, body, 4_000)))
 }
 
 fn preview(path: &str, kind: FileChangeKind, body: String, limit: usize) -> String {
@@ -469,9 +488,9 @@ pub(crate) fn revert_with(
         let relative = Path::new(&change.path);
         ensure!(
             !relative.as_os_str().is_empty()
-                && relative
+                && (change.path.starts_with("local:") || relative
                     .components()
-                    .all(|component| matches!(component, Component::Normal(_))),
+                    .all(|component| matches!(component, Component::Normal(_)))),
             "撤销路径须为工作区内的相对文件路径。"
         );
         let (before, after) = match (
@@ -530,7 +549,14 @@ fn check_current(path: &Path, expected: Option<&str>, relative: &str) -> Result<
 
 pub(crate) fn write_snapshot(path: &Path, value: Option<&str>) -> Result<()> {
     match value {
-        Some(text) => atomic_bytes(path, text.as_bytes()),
+        Some(text) => {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            atomic_bytes(path, text.as_bytes())
+        }
         None => Ok(fs::remove_file(path)?),
     }
 }

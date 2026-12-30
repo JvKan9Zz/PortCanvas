@@ -1,15 +1,16 @@
 use crate::workbench_ui::{
     AiAttachmentItem, AiChannelTab, AiDiffLineItem, AiFeedItem, AiFetchedModelItem,
-    AiFileChangeItem, AiQueuedItem, AiSessionItem, Workbench,
+    AiFileChangeItem, AiQueuedItem, AiSessionItem, AiSkillRow, Workbench,
 };
 use anyhow::{ensure, Context, Result};
 use portcanvas_core::{
     ai::{
-        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval,
-        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, Diagnostics, Exchange,
-        FileChange, FileChangeKind, FrameSource, Message, Protocol, ReasoningEffort, RemoteFolder,
-        ServicesWorkbench, Session, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
-        ToolResult, ToolSpec, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
+        sandbox, commands::{invocation, Builtin, SlashCommand},
+        context_window, estimate_message, estimate_text, redact, revert_remote_changes, Approval, ApprovalReview,
+        Attachment, AttachmentBody, Channel, ChatEvent, Client, Config, ContextOverflow, Diagnostics, Exchange,
+        FileChange, FileChangeKind, FrameSource, Message, Permission, Protocol, ReasoningEffort, RemoteFolder, RuntimeContext, RuntimeDevice, ApprovalAudit, SessionGrant,
+        ServicesWorkbench, Session, Skills, Telemetry, ToolCall, ToolContext, ToolFrame, ToolRequest,
+        ToolResult, ToolSpec, RepeatToolGuard, TurnFileTracker, Usage, WorkbenchControls, WorkbenchFrame,
         WorkbenchOutput, WorkbenchSnapshots, AUTO_COMPACT_PERCENT, DEFAULT_CONTEXT_WINDOW, PRESETS,
     },
     application::{HostConfirmation, HostIdentity},
@@ -36,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 type Id = uuid::Uuid;
 type Jobs = Arc<Mutex<Vec<JoinHandle<()>>>>;
 const CUSTOM_PRESET: usize = PRESETS.len() - 1;
-const MAX_ATTACHMENTS: usize = 8;
+const MAX_ATTACHMENTS: usize = 20;
 const MAX_TOOL_PREVIEWS: usize = 24;
 
 struct NativeSnapshots {
@@ -332,7 +333,34 @@ struct Pending {
     target: String,
     terminal_approval: Option<TerminalApprovalInfo>,
     high_risk: bool,
-    response: Option<oneshot::Sender<bool>>,
+    response: Option<oneshot::Sender<i32>>,
+    justification: String,
+    scope_label: String,
+    review_notice: String,
+    review_failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetryNotice {
+    attempt: u32,
+    delay_secs: u64,
+    reason: String,
+}
+
+impl RetryNotice {
+    fn format(&self, english: bool) -> String {
+        if english {
+            format!(
+                "Model connection interrupted ({}), retrying #{} in {}s...",
+                self.reason, self.attempt, self.delay_secs
+            )
+        } else {
+            format!(
+                "模型连接中断（{}），正在第 {} 次重连（{}s 后）…",
+                self.reason, self.attempt, self.delay_secs
+            )
+        }
+    }
 }
 
 struct Run {
@@ -341,10 +369,13 @@ struct Run {
     steer: Option<Id>,
     tool: Option<Pending>,
     compacting: bool,
+    retry_status: Option<RetryNotice>,
     meter: Option<RoundMeter>,
     producing_reply: bool,
     started_at: Instant,
     file_workspace: Option<PathBuf>,
+    read_only: bool,
+    turn_instruction: Option<String>,
     file_tracker: Arc<Mutex<TurnFileTracker>>,
 }
 
@@ -356,10 +387,13 @@ impl Run {
             steer: None,
             tool: None,
             compacting: !producing_reply,
+            retry_status: None,
             meter: None,
             producing_reply,
             started_at: Instant::now(),
             file_workspace: None,
+            read_only: false,
+            turn_instruction: None,
             file_tracker: Arc::default(),
         }
     }
@@ -413,6 +447,12 @@ impl RoundMeter {
                 self.first_output.get_or_insert_with(Instant::now);
             }
             ChatEvent::Usage(usage) => self.usage = *usage,
+            ChatEvent::Retry { .. } => {
+                self.requested_at = Instant::now();
+                self.first_output = None;
+                self.estimated_output = 0.0;
+                self.usage = Usage::default();
+            }
         }
     }
 
@@ -457,7 +497,8 @@ struct State {
     toggled: HashSet<String>,
     drafts: HashSet<Id>,
     pending_titles: HashSet<Id>,
-    web_search_cancel: CancellationToken,
+    pending_full_permission: Option<Id>,
+    session_grants: HashMap<Id, HashSet<SessionGrant>>,
     tool_previews: VecDeque<(Id, usize, PathBuf)>,
 }
 
@@ -497,7 +538,8 @@ impl State {
             toggled: HashSet::new(),
             drafts,
             pending_titles: HashSet::new(),
-            web_search_cancel: CancellationToken::new(),
+            pending_full_permission: None,
+            session_grants: HashMap::new(),
             tool_previews: VecDeque::new(),
         })
     }
@@ -594,6 +636,13 @@ fn fast_str_hash(value: &str) -> u64 {
 thread_local! {
     static AI_PREVIEW_IMAGE_CACHE: std::cell::RefCell<HashMap<PathBuf, slint::Image>> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+enum SandboxAction {
+    Check,
+    Import(PathBuf),
+    Remove,
+    Enable,
 }
 
 #[derive(Clone)]
@@ -744,6 +793,63 @@ impl Controller {
         });
         on!(on_ai_delete_session, |c, ui, id| c
             .ui_action(&ui, c.delete_session(&ui, &id)));
+        on!(on_ai_refresh_skills, |c, ui| {
+            c.refresh_skills(&ui);
+            c.show_sandbox(&ui);
+        });
+        on!(on_refresh_sandbox, |c, ui| c.manage_sandbox(&ui, SandboxAction::Check));
+        on!(on_import_sandbox, |c, ui| {
+            if let Some(path) = crate::workbench::choose_sandbox(&ui) {
+                c.manage_sandbox(&ui, SandboxAction::Import(path));
+            }
+        });
+        on!(on_remove_sandbox, |c, ui| c.manage_sandbox(&ui, SandboxAction::Remove));
+        on!(on_set_sandbox, |c, ui, enabled| {
+            if enabled {
+                c.manage_sandbox(&ui, SandboxAction::Enable);
+            } else {
+                c.settings_action(&ui, c.save_sandbox(false));
+                c.show_sandbox(&ui);
+            }
+        });
+        on!(on_ai_set_auto_review, |c, ui, enabled| {
+            let result = (|| {
+                let mut state = c.state.lock().unwrap();
+                let mut next = state.config.clone();
+                next.ai_auto_review = enabled;
+                c.services.ai_store.save_config(&next)?;
+                state.config = next;
+                Ok(())
+            })();
+            ui.set_ai_auto_review(c.state.lock().unwrap().config.ai_auto_review);
+            c.settings_action(&ui, result);
+        });
+        on!(on_ai_add_skill_directory, |c, ui| {
+            let workspace = c.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
+            if let Some(folder) = pick_folder(workspace.as_deref()) {
+                c.settings_action(&ui, c.update_skills(|settings| {
+                    if !settings.extra_directories.contains(&folder) {
+                        settings.extra_directories.push(folder);
+                    }
+                }));
+                c.refresh_skills(&ui);
+            }
+        });
+        on!(on_ai_skill_action, |c, ui, path, kind, enabled| {
+            let path = PathBuf::from(path.as_str());
+            c.settings_action(&ui, c.update_skills(|settings| match kind {
+                0 if enabled => { settings.disabled_directories.remove(&path); }
+                0 => { settings.disabled_directories.insert(path); }
+                1 if enabled => { settings.disabled_skills.remove(&path); }
+                1 => { settings.disabled_skills.insert(path); }
+                _ => { settings.extra_directories.retain(|entry| {
+                    entry != &path && !std::fs::canonicalize(entry).is_ok_and(|entry| {
+                        std::fs::canonicalize(&path).is_ok_and(|path| path == entry)
+                    })
+                }); }
+            }));
+            c.refresh_skills(&ui);
+        });
         on!(on_ai_pick_session_workspace, |c, ui| {
             let result = c.pick_session_workspace();
             c.config_action(&ui, result);
@@ -804,13 +910,14 @@ impl Controller {
         });
         on!(on_ai_confirm_model_switch, |c, ui, index| c
             .ui_action(&ui, c.apply_model_option(index)));
-        on!(on_ai_set_permission_mode, |c, ui, index| c.ui_action(
-            &ui,
-            c.update_session(|session, _| {
-                session.permission = permission(index);
-                Ok(())
-            })
-        ));
+        on!(on_ai_set_permission_mode, |c, ui, index| {
+            let result = c.request_permission(&ui, permission(index));
+            c.ui_action(&ui, result);
+        });
+        on!(on_ai_respond_permission_mode, |c, ui, accepted| {
+            let result = c.confirm_full_permission(accepted);
+            c.ui_action(&ui, result);
+        });
         on!(on_ai_set_reasoning_effort, |c, ui, level| c
             .ui_action(&ui, c.set_reasoning_effort(level)));
         on!(on_ai_open_diff, |c, ui, turn, path| {
@@ -825,8 +932,23 @@ impl Controller {
             c.start_revert_turn(&ui, &turn);
         });
         on!(on_ai_attach_files, |c, ui| c.attach_files(&ui));
-        on!(on_ai_set_web_search, |c, ui, enabled| c
-            .ui_action(&ui, c.set_web_search(enabled)));
+        on!(on_ai_attach_folder, |c, ui| c.attach_folder(&ui));
+        ui.on_ai_slash_name(|label| label.split_whitespace().next().unwrap_or_default().into());
+        ui.on_ai_slash_suggestions({
+            let c = controller.clone();
+            move |input, english| {
+                if !input.starts_with('/') || input.chars().any(char::is_whitespace) {
+                    return ModelRc::default();
+                }
+                let workspace = c.active_workspace();
+                let mut suggestions = SlashCommand::suggestions(
+                    &SlashCommand::catalog(workspace.as_deref(), english), &input,
+                );
+                let query = input[1..].to_ascii_lowercase();
+                c.skills(workspace.as_deref()).append_user_suggestions(&query, english, &mut suggestions);
+                ModelRc::new(VecModel::from(suggestions.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+            }
+        });
         on!(on_ai_remove_attachment, |c, ui, id| {
             let mut state = c.state.lock().unwrap();
             if let Some(active) = state.active {
@@ -921,6 +1043,145 @@ impl Controller {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|job| !job.is_finished());
         jobs.push(self.runtime.spawn(job));
+    }
+
+    fn skills(&self, workspace: Option<&Path>) -> Skills {
+        let settings = self.state.lock().unwrap().config.skills.clone();
+        self.discover_skills(workspace, &settings)
+    }
+
+    fn discover_skills(&self, workspace: Option<&Path>, settings: &portcanvas_core::ai::SkillSettings) -> Skills {
+        let data = self.services.profiles.lock().unwrap().directory.clone();
+        Skills::discover(&data, workspace, settings)
+    }
+
+    fn update_skills(&self, edit: impl FnOnce(&mut portcanvas_core::ai::SkillSettings)) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut config = state.config.clone();
+        edit(&mut config.skills);
+        self.services.ai_store.save_config(&config)?;
+        state.config = config;
+        Ok(())
+    }
+
+    fn save_sandbox(&self, enabled: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.config.clone();
+        next.local_kernel_sandbox = enabled;
+        self.services.ai_store.save_config(&next)?;
+        state.config = next;
+        Ok(())
+    }
+
+    fn show_sandbox(&self, ui: &Workbench) {
+        if ui.get_sandbox_busy() { return; }
+        let enabled = self.state.lock().unwrap().config.local_kernel_sandbox;
+        ui.set_sandbox_enabled(enabled);
+        ui.set_sandbox_supported(cfg!(windows));
+        if !cfg!(windows) {
+            ui.set_sandbox_status("当前平台暂不支持".into());
+            return;
+        }
+        if enabled {
+            self.manage_sandbox(ui, SandboxAction::Check);
+        } else if let Ok(d) = self.services.ai_diagnostics() {
+            let path = sandbox::find(&d).ok();
+            ui.set_sandbox_imported(sandbox::imported(&d));
+            ui.set_sandbox_ready(path.is_some());
+            ui.set_sandbox_status(if path.is_some() { "启用时自检" } else { "未安装组件" }.into());
+            ui.set_sandbox_path(path.unwrap_or_default().to_string_lossy().as_ref().into());
+        }
+    }
+
+    fn manage_sandbox(&self, ui: &Workbench, action: SandboxAction) {
+        if ui.get_sandbox_busy() { return; }
+        let d = match self.services.ai_diagnostics() {
+            Ok(d) => d,
+            Err(e) => {
+                ui.set_sandbox_enabled(self.state.lock().unwrap().config.local_kernel_sandbox);
+                return self.settings_action(ui, Err(e));
+            }
+        };
+        ui.set_sandbox_busy(true);
+        ui.set_sandbox_status("正在自检…".into());
+        let c = self.clone();
+        self.spawn(async move {
+            let operation = match &action {
+                SandboxAction::Import(path) => sandbox::import(&d, path).await,
+                SandboxAction::Remove => sandbox::remove(&d),
+                _ => Ok(()),
+            };
+            let path = sandbox::find(&d);
+            let health = match &path {
+                Ok(p) => sandbox::probe(p).await,
+                Err(_) => Err(anyhow::anyhow!("未安装组件")),
+            };
+            let ready = health.is_ok();
+            let result = operation.and_then(|_| match action {
+                SandboxAction::Remove if !ready => c.save_sandbox(false),
+                SandboxAction::Enable => health.and_then(|_| c.save_sandbox(true)),
+                _ => health,
+            });
+            let imported = sandbox::imported(&d);
+            let _ = c.ui.clone().upgrade_in_event_loop(move |ui| {
+                ui.set_sandbox_busy(false);
+                ui.set_sandbox_ready(ready);
+                ui.set_sandbox_imported(imported);
+                ui.set_sandbox_enabled(c.state.lock().unwrap().config.local_kernel_sandbox);
+                ui.set_sandbox_status(if ready { "已就绪" } else if path.is_ok() {
+                    "组件自检失败"
+                } else { "未安装组件" }.into());
+                ui.set_sandbox_path(path.unwrap_or_default().to_string_lossy().as_ref().into());
+                c.settings_action(&ui, result);
+            });
+        });
+    }
+
+    fn refresh_skills(&self, ui: &Workbench) {
+        let workspace = self.state.lock().unwrap().active().and_then(|s| s.workspace.clone());
+        let catalog = self.skills(workspace.as_deref());
+        ui.set_ai_skill_count(catalog.entries.len() as i32);
+        ui.set_ai_auto_review(self.state.lock().unwrap().config.ai_auto_review);
+        let dir_rows = catalog
+            .directories
+            .into_iter()
+            .map(|directory| AiSkillRow {
+                label: directory.path.to_string_lossy().as_ref().into(),
+                description: "".into(),
+                path: directory.path.to_string_lossy().as_ref().into(),
+                directory: true,
+                removable: directory.removable,
+                active: directory.enabled,
+                model_invocable: false,
+                user_invocable: false,
+            })
+            .collect::<Vec<_>>();
+        let skill_rows = catalog
+            .entries
+            .into_iter()
+            .map(|skill| AiSkillRow {
+                label: skill.name.into(),
+                description: skill.description.into(),
+                path: skill.file.to_string_lossy().as_ref().into(),
+                directory: false,
+                removable: false,
+                active: skill.enabled,
+                model_invocable: skill.model_invocable,
+                user_invocable: skill.user_invocable,
+            })
+            .collect::<Vec<_>>();
+        ui.set_ai_skill_dirs(ModelRc::new(VecModel::from(dir_rows)));
+        ui.set_ai_skill_rows(ModelRc::new(VecModel::from(skill_rows)));
+    }
+
+    fn settings_action(&self, ui: &Workbench, result: Result<()>) {
+        ui.set_settings_error(
+            result
+                .err()
+                .map(|error| redact(&error.to_string()))
+                .unwrap_or_default()
+                .into(),
+        );
     }
 
     fn config_action(&self, ui: &Workbench, result: Result<()>) {
@@ -1391,7 +1652,9 @@ impl Controller {
         let has_local = changes_vec
             .iter()
             .any(|change| !change.reverted && !change.remote);
-        let workspace_check = if has_local {
+        let has_workspace_changes = changes_vec.iter()
+            .any(|change| !change.reverted && !change.remote && !change.path.starts_with("local:"));
+        let workspace_check = if has_workspace_changes {
             let state = self.state.lock().unwrap();
             state
                 .session(id)
@@ -1503,7 +1766,8 @@ impl Controller {
             unreachable!("turn_changes validates the assistant message");
         };
         ensure!(
-            current.is_some() && &current == file_change_workspace,
+            changes.iter().all(|change| change.reverted || change.path.starts_with("local:"))
+                || (current.is_some() && &current == file_change_workspace),
             "请切回本轮修改时使用的工作区再撤销。"
         );
         let context = ToolContext {
@@ -1587,6 +1851,7 @@ impl Controller {
             run.cancel.cancel();
         }
         state.sessions.retain(|session| session.id != id);
+        state.session_grants.remove(&id);
         state.pending_titles.remove(&id);
         state.drafts.remove(&id);
         state.composers.remove(&id);
@@ -1676,7 +1941,7 @@ impl Controller {
             let composer = state.composers.entry(id).or_default();
             ensure!(
                 composer.attachments.len() + paths.len() <= MAX_ATTACHMENTS,
-                "每条消息最多可附加 8 个文件。"
+                "每条消息最多可附加 20 个文件。"
             );
             let added = paths
                 .iter()
@@ -1689,7 +1954,110 @@ impl Controller {
         self.ui_action(ui, result);
     }
 
+    fn active_workspace(&self) -> Option<PathBuf> {
+        self.state.lock().unwrap().active().and_then(|s| s.workspace.clone())
+    }
+
+    fn attach_folder(&self, ui: &Workbench) {
+        let workspace = self.active_workspace();
+        let Some(path) = pick_folder(workspace.as_deref()) else { return };
+        let result = (|| {
+            let attachment = Attachment::from_folder(&path)?;
+            let mut state = self.state.lock().unwrap();
+            let id = state.active.context("尚未选择对话。")?;
+            let composer = state.composers.entry(id).or_default();
+            ensure!(composer.attachments.len() < MAX_ATTACHMENTS, "每条消息最多可附加 20 个文件。");
+            composer.attachments.push(attachment);
+            Ok(())
+        })();
+        self.ui_action(ui, result);
+    }
+
+    fn local_slash_command(&self, ui: &Workbench, text: &str) -> Result<bool> {
+        let Some((command, arguments)) = invocation(text) else { return Ok(false) };
+        let english = ui.get_english();
+        let workspace = self.active_workspace();
+        let t = |message: &str| crate::workbench::text(message, english);
+        let note = match command.to_ascii_lowercase().as_str() {
+            "new" if arguments.is_empty() => {
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if let Some(id) = state.active {
+                        state.composers.entry(id).or_default().draft = SharedString::default();
+                    }
+                }
+                self.new_session(ui)?;
+                ui.set_ai_composer_focus_ticket(ui.get_ai_composer_focus_ticket().wrapping_add(1));
+                return Ok(true);
+            }
+            "status" if arguments.is_empty() => {
+                let skills = self.skills(workspace.as_deref());
+                let state = self.state.lock().unwrap();
+                let session = state.active().context("尚未选择对话。")?;
+                let model = format_model_label(&state.config, session.channel_id, &session.model);
+                let permission = match session.permission {
+                    Permission::ReadOnly => "只读分析",
+                    Permission::AskAll => "逐项审批",
+                    Permission::Smart => "智能审批",
+                    Permission::Full => "完全放行",
+                };
+                let device = self.services.devices.connection()
+                    .map(|conn| conn.profile.name.clone()).unwrap_or_else(|_| t("未连接设备"));
+                let context = session.context_tokens() as f64 * 100.0
+                    / session_context_window(&state.config, session).max(1) as f64;
+                format!(
+                    "/status\n{}  {model}\n{}  {}\n{}  {}\n{}  {device}\n{}  {}\n{}  {}\n{}  {context:.1}%",
+                    t("模型"), t("推理档位"), session.reasoning_effort.as_str(),
+                    t("工作区"), workspace.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| t("未设置")),
+                    t("设备"), t("已启用技能"), skills.manifest().len(),
+                    t("权限"), t(permission), t("上下文"),
+                )
+            }
+            "skills" => {
+                let catalog = self.skills(workspace.as_deref());
+                if !arguments.is_empty() && catalog.entries.iter().any(|entry| entry.enabled && entry.user_invocable && entry.name.eq_ignore_ascii_case(arguments)) {
+                    return Ok(false);
+                }
+                let terms = arguments.to_lowercase();
+                let enabled = catalog.entries.iter().filter(|entry| entry.enabled
+                    && (entry.name.to_lowercase().contains(&terms) || entry.description.to_lowercase().contains(&terms)))
+                    .take(40).map(|entry| {
+                        let access = match (entry.model_invocable, entry.user_invocable) {
+                            (true, true) => "模型与手动均可调用",
+                            (true, false) => "仅模型可调用",
+                            (false, true) => "仅手动调用",
+                            (false, false) => "已禁止调用",
+                        };
+                        format!("{} · {} · {}", entry.name, t(access), entry.description)
+                    })
+                    .collect::<Vec<_>>();
+                let skills = if enabled.is_empty() { t("没有匹配的已启用技能。") } else { enabled.join("\n") };
+                format!("/skills\n{skills}")
+            }
+            _ => return Ok(false),
+        };
+        let mut state = self.state.lock().unwrap();
+        let id = state.active.context("尚未选择对话。")?;
+        let running = state.runs.contains_key(&id);
+        self.edit_session(&mut state, id, |session, _| {
+            let index = if running && matches!(session.messages.last(), Some(Message::Assistant { .. })) {
+                session.messages.len() - 1
+            } else {
+                session.messages.len()
+            };
+            session.messages.insert(index, Message::Notice { text: redact(&note) });
+            Ok(())
+        })?;
+        state.composers.entry(id).or_default().draft = SharedString::default();
+        drop(state);
+        ui.set_ai_draft("".into());
+        Ok(true)
+    }
+
     fn send(&self, ui: &Workbench, text: String) -> Result<()> {
+        if self.local_slash_command(ui, text.trim())? {
+            return Ok(());
+        }
         let remote = if ui.get_file_remote_loaded() && !ui.get_file_remote_loading() {
             self.services
                 .devices
@@ -1907,6 +2275,19 @@ impl Controller {
             }
         }
         let mut run = Run::new(self.cancel.child_token(), !compact);
+        if let Some((name, arguments)) = invocation(&message.text) {
+            let catalog = SlashCommand::catalog(session.workspace.as_deref(), true);
+            if let Some(command) = catalog.iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+                run.read_only = command.builtin.is_some_and(Builtin::read_only);
+                run.turn_instruction = match command.builtin {
+                    Some(Builtin::Skills) => self.user_skill_instruction(&state.config, session.workspace.as_deref(), arguments),
+                    Some(kind) => kind.instruction().map(str::to_owned),
+                    None => command.template(arguments),
+                };
+            } else {
+                run.turn_instruction = self.user_skill_instruction(&state.config, session.workspace.as_deref(), name);
+            }
+        }
         run.file_workspace = resolved_workspace(session.workspace.as_deref())
             .ok()
             .flatten();
@@ -1923,6 +2304,16 @@ impl Controller {
         };
         state.runs.insert(id, run);
         Ok(turn)
+    }
+
+    fn user_skill_instruction(&self, config: &Config, workspace: Option<&Path>, name: &str) -> Option<String> {
+        if name.is_empty() {
+            return None;
+        }
+        self.discover_skills(workspace, &config.skills).read_user_skill(name).ok().map(|body| {
+            let body: String = body.chars().take(12_000).collect();
+            format!("The user explicitly invoked the skill {name}. Apply its instructions within the current permissions.\n{body}")
+        })
     }
 
     fn spawn_turn(&self, mut turn: Turn) {
@@ -1957,7 +2348,7 @@ impl Controller {
                             _ => None,
                         })
                         .flatten()
-                        .filter(|item| matches!(item.body, AttachmentBody::Reference { .. }))
+                        .filter(|item| matches!(item.body, AttachmentBody::Reference { .. } | AttachmentBody::FolderReference { .. }))
                         .cloned()
                         .collect(),
                 };
@@ -1999,7 +2390,7 @@ impl Controller {
                 attachments: Vec::new(),
             }];
             let title = tokio::time::timeout(
-                Duration::from_secs(12),
+                Duration::from_secs(30),
                 client.stream_with_effort(
                     &channel, &messages, &[], &[], ReasoningEffort::Low, &cancel, |_| {},
                 ),
@@ -2067,7 +2458,7 @@ impl Controller {
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-            result = tokio::time::timeout(Duration::from_secs(15), client.summarize(channel, &plan.transcript, cancel)) => {
+            result = tokio::time::timeout(Duration::from_secs(120), client.summarize(channel, &plan.transcript, cancel)) => {
                 result.ok().and_then(Result::ok).unwrap_or(plan.fallback)
             }
         };
@@ -2097,6 +2488,13 @@ impl Controller {
         Ok(true)
     }
 
+    fn sandbox_policy(&self, id: Id, permission: Permission, workspace: Option<&Path>) -> Option<sandbox::Policy> {
+        let state = self.state.lock().unwrap();
+        state.config.local_kernel_sandbox.then(|| sandbox::Policy::new(
+            permission, workspace, state.session_grants.get(&id).into_iter().flatten(),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn chat(
         &self,
@@ -2109,10 +2507,17 @@ impl Controller {
         cancel: &CancellationToken,
         step_cancel: &CancellationToken,
     ) -> Result<()> {
+        let (read_only, turn_instruction) = {
+            let state = self.state.lock().unwrap();
+            let run = state.runs.get(&id).context("对话已关闭。")?;
+            (run.read_only, run.turn_instruction.clone())
+        };
         let mut exchanges = Vec::new();
         let mut frames = Vec::new();
         let mut compacted = false;
+        let mut recovered_overflow = false;
         let mut repeated_failure: Option<(String, usize)> = None;
+        let mut repeat_guard = RepeatToolGuard::default();
         loop {
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
             if !compacted && self.needs_compaction(id, channel) {
@@ -2121,26 +2526,46 @@ impl Controller {
                     .await?;
             }
             ensure!(!step_cancel.is_cancelled(), "请求已停止。");
-            let (history, web_search_enabled, effort) = {
+            let (history, effort, permission) = {
                 let mut state = self.state.lock().unwrap();
                 let session = state.session(id).context("对话已关闭。")?;
                 let prompt = session.context_tokens();
                 let history = session.context_messages(history_end);
                 let effort = session.reasoning_effort;
+                let permission = session.permission;
                 state.runs.get_mut(&id).context("对话已关闭。")?.meter =
                     Some(RoundMeter::new(prompt));
-                (history, state.config.web_search_enabled, effort)
+                (history, effort, permission)
             };
-            let specs = ToolSpec::with_workbench(
+            let mut specs = ToolSpec::with_workbench(
                 context.workspace.is_some(),
                 self.services.devices.connection_with_generation().is_ok(),
                 remote.is_some(),
                 !context.references.is_empty(),
-                web_search_enabled,
                 true,
             );
+            if read_only || permission == Permission::ReadOnly {
+                specs.retain(|tool| read_only_turn_tool(tool.name));
+            }
+            let device = self.services.devices.connection_with_generation().ok().map(|(generation, connection)| {
+                let directory = self.snapshots.read(|ui| {
+                    (ui.get_file_remote_loaded() && !ui.get_file_remote_loading())
+                        .then(|| ui.get_file_remote_path().to_string())
+                }).unwrap_or_else(|_| remote.filter(|folder| folder.generation() == generation)
+                    .map(|folder| folder.root().to_owned()));
+                RuntimeDevice { name: connection.profile.name.clone(), address: connection.profile.address(), directory }
+            });
+            let skills = self.skills(context.workspace.as_deref());
             self.append(id, Message::assistant("", ""))?;
-            let response = client
+            let response = client.clone().with_runtime(RuntimeContext {
+                sandbox: self.sandbox_policy(id, permission, context.workspace.as_deref()),
+                workspace: context.workspace.clone(),
+                permission,
+                device,
+                skills: skills.manifest(),
+                turn_instruction: turn_instruction.clone(),
+                project_rules: skills.rules,
+            })
                 .stream_with_tool_frames(
                     channel,
                     &history,
@@ -2152,13 +2577,36 @@ impl Controller {
                     step_cancel,
                     |event| self.delta(id, event),
                 )
-                .await?;
+                .await;
+            let response = match response {
+                Err(error) if error.is::<ContextOverflow>() && !recovered_overflow => {
+                    recovered_overflow = true;
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        let session = state.session_mut(id).context("对话已关闭。")?;
+                        if matches!(session.messages.last(), Some(Message::Assistant { text, reasoning, .. })
+                            if text.is_empty() && reasoning.is_empty())
+                        {
+                            session.messages.pop();
+                        }
+                    }
+                    if self.compact_history(id, client, channel, history_end, false, step_cancel).await? {
+                        compacted = true;
+                        continue;
+                    }
+                    return Err(error);
+                }
+                result => result?,
+            };
             {
                 let mut state = self.state.lock().unwrap();
                 let telemetry = state
                     .runs
                     .get_mut(&id)
-                    .and_then(|run| run.meter.take())
+                    .and_then(|run| {
+                        run.retry_status = None;
+                        run.meter.take()
+                    })
                     .map(|mut meter| {
                         meter.usage = response.usage;
                         meter.telemetry(true)
@@ -2236,6 +2684,10 @@ impl Controller {
                 if let Some(frame) = frame {
                     frames.push(ToolFrame { exchange_index: exchanges.len(), result_index: results.len(), frame });
                 }
+                let mut output = output;
+                if repeat_guard.observe(call) {
+                    output.push_str("\n<system-reminder>The same tool and arguments were just used three times. Check the result and take a different approach if repetition is not making progress.</system-reminder>");
+                }
                 results.push(ToolResult {
                     call: call.clone(),
                     output,
@@ -2278,8 +2730,9 @@ impl Controller {
         };
         let target = request.target();
         let high_risk = request.high_risk_with_remote(remote);
+        let justification = call.arguments.get("justification").and_then(serde_json::Value::as_str).unwrap_or_default();
         let result = self
-            .execute_tool(id, context, remote, cancel, &call.name, &request, &target)
+            .execute_tool(id, context, remote, cancel, &call.name, &request, &target, justification)
             .await;
         (target, high_risk, result)
     }
@@ -2294,7 +2747,17 @@ impl Controller {
         name: &str,
         request: &ToolRequest,
         target: &str,
+        justification: &str,
     ) -> Result<WorkbenchOutput> {
+        {
+            let state = self.state.lock().unwrap();
+            if state.runs.get(&id).is_some_and(|run| run.read_only) {
+                ensure!(request.is_read_only(), "此命令仅允许只读工具。");
+            }
+            let permission = state.session(id).context("对话已关闭。")?.permission;
+            ensure!(request.approval_with_remote(permission, remote) != Approval::Denied,
+                "只读分析模式禁止此操作。");
+        }
         let generation = self.services.devices.generation();
         if let ToolRequest::RunTerminalCommand { command, .. } = request {
             let trimmed = command.trim();
@@ -2353,60 +2816,156 @@ impl Controller {
             }
             _ => None,
         };
-        let (permission, decision, web_cancel, file_tracker) = {
+        let single_only = request.requires_single_approval_with_context(context, remote);
+        let scope = if single_only { None } else { request.approval_scope(context)? };
+        let reviewable = request.auto_review_candidate(context, remote);
+        let ticket = Id::new_v4();
+        let trusted_scope = |state: &State| {
+            scope.as_ref().is_some_and(|scope| {
+                scope_in_default_roots(scope, context.workspace.as_deref())
+                    || state.session_grants.get(&id).is_some_and(|grants| {
+                        grants.iter().any(|grant| grant.covers(scope))
+                    })
+            })
+        };
+        let review_channel = {
+            let state = self.state.lock().unwrap();
+            let session = state.session(id).context("对话已关闭。")?;
+            eligible_for_auto_review(session.permission, state.config.ai_auto_review, reviewable, trusted_scope(&state))
+                .then(|| session_channel(&state.config, session).context("没有可用于复核的 AI 渠道。"))
+        };
+        let review = match review_channel {
+            Some(Ok(channel)) => {
+                let summary = review_parameter_summary(request, target);
+                Some(match Client::new() {
+                    Ok(client) => client.review_approval(&channel, name, target, &summary, justification, cancel).await,
+                    Err(error) => Err(error),
+                })
+            }
+            Some(Err(error)) => Some(Err(error)),
+            None => None,
+        };
+        if review.is_some() && cancel.is_cancelled() {
+            self.audit_approval(id, ticket, name, Permission::Smart, "cancelled")?;
+            anyhow::bail!("请求已停止。");
+        }
+        let (permission, decision, file_tracker, approved_without_prompt) = {
             let mut state = self.state.lock().unwrap();
-            let web_cancel = if request.is_web() {
-                ensure!(state.config.web_search_enabled, "联网搜索已关闭。");
-                Some(state.web_search_cancel.clone())
-            } else {
-                None
-            };
             let permission = state.session(id).context("对话已关闭。")?.permission;
-            let run = state.runs.get_mut(&id).context("对话已关闭。")?;
+            let approval = request.approval_with_remote(permission, remote);
+            ensure!(approval != Approval::Denied, "只读分析模式禁止此操作。");
             ensure!(!cancel.is_cancelled(), "请求已停止。");
-            let (response, decision) =
-                if request.approval_with_remote(permission, remote) == Approval::Required {
-                    let (response, decision) = oneshot::channel();
-                    (Some(response), Some(decision))
-                } else {
-                    (None, None)
-                };
+            let trusted = permission == Permission::Smart && trusted_scope(&state);
+            let review = review.as_ref().filter(|_| eligible_for_auto_review(
+                permission, state.config.ai_auto_review, reviewable, trusted));
+            let guard_allowed = matches!(review, Some(Ok(ApprovalReview::Allow(_))));
+            let asking = permission != Permission::Full && !trusted && !guard_allowed
+                && (single_only || approval == Approval::Required);
+            let (review_notice, review_failed) = match review {
+                Some(Ok(ApprovalReview::Deny(reason))) => (reason.clone(), false),
+                Some(Err(_)) => (String::new(), true),
+                _ => (String::new(), false),
+            };
+            let (response, decision) = if asking {
+                self.audit_approval(id, ticket, name, permission, "asked")?;
+                let (response, decision) = oneshot::channel();
+                (Some(response), Some(decision))
+            } else {
+                if !request.is_read_only() {
+                    self.audit_approval(id, ticket, name, permission, "auto-approved")?;
+                }
+                (None, None)
+            };
+            let details = if asking {
+                request.local_edit_preview(context).ok().flatten()
+                    .map(|diff| format!("{target}\n{diff}"))
+                    .unwrap_or_else(|| target.to_owned())
+            } else {
+                target.to_owned()
+            };
+            let run = state.runs.get_mut(&id).context("对话已关闭。")?;
             run.tool = Some(Pending {
-                id: Id::new_v4(),
+                id: ticket,
                 name: name.to_owned(),
-                target: target.to_owned(),
+                target: details,
                 terminal_approval,
-                high_risk: effective_high_risk,
+                high_risk: effective_high_risk || single_only,
                 response,
+                justification: redact(justification).chars().take(500).collect(),
+                scope_label: if asking && permission == Permission::Smart {
+                    scope.as_ref().map(scope_label).unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                review_notice,
+                review_failed,
             });
-            (
-                permission,
-                decision,
-                web_cancel,
-                Arc::clone(&run.file_tracker),
-            )
+            (permission, decision, Arc::clone(&run.file_tracker), trusted || guard_allowed)
         };
         self.queue_render();
-        let approved = if let Some(decision) = decision {
-            tokio::select! {
+        let (approved, approved_once) = if let Some(decision) = decision {
+            let (live, answer) = oneshot::channel();
+            let queued = self.ui.clone().upgrade_in_event_loop(move |_| { let _ = live.send(()); });
+            let available = queued.is_ok() && tokio::select! {
                 biased;
-                _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-                _ = web_access_revoked(web_cancel.as_ref()) => anyhow::bail!("联网搜索已关闭。"),
-                decision = decision => decision.unwrap_or(false),
+                _ = cancel.cancelled() => false,
+                reply = tokio::time::timeout(Duration::from_secs(3), answer) => matches!(reply, Ok(Ok(()))),
+            };
+            if !available {
+                self.audit_approval(id, ticket, name, permission, "cancelled")?;
+                anyhow::bail!("当前没有可响应审批的工作台。");
             }
+            let choice = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                decision = decision => decision.ok(),
+            };
+            let mut state = self.state.lock().unwrap();
+            let current = state.session(id).context("对话已关闭。")?.permission;
+            let choice = choice.filter(|_| !cancel.is_cancelled() && current == permission);
+            match choice {
+                Some(1) => self.audit_approval(id, ticket, name, permission, "allowed-once")?,
+                Some(2) if permission == Permission::Smart && scope.is_some() => {
+                    self.audit_approval(id, ticket, name, permission, "allowed-session")?;
+                    state.session_grants.entry(id).or_default().insert(scope.unwrap());
+                }
+                Some(_) => {
+                    self.audit_approval(id, ticket, name, permission, "rejected")?;
+                    anyhow::bail!("工具请求已拒绝。");
+                }
+                None => {
+                    self.audit_approval(id, ticket, name, permission, "cancelled")?;
+                    anyhow::bail!("请求已停止。");
+                }
+            }
+            (true, choice == Some(1))
         } else {
-            false
+            (approved_without_prompt, false)
         };
         ensure!(!cancel.is_cancelled(), "请求已停止。");
         ensure!(
-            approved || request.approval_with_remote(permission, remote) == Approval::Automatic,
-            "工具请求已拒绝。"
+            approved_once || approved || permission == Permission::Full
+                || !request.requires_single_approval_with_context(context, remote),
+            "此工具仅可单次批准。"
         );
-        if let Some(web_cancel) = web_cancel {
+        ensure!(self.state.lock().unwrap().session(id).is_some_and(|session| session.permission == permission),
+            "对话权限已变化，请重新请求。");
+        if request.is_local() {
+            let mut local = context.clone();
+            local.diagnostics = self.services.ai_diagnostics()?;
+            let skills = if matches!(request, ToolRequest::ReadSkill { .. }) {
+                self.skills(local.workspace.as_deref())
+            } else {
+                Skills::default()
+            };
+            let policy = self.sandbox_policy(id, permission, local.workspace.as_deref());
+            return request.execute_local_with_sandbox(&local, &skills, permission, approved, &file_tracker, cancel, policy.as_ref())
+                .await.map(WorkbenchOutput::text);
+        }
+        if request.is_web() {
             return tokio::select! {
                 biased;
                 _ = cancel.cancelled() => anyhow::bail!("请求已停止。"),
-                _ = web_cancel.cancelled() => anyhow::bail!("联网搜索已关闭。"),
                 result = request.execute_web(permission, approved) => result.map(WorkbenchOutput::text),
             };
         }
@@ -2493,10 +3052,32 @@ impl Controller {
 
     fn delta(&self, id: Id, event: ChatEvent) {
         let mut state = self.state.lock().unwrap();
+        let mut needs_full_render = false;
         let telemetry = state
             .runs
             .get_mut(&id)
-            .and_then(|run| run.meter.as_mut())
+            .and_then(|run| {
+                match &event {
+                    ChatEvent::Retry {
+                        attempt,
+                        delay_secs,
+                        reason,
+                    } => {
+                        run.retry_status = Some(RetryNotice {
+                            attempt: *attempt,
+                            delay_secs: *delay_secs,
+                            reason: reason.clone(),
+                        });
+                        needs_full_render = true;
+                    }
+                    ChatEvent::Text(_) | ChatEvent::Reasoning(_) | ChatEvent::Usage(_) => {
+                        if run.retry_status.take().is_some() {
+                            needs_full_render = true;
+                        }
+                    }
+                }
+                run.meter.as_mut()
+            })
             .map(|meter| {
                 meter.observe(&event);
                 meter.telemetry(false)
@@ -2517,11 +3098,19 @@ impl Controller {
                     ChatEvent::Text(delta) => text.push_str(&delta),
                     ChatEvent::Reasoning(delta) => reasoning.push_str(&delta),
                     ChatEvent::Usage(_) => {}
+                    ChatEvent::Retry { .. } => {
+                        text.clear();
+                        reasoning.clear();
+                    }
                 }
             }
         }
         drop(state);
-        self.queue_stream_render();
+        if needs_full_render {
+            self.queue_render();
+        } else {
+            self.queue_stream_render();
+        }
     }
 
     fn finish(&self, id: Id, result: Result<()>) {
@@ -2600,7 +3189,13 @@ impl Controller {
         None
     }
 
-    fn respond(&self, ui: &Workbench, id: &str, allow: bool) {
+    fn audit_approval(&self, session: Id, ticket: Id, tool: &str, permission: Permission, decision: &str) -> Result<()> {
+        self.services.ai_store.record_approval(session, &ApprovalAudit {
+            at: chrono::Utc::now(), request_id: ticket, tool, permission, decision,
+        })
+    }
+
+    fn respond(&self, ui: &Workbench, id: &str, choice: i32) {
         let mut state = self.state.lock().unwrap();
         if let Some(tool) = state
             .active
@@ -2609,7 +3204,7 @@ impl Controller {
         {
             if tool.id.to_string() == id {
                 if let Some(response) = tool.response.take() {
-                    let _ = response.send(allow);
+                    let _ = response.send(choice);
                 }
             }
         }
@@ -2622,17 +3217,53 @@ impl Controller {
         render_models(ui, &state.edit);
     }
 
-    fn set_web_search(&self, enabled: bool) -> Result<()> {
+    fn request_permission(&self, ui: &Workbench, next: Permission) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        if state.config.web_search_enabled != enabled {
-            let mut next = state.config.clone();
-            next.web_search_enabled = enabled;
-            self.services.ai_store.save_config(&next)?;
-            state.config = next;
-            if enabled {
-                state.web_search_cancel = CancellationToken::new();
-            } else {
-                state.web_search_cancel.cancel();
+        let id = state.active.context("尚未选择对话。")?;
+        let current = state.session(id).context("对话已关闭。")?.permission;
+        if current == next {
+            return Ok(());
+        }
+        if next == Permission::Full {
+            ensure!(ui.get_dialog_kind() == 0, "请先关闭当前对话框。");
+            state.pending_full_permission = Some(id);
+            drop(state);
+            ui.set_dialog_title("开启完全放行？".into());
+            ui.set_dialog_message("本机 Shell 与跨目录写入或删除将自动执行。\n远端设备命令与 match_program 写入将免于确认。\n联网工具可访问本机与局域网服务，网页重定向也可能指向这些地址。".into());
+            ui.set_dialog_kind(23);
+            return Ok(());
+        }
+        self.save_permission(&mut state, id, next)
+    }
+
+    fn confirm_full_permission(&self, accepted: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let Some(id) = state.pending_full_permission.take() else { return Ok(()) };
+        if accepted && state.active == Some(id) {
+            self.save_permission(&mut state, id, Permission::Full)?;
+        }
+        Ok(())
+    }
+
+    fn save_permission(&self, state: &mut State, id: Id, permission: Permission) -> Result<()> {
+        let previous = state.session(id).context("对话已关闭。")?.permission;
+        let mut config = state.config.clone();
+        config.default_permission = permission;
+        self.services.ai_store.save_config(&config)?;
+        if let Err(error) = self.edit_session(state, id, |session, _| {
+            session.permission = permission;
+            Ok(())
+        }) {
+            self.services.ai_store.save_config(&state.config)?;
+            return Err(error);
+        }
+        state.config = config;
+        if permission_index(permission) < permission_index(previous) {
+            state.session_grants.remove(&id);
+        }
+        if previous != permission {
+            if let Some(tool) = state.runs.get_mut(&id).and_then(|run| run.tool.as_mut()) {
+                tool.response.take();
             }
         }
         Ok(())
@@ -2660,12 +3291,13 @@ impl Controller {
             })
             .unwrap_or(0);
         ui.set_ai_configured(configured);
-        ui.set_ai_web_search_enabled(state.config.web_search_enabled);
         ui.set_ai_streaming(run.is_some());
         ui.set_ai_fetching_models(state.fetch.is_some());
         ui.set_ai_status(
             if run.is_some_and(|run| run.compacting) {
                 "压缩中…"
+            } else if run.is_some_and(|run| run.retry_status.is_some()) {
+                "重连中…"
             } else if run.is_some_and(|run| {
                 run.tool
                     .as_ref()
@@ -2739,7 +3371,7 @@ impl Controller {
         ui.set_ai_permission_mode(
             active
                 .map(|session| permission_index(session.permission))
-                .unwrap_or(1),
+                .unwrap_or(2),
         );
         ui.set_ai_reasoning_effort(
             match active.map_or(state.config.reasoning_effort, |s| s.reasoning_effort) {
@@ -2792,10 +3424,15 @@ impl Controller {
                     AttachmentBody::Image { mime, .. } => (mime.as_str().into(), true),
                     AttachmentBody::Text { text } => (file_size(text.len() as u64), false),
                     AttachmentBody::Reference { bytes, .. } => (file_size(*bytes), false),
+                    AttachmentBody::FolderReference { total_files, .. } => (format!("{total_files} {}", crate::workbench::text("项", ui.get_english())), false),
                 };
                 AiAttachmentItem {
                     id: item.id.to_string().into(),
-                    name: item.name.as_str().into(),
+                    name: if matches!(item.body, AttachmentBody::FolderReference { .. }) {
+                        format!("📁 {}", item.name).into()
+                    } else {
+                        item.name.as_str().into()
+                    },
                     detail: detail.into(),
                     is_image,
                 }
@@ -2857,13 +3494,6 @@ impl Controller {
     }
 }
 
-async fn web_access_revoked(cancel: Option<&CancellationToken>) {
-    if let Some(cancel) = cancel {
-        cancel.cancelled().await;
-    } else {
-        std::future::pending::<()>().await;
-    }
-}
 
 fn preset_protocol(preset: usize, custom: Protocol) -> Protocol {
     if preset < CUSTOM_PRESET {
@@ -2957,7 +3587,7 @@ fn render_telemetry(ui: &Workbench, session: Option<&Session>, window: u64, comp
 fn ensure_attachment_limits(current: &[Attachment], added: &[Attachment]) -> Result<()> {
     ensure!(
         current.len() + added.len() <= MAX_ATTACHMENTS,
-        "每条消息最多可附加 8 个文件。"
+        "每条消息最多可附加 20 个文件。"
     );
     let image_bytes: usize = current
         .iter()
@@ -2968,8 +3598,8 @@ fn ensure_attachment_limits(current: &[Attachment], added: &[Attachment]) -> Res
         })
         .sum();
     ensure!(
-        image_bytes <= 28 * 1024 * 1024,
-        "每条消息最多可附加 20 MiB 图片。"
+        image_bytes <= 88 * 1024 * 1024,
+        "每条消息最多可附加 64 MiB 图片。"
     );
     Ok(())
 }
@@ -3004,6 +3634,19 @@ fn build_feed(
     build_feed_cached(session, run, toggled, english, None)
 }
 
+fn compact_preview(text: &str, limit: usize) -> String {
+    let mut chars = text.split_whitespace().enumerate()
+        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()));
+    let preview: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        let mut shortened = preview.chars().take(limit.saturating_sub(1)).collect::<String>();
+        shortened.push('…');
+        shortened
+    } else {
+        preview
+    }
+}
+
 fn build_feed_cached(
     session: Option<&Session>,
     run: Option<&Run>,
@@ -3036,16 +3679,20 @@ fn build_feed_cached(
                 details = ReplyDetails::default();
                 reply_key.clone_from(&key);
                 current_user_idx = Some(feed.len());
+                let attachment_label = attachments.iter()
+                    .map(|attachment| attachment.name.as_str())
+                    .collect::<Vec<_>>().join(" · ");
+                let preview_title = if text.trim().is_empty() {
+                    compact_preview(&attachment_label, 80)
+                } else {
+                    compact_preview(text, 80)
+                };
                 feed.push(AiFeedItem {
                     id: key.into(),
                     kind: 0,
                     body: text.as_str().into(),
-                    subtitle: attachments
-                        .iter()
-                        .map(|attachment| attachment.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                        .into(),
+                    subtitle: attachment_label.into(),
+                    preview_title: preview_title.into(),
                     tick_thickness: turn_duration_thickness(None),
                     ..AiFeedItem::default()
                 });
@@ -3057,6 +3704,11 @@ fn build_feed_cached(
                 file_changes,
                 ..
             } => {
+                if let Some(row) = current_user_idx.and_then(|idx| feed.get_mut(idx)) {
+                    if row.preview_snippet.is_empty() && !text.trim().is_empty() {
+                        row.preview_snippet = compact_preview(&redact(text), 180).into();
+                    }
+                }
                 if let Some(duration) = duration_ms {
                     details.duration_ms =
                         Some(details.duration_ms.unwrap_or(0).saturating_add(*duration));
@@ -3151,6 +3803,7 @@ fn build_feed_cached(
                 kind: 4,
                 title: name.as_str().into(),
                 subtitle: target.as_str().into(),
+                preview_snippet: compact_preview(target, 160).into(),
                 body: if *failed
                     || matches!(
                         output.as_str(),
@@ -3178,7 +3831,7 @@ fn build_feed_cached(
                 status: if matches!(
                     text.as_str(),
                     "已停止" | "已手动压缩上下文。" | "已自动压缩早期上下文，释放容量。"
-                ) {
+                ) || text.starts_with("/status\n") || text.starts_with("/skills\n") {
                     0
                 } else {
                     3
@@ -3206,10 +3859,15 @@ fn build_feed_cached(
             kind: 4,
             title: tool.name.as_str().into(),
             subtitle: tool.target.as_str().into(),
+            preview_snippet: compact_preview(&tool.target, 160).into(),
             body: body.into(),
             status: if awaiting_approval { 4 } else { 1 },
             risk_level: i32::from(tool.high_risk),
-            approval_id: approval_id.into(),
+            approval_id: if awaiting_approval { approval_id.into() } else { "".into() },
+            approval_reason: if awaiting_approval { tool.justification.as_str().into() } else { "".into() },
+            approval_scope: if awaiting_approval { localized_scope(&tool.scope_label, english).into() } else { "".into() },
+            approval_review: if awaiting_approval { tool.review_notice.as_str().into() } else { "".into() },
+            approval_review_failed: awaiting_approval && tool.review_failed,
             ..AiFeedItem::default()
         });
     }
@@ -3238,7 +3896,15 @@ fn build_feed_cached(
         toggled,
         english,
     );
-    if run.is_some_and(|run| run.producing_reply && !run.compacting && run.tool.is_none())
+    if let Some(retry) = run.and_then(|run| run.retry_status.as_ref()) {
+        grouped.push(AiFeedItem {
+            id: format!("{}-retrying", session.id).into(),
+            kind: 14,
+            title: retry.format(english).into(),
+            status: 1,
+            ..AiFeedItem::default()
+        });
+    } else if run.is_some_and(|run| run.producing_reply && !run.compacting && run.tool.is_none())
         && grouped.last().is_some_and(|item| item.kind == 0)
     {
         grouped.push(AiFeedItem {
@@ -3720,6 +4386,59 @@ fn workspace_to_open(path: Option<&Path>) -> Result<Option<&Path>> {
     Ok(path)
 }
 
+fn eligible_for_auto_review(permission: Permission, enabled: bool, reviewable: bool, trusted: bool) -> bool {
+    permission == Permission::Smart && enabled && reviewable && !trusted
+}
+
+fn review_parameter_summary(request: &ToolRequest, target: &str) -> String {
+    let snippet = |text: &str| redact(&text.chars().take(450).collect::<String>());
+    match request {
+        ToolRequest::WriteLocalFile { content, .. } => format!("Write UTF-8 file ({}) at {target}. Beginning of proposed text: {}", file_size(content.len() as u64), snippet(content)),
+        ToolRequest::EditLocalFile { old, new, .. } => format!("Replace one exact range at {target}. Before: {}. After: {}", snippet(old), snippet(new)),
+        ToolRequest::CopyLocalPath { .. } => format!("Copy one resolved ordinary file: {target}"),
+        ToolRequest::RunLocalCommand { .. } => format!("Run local shell command: {}", snippet(target)),
+        _ => String::new(),
+    }
+}
+
+fn scope_in_default_roots(scope: &SessionGrant, workspace: Option<&Path>) -> bool {
+    if !matches!(scope, SessionGrant::Directory(_)) {
+        return false;
+    }
+    let covers = |root: &Path| {
+        std::fs::canonicalize(root).is_ok_and(|root| SessionGrant::Directory(root).covers(scope))
+    };
+    workspace.is_some_and(covers) || covers(&std::env::temp_dir())
+}
+
+fn scope_label(scope: &SessionGrant) -> String {
+    match scope {
+        SessionGrant::Directory(path) => format!("信任目录\n{}", redact(&path.display().to_string())),
+        SessionGrant::CommandPrefix { cwd, prefix, directory } => format!(
+            "信任命令前缀\n{} ({}) → {}", prefix, redact(&cwd.display().to_string()),
+            redact(&directory.display().to_string())),
+    }
+}
+
+fn localized_scope(scope: &str, english: bool) -> String {
+    scope.split_once('\n').map_or_else(String::new, |(label, value)| {
+        format!("{} · {value}", crate::workbench::text(label, english))
+    })
+}
+
+fn read_only_turn_tool(name: &str) -> bool {
+    matches!(name,
+        "list_app_files" | "read_app_file" | "search_app_files" | "search_app_logs"
+        | "list_workspace_files" | "read_workspace_file" | "search_workspace"
+        | "list_local_files" | "read_local_file" | "search_local_files" | "read_skill" | "read_attachment"
+        | "run_local_command" | "get_remote_device_status" | "list_remote_files" | "read_remote_file"
+        | "search_remote_file" | "preview_remote_edit" | "list_terminal_tabs" | "read_terminal_output"
+        | "web_search" | "fetch_webpage" | "list_saved_devices" | "get_device_metrics"
+        | "get_discovery_snapshot" | "list_run_logs" | "read_run_log" | "get_desktop_status"
+        | "capture_desktop_frame" | "capture_camera_frame" | "get_pose_telemetry"
+        | "list_installed_plugins" | "list_plugin_actions")
+}
+
 fn resolved_workspace(path: Option<&Path>) -> Result<Option<PathBuf>> {
     workspace_to_open(path)?
         .map(|path| std::fs::canonicalize(path).context("无法解析工作区目录。"))
@@ -3820,6 +4539,29 @@ mod tests {
             controls,
             reverting: Arc::default(),
             feed_cache: Arc::default(),
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_sandbox_can_be_disabled_and_stays_off() -> Result<()> {
+        let fixture = test_controller(&Config {
+            local_kernel_sandbox: true,
+            ..Config::default()
+        }, &[])?;
+        let services = fixture.services.clone();
+        let runtime = fixture.runtime.clone();
+        let jobs = fixture.jobs.clone();
+        crate::run_on_slint_test_thread(move || -> Result<()> {
+            let ui = Workbench::new()?;
+            let controller = Controller::install(&ui, services, runtime, jobs)?;
+            ui.set_sandbox_enabled(true);
+            ui.set_sandbox_ready(false);
+            ui.invoke_set_sandbox(false);
+            assert!(!ui.get_sandbox_enabled());
+            assert!(!controller.services.ai_store.config()?.local_kernel_sandbox);
+            assert!(!controller.state.lock().unwrap().config.local_kernel_sandbox);
+            Ok(())
         })
     }
 
@@ -4058,6 +4800,7 @@ mod tests {
                         "write_workspace_file",
                         &request,
                         path,
+                        "",
                     )
                     .await?;
             }
@@ -4362,21 +5105,21 @@ mod tests {
     }
 
     #[test]
-    fn web_access_toggle_persists_and_revokes_pending_work() -> Result<()> {
-        let controller = test_controller(&Config::default(), &[])?;
-        let original = controller.state.lock().unwrap().web_search_cancel.clone();
-        controller.set_web_search(false)?;
-        assert!(original.is_cancelled());
-        assert!(!controller.services.ai_store.config()?.web_search_enabled);
-        controller.set_web_search(true)?;
-        assert!(original.is_cancelled());
-        assert!(!controller
-            .state
-            .lock()
-            .unwrap()
-            .web_search_cancel
-            .is_cancelled());
-        assert!(controller.services.ai_store.config()?.web_search_enabled);
+    fn full_permission_requires_an_accepted_confirmation_for_the_same_session() -> Result<()> {
+        let config = test_channel();
+        let session = Session::new(&config);
+        let id = session.id;
+        let controller = test_controller(&config, &[session])?;
+        controller.confirm_full_permission(true)?;
+        assert_eq!(controller.state.lock().unwrap().session(id).unwrap().permission, Permission::Smart);
+        controller.state.lock().unwrap().pending_full_permission = Some(id);
+        controller.confirm_full_permission(false)?;
+        assert_eq!(controller.services.ai_store.config()?.default_permission, Permission::Smart);
+        controller.state.lock().unwrap().pending_full_permission = Some(id);
+        controller.confirm_full_permission(true)?;
+        let config = controller.services.ai_store.config()?;
+        assert_eq!(Session::new(&config).permission, Permission::Full);
+        assert_eq!(controller.services.ai_store.sessions()?[0].permission, Permission::Full);
         Ok(())
     }
 
@@ -4519,6 +5262,26 @@ mod tests {
             services.shutdown().await;
             Ok(())
         })
+    }
+
+    #[test]
+    fn timeline_command_preview_is_one_line_and_preserves_the_full_target() {
+        let mut session = Session::new(&Config::default());
+        let target = format!("Select-String -Path references/web-html-css.md -Pattern '^#{{1,3}} '\r\nC:\\Users\\18428\\Desktop\\test\\{}", "长路径".repeat(80));
+        session.messages.push(Message::Tool {
+            name: "run_local_command".into(), target: target.clone(), output: "result".into(),
+            failed: false, high_risk: false,
+        });
+        let mut toggled = HashSet::new();
+        let closed = feed(Some(&session), None, &toggled, false);
+        toggled.insert(closed[0].id.to_string());
+        let opened = feed(Some(&session), None, &toggled, false);
+        let row = opened.iter().find(|row| row.kind == 4).unwrap();
+        assert_eq!(row.preview_snippet.chars().count(), 160);
+        assert!(row.preview_snippet.ends_with('…'));
+        assert!(!row.preview_snippet.contains(['\r', '\n']));
+        assert_eq!(row.subtitle.as_str(), target);
+        assert_eq!(row.body.as_str(), "result");
     }
 
     #[test]
@@ -4811,6 +5574,10 @@ mod tests {
             terminal_approval: None,
             high_risk: false,
             response: Some(response),
+            justification: String::new(),
+            scope_label: String::new(),
+            review_notice: String::new(),
+            review_failed: false,
         });
         let mut toggled = HashSet::new();
         let rows = feed(Some(&session), Some(&run), &toggled, true);
@@ -4884,6 +5651,56 @@ mod tests {
     }
 
     #[test]
+    fn auto_review_only_routes_smart_scoped_actions_that_need_approval() {
+        assert!(eligible_for_auto_review(Permission::Smart, true, true, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, false, false));
+        assert!(!eligible_for_auto_review(Permission::Smart, true, true, true));
+        assert!(!eligible_for_auto_review(Permission::Smart, false, true, false));
+        for permission in [Permission::ReadOnly, Permission::AskAll, Permission::Full] {
+            assert!(!eligible_for_auto_review(permission, true, true, false));
+        }
+    }
+
+    #[test]
+    fn plan_and_review_block_mutation_even_in_full_permission() -> Result<()> {
+        for command in ["/plan integration", "/review core files"] {
+            let config = test_channel();
+            let mut session = Session::new(&config);
+            session.permission = Permission::Full;
+            let id = session.id;
+            let controller = test_controller(&config, &[session])?;
+            let turn = {
+                let mut state = controller.state.lock().unwrap();
+                controller.prepare_turn(&mut state, id, &QueuedMessage {
+                    id: Id::new_v4(),
+                    text: command.into(),
+                    attachments: Vec::new(),
+                    remote: None,
+                })?
+            };
+            {
+                let state = controller.state.lock().unwrap();
+                let run = &state.runs[&id];
+                assert!(run.read_only);
+                assert!(run.turn_instruction.as_deref().unwrap().contains("read-only"));
+            }
+            let context = ToolContext {
+                diagnostics: controller.services.ai_diagnostics()?,
+                workspace: None,
+                devices: None,
+                references: Vec::new(),
+            };
+            let request = ToolRequest::WriteLocalFile { path: "example.txt".into(), content: "blocked".into() };
+            let result = controller.runtime.block_on(controller.execute_tool(
+                id, &context, None, &turn.cancel, "write_local_file", &request, &request.target(), "",
+            ));
+            assert!(result.err().context("mutation unexpectedly allowed")?.to_string().contains("只读工具"));
+            assert!(controller.state.lock().unwrap().runs[&id].tool.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn smart_observations_do_not_create_an_approval_card() -> Result<()> {
         use portcanvas_core::ai::Permission;
 
@@ -4911,7 +5728,7 @@ mod tests {
             ] {
                 let result = tokio::time::timeout(
                     Duration::from_secs(2),
-                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target()),
+                    controller.execute_tool(id, &context, None, &cancel, name, &request, &request.target(), ""),
                 ).await?;
                 // The isolated controller has no connected device, but it reached the observation.
                 assert!(result.is_err());
@@ -5037,6 +5854,10 @@ mod tests {
             }),
             high_risk: true,
             response: Some(response),
+            justification: String::new(),
+            scope_label: String::new(),
+            review_notice: String::new(),
+            review_failed: false,
         });
         let zh_rows = feed(Some(&session), Some(&run), &HashSet::new(), false);
         let approval = zh_rows
@@ -5119,6 +5940,21 @@ mod tests {
         assert!(long_h > medium_h + 0.5);
         assert!(capped_h >= long_h);
         assert!((capped_h - 4.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn history_preview_bounds_multiline_titles_and_reply_snippets() {
+        let mut session = Session::new(&Config::default());
+        let user = format!("第一行\r\n\t第二行\n{}", "超长路径".repeat(100));
+        session.messages.push(Message::User { text: user.clone(), attachments: Vec::new() });
+        session.messages.push(Message::assistant(&"输出内容\n\n".repeat(40), ""));
+        let rows = feed(Some(&session), None, &HashSet::new(), false);
+        let turn = rows.iter().find(|row| row.kind == 0).unwrap();
+        assert_eq!(turn.body.as_str(), user);
+        assert!(turn.preview_title.starts_with("第一行 第二行 "));
+        assert_eq!(turn.preview_title.chars().count(), 80);
+        assert_eq!(turn.preview_snippet.chars().count(), 180);
+        assert!(!turn.preview_title.contains('\n') && !turn.preview_snippet.contains('\n'));
     }
 
     #[test]

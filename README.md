@@ -12,8 +12,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/Windows-v0.9.0-2563eb?style=flat-square" alt="Windows v0.9.0"></a>
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/macOS_13+-v0.9.0_Apple_Silicon-0f172a?style=flat-square" alt="macOS v0.9.0 Apple Silicon"></a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.9.1"><img src="https://img.shields.io/badge/Windows-v0.9.1-2563eb?style=flat-square" alt="Windows v0.9.1"></a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.9.1"><img src="https://img.shields.io/badge/macOS_13+-v0.9.1_Apple_Silicon-0f172a?style=flat-square" alt="macOS v0.9.1 Apple Silicon"></a>
   <img src="https://img.shields.io/badge/Built_with-Rust_%2B_Slint-ea580c?style=flat-square" alt="Rust + Slint">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" alt="MIT License"></a>
 </p>
@@ -21,8 +21,8 @@
 <p>
   <strong>简体中文</strong> · <a href="README.en.md">English</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.0/PortCanvas_0.9.0_x64-setup.exe"><strong>下载 Windows v0.9.0</strong></a>
-  · <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.0/PortCanvas_0.9.0_arm64.dmg">macOS v0.9.0 DMG (Apple Silicon)</a>
+  <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.1/PortCanvas_0.9.1_x64-setup.exe"><strong>下载 Windows v0.9.1</strong></a>
+  · <a href="https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.1/PortCanvas_0.9.1_arm64.dmg">macOS v0.9.1 DMG (Apple Silicon)</a>
   · <a href="docs/usage.md">使用说明</a>
   · <a href="docs/plugin-development.md">插件开发规范</a>
   · <a href="https://github.com/JvKan9Zz/PortCanvas/releases">更新日志</a>
@@ -30,7 +30,7 @@
 
 <br>
 
-<img src="assets/preview/workbench-light.png" width="100%" alt="PortCanvas v0.9.0 无边框液态玻璃工作台">
+<img src="assets/preview/workbench-light.png" width="100%" alt="PortCanvas v0.9.1 无边框液态玻璃工作台">
 
 </div>
 
@@ -39,8 +39,8 @@
 ## 设计理念与亮点
 
 - **全链路原生架构**：基于 Rust、Slint（FemtoVG）、原生 VT 终端、原生 RFB 远程桌面与系统级媒体解码构建，彻底告别浏览器壳与高内存占用，安装后无需 Node.js、Rust 或 Python 环境。
-- **全新原生 AI 工作台（「助手」页）**：内置多厂家 API 渠道管理（DeepSeek、OpenAI、Anthropic Claude、Google Gemini、阿里云百炼 DashScope 及自定义 OpenAI 兼容接口），支持多选勾选常用模型、原厂协议校准的四档推理强度（Low / Medium / High / XHigh 与自动降级）、流式输出、联网检索、本机工作区与远端设备文件协同编辑（每轮汇总报告、统一 Diff 预览与原设备身份/内容防覆盖一键撤销）、按需设备连接、带强制确认框的独立后台 `AI 终端`、远端桌面/相机观察、通用插件动作调用及只读应用目录排查。
-- **全新一代无边框液态玻璃引擎（v0.9.0）**：Windows 端内置 FemtoVG Z 序就地 GPU 液态玻璃引擎，提供 `0%–100%` 连续清透至磨砂光学曲线、真实折射与边缘微色散、iOS 风格果冻滑动胶囊与液态滑块、三光路分析式 5 级默认阴影层级（`L0–L4`）及分区自适应高对比文字极性；配合 D3D11 DXGI 硬件视频解码、AVX2/SSSE3 像素转换、就地纹理复用与窗口比例动态自适应背景裁剪，全屏视频背景 CPU 占用降低超过 90%；macOS 端全面覆盖系统原生 `NSGlassEffectView` / `NSVisualEffectView` 材质（含全部二级模态弹窗）与通顶侧栏红绿灯统一顶栏。
+- **全新双机协同原生 AI Agent 工作台（「助手」页，v0.9.1 重大升级）**：内置多厂家 API 渠道管理（DeepSeek、OpenAI、Anthropic Claude、Google Gemini、阿里云百炼 DashScope 及自定义 OpenAI 兼容接口），支持运行态自感知、本机 Shell（跨平台进程树强杀）与跨目录文件读写/Diff/一键撤销、原生多目录 Skills 与 `AGENTS.md` 渐进式加载（设置独立「技能」分页可视化管理）、`+` 扩展菜单（文件/文件夹目录树引用挂载与 7 条内置 `/` 斜杠命令 + 自定义 `.md` 模板）、四档权限（`只读分析` / `逐项审批` / `智能审批` / `⚠️完全放行` 风险确认）与可选「AI 守卫」复核、可选独立 Windows 内核沙箱组件（`PortCanvasSandbox.exe`，默认关闭、主程序零敏感 API 污染）、代理兼容联网方案与长任务断流持续退避重连，同时与远端设备 SFTP、独立后台 `AI 终端`、桌面/相机观察和插件动作无缝联动。
+- **无边框液态玻璃引擎与软件渲染自动降级**：Windows 端保留 `v0.9.0` FemtoVG Z 序就地 GPU 液态玻璃引擎、三光路分析式 5 级默认阴影（`L0–L4`）与 D3D11 硬件视频解码加速；**`v0.9.1` 新增 OpenGL 不可用自动降级软件渲染**，在缺少 OpenGL 2.0+ 驱动的老旧显卡/远程桌面环境下零弹窗自动切换软件渲染（关闭液态玻璃）确保软件始终稳定启动；同时落地灵动岛式胶囊光学对齐、全应用自绘悬浮细胶囊滚动条（`SlimScrollbar`）、全局 `:focus-visible` 消除鼠标点击蓝框与跨平台 macOS Apple Silicon 原生 `NSGlassEffectView` 同步升级。
 - **独立设备性能监控**：常驻「性能」页，实时展示 60 秒 CPU/内存趋势、分核负载与主频、板端各挂载点存储空间、多网卡收发速率与 RTT、多热区温度及系统概览。
 - **百宝工具箱与声明式原生插件引擎**：基于纯 Rust + Slint `declarative-v1` 通用声明式界面与 `pc-worker-v1` 本地工作进程协议构建，全新类型的工具插件无需更新主程序即可通过 HTTPS + Minisign 签名目录独立上架，也可在「上传插件」二级菜单中离线导入 `.pcplugin` 或导出离线开发规范文档；Windows 默认落盘至安装目录 `plugins/`，macOS 存放于应用数据目录 `plugins/`。
 - **一处连接，处处协同**：左侧导航浮岛配合右侧可拖拽共享终端抽屉，在查看远程桌面、传输文件、排查性能、使用 AI 工作台或运行工具插件时，随时拉出同一组持久化 `tmux` 终端，不打断当前工作流。
@@ -106,8 +106,8 @@
 
 | 平台 | 最新版本 | 安装包 | 说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **v0.9.0** | [**PortCanvas_0.9.0_x64-setup.exe**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.0/PortCanvas_0.9.0_x64-setup.exe) | 稳定通道，内置签名自动更新；搭载全新 FemtoVG 内联液态玻璃引擎、三光路 5 级阴影层级、D3D11 硬件视频解码与窗口比例自适应背景、AI 悬浮输入框与历史回溯刻度条；采用 Windows 系统默认字体与 DirectWrite 锐利渲染；新装资料保存在安装目录 `data/`，插件位于 `plugins/`，静默运行日志位于 `debuglogs/`（上限 10 MiB），原地升级沿用既有资料 |
-| **macOS 13.0+ (Apple Silicon)** | **v0.9.0** | [**PortCanvas_0.9.0_arm64.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.0/PortCanvas_0.9.0_arm64.dmg) | 仅支持 Apple Silicon (`arm64`)，同步 v0.9.0 全量新功能并保留系统原生 `NSGlassEffectView` / `NSVisualEffectView` 材质与通顶侧栏设计（ad-hoc 签名，校验码见 GitHub Release）；Intel Mac 用户继续安全保留在 [v0.8.6 Universal](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.6)，详见 [Mac 安装说明](docs/macos.md) |
+| **Windows x64** | **v0.9.1** | [**PortCanvas_0.9.1_x64-setup.exe**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.1/PortCanvas_0.9.1_x64-setup.exe) | 稳定通道，内置签名自动更新；全新升级双机协同本机 AI Agent（Skills、`/` 斜杠命令、四档权限、AI 守卫、长任务断流重连与可选独立内核沙箱组件）、OpenGL 不可用自动降级软件渲染、远端 SFTP 删除删后 `lstat` 复核、日志页多行命令防溢出与全应用悬浮细胶囊滚动条；新装资料保存在安装目录 `data/`，插件位于 `plugins/`，静默运行日志位于 `debuglogs/`（上限 10 MiB），原地升级沿用既有资料 |
+| **macOS 13.0+ (Apple Silicon)** | **v0.9.1** | [**PortCanvas_0.9.1_arm64.dmg**](https://github.com/JvKan9Zz/PortCanvas/releases/download/v0.9.1/PortCanvas_0.9.1_arm64.dmg) | 仅支持 Apple Silicon (`arm64`)，同步 v0.9.1 全量新功能与修复并保留系统原生 `NSGlassEffectView` / `NSVisualEffectView` 材质与通顶侧栏设计（ad-hoc 签名，校验码见 GitHub Release）；Intel Mac 用户继续安全保留在 [v0.8.6 Universal](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.6)，详见 [Mac 安装说明](docs/macos.md) |
 
 <details>
 <summary><strong>资料迁移、软件内更新与历史版本说明</strong></summary>
@@ -115,7 +115,7 @@
 - **配置迁移与备份**：在「设备」页点击「导入数据」，可预览并导入 `.portcanvas` 配置包或旧版资料，导入前自动创建备份。本机加密凭据（含 SSH 与 AI 渠道 API 密钥）采用 Windows DPAPI / macOS Keychain 保护，导出配置包时不会携带密码、私钥和 API 密钥。
 - **自动更新与问题反馈**：Windows 与 macOS 正式版均支持在「设置 → 关于」检查并完成经 Minisign 签名校验的稳定通道更新，也可点击「反馈问题」导出最新运行日志协助排查；正式版插件目录仅允许 HTTPS 与 Minisign 签名校验。
 - **远端 Linux 依赖**：板端按需复用已有的 SSH、Python 3、`tmux`、SFTP、`x11vnc`、FFmpeg / OpenCV；缺失组件可由电脑下载并通过 SSH 放入用户隔离缓存（当前自动准备面向 Ubuntu 20.04 ARM64 控制器），不替换系统 SDK 或已有程序。
-- **历史归档**：[v0.8.6](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.6) · [v0.8.5](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.5) · [v0.8.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.4) · [v0.8.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.3) · [v0.8.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.2) · [v0.8.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.1) · [v0.8.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.0) · [v0.7.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.4) · [v0.7.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.3) · [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [全部 Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
+- **历史归档**：[v0.9.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.9.0) · [v0.8.6](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.6) · [v0.8.5](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.5) · [v0.8.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.4) · [v0.8.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.3) · [v0.8.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.2) · [v0.8.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.1) · [v0.8.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.8.0) · [v0.7.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.4) · [v0.7.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.3) · [v0.7.2](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.2) · [v0.7.1](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.1) · [v0.7.0](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.7.0) · [v0.6.4](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.4) · [v0.6.3](https://github.com/JvKan9Zz/PortCanvas/releases/tag/v0.6.3) · [全部 Releases](https://github.com/JvKan9Zz/PortCanvas/releases)
 
 </details>
 

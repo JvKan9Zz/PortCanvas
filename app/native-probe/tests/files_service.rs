@@ -775,3 +775,52 @@ async fn assistant_remote_undo_rejects_missing_or_mismatched_device_and_succeeds
     until("SFTP B closed", || fixture_b.counts.files.active.load(Ordering::SeqCst) == 0).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn remote_delete_detects_silent_ok_when_target_persists_and_discards_session() -> Result<()> {
+    let (f, s, root) = fixture().await?;
+    let file = root.join("remote/keep.py");
+    std::fs::write(&file, b"print('still here')\n")?;
+    let _ = s.files.list(Side::Remote, "/".into()).await?;
+    let opened_before = f.counts.files.opened.load(Ordering::SeqCst);
+
+    // Simulate a broken/cached SFTP peer returning StatusCode::Ok without deleting the entry.
+    f.counts.files.fake_remove_ok.store(true, Ordering::SeqCst);
+    let removal = json!({"generation": s.devices.generation(), "parent": "/", "names": ["keep.py"]});
+    let state = s
+        .files
+        .remove_remote(serde_json::from_value(removal.clone())?, confirm(true))
+        .await?;
+    assert_eq!(state["phase"], "failed");
+    assert_eq!(state["busy"], false);
+    assert_eq!(state["completed"], 0);
+    assert_eq!(state["currentFile"], "/keep.py");
+    let msg = state["message"].as_str().unwrap();
+    assert!(msg.contains("/keep.py") && msg.contains("仍然存在"), "unexpected message: {msg}");
+    assert!(file.exists(), "file must still exist under fake_remove_ok");
+    // Ensure English i18n translates the template cleanly.
+    let en = portcanvas_core::i18n::text(msg, portcanvas_core::preferences::Language::English);
+    assert!(en.contains("/keep.py") && en.contains("still exists"), "unexpected en: {en}");
+
+    // Failed post-delete verification must discard the cached SFTP session so the next list opens a fresh one.
+    f.counts.files.fake_remove_ok.store(false, Ordering::SeqCst);
+    let listing = s.files.list(Side::Remote, "/".into()).await?;
+    assert!(f.counts.files.opened.load(Ordering::SeqCst) > opened_before);
+    assert_eq!(listing["entries"][0]["name"], "keep.py");
+
+    // Now a genuine deletion completes cleanly and clears currentFile.
+    let state = s
+        .files
+        .remove_remote(serde_json::from_value(removal)?, confirm(true))
+        .await?;
+    assert_eq!(state["phase"], "completed");
+    assert_eq!(state["completed"], 1);
+    assert_eq!(state["currentFile"], "");
+    assert!(!file.exists());
+    let after = s.files.list(Side::Remote, "/".into()).await?;
+    assert!(after["entries"].as_array().unwrap().is_empty());
+
+    s.shutdown().await;
+    until("all SFTP sessions closed", || f.counts.files.active.load(Ordering::SeqCst) == 0).await;
+    Ok(())
+}

@@ -1,3 +1,4 @@
+import {SlimScrollView} from "slim_scrollbar.slint";
 import {CheckBox} from "check_box.slint";
 import {ScrollView,VerticalBox,HorizontalBox} from "std-widgets.slint";
 import {FormInput} from "form_input.slint";
@@ -30,7 +31,7 @@ export component DevicesView inherits Rectangle {
             Rectangle {preferred-height:0px;min-height:0px;vertical-stretch:1;background:AppColors.inset;border-radius:16px;border-width:1px;border-color:AppColors.edge;
                 VerticalBox {padding:14px;spacing:10px;
                     Text {text:root.tr("已保存的设备",root.english)+"  "+root.devices.length;font-size:11px;color:AppColors.muted;vertical-stretch:0;}
-                    ScrollView {min-height:0px;vertical-stretch:1;viewport-width:self.visible-width;viewport-height:saved.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                    SlimScrollView {min-height:0px;vertical-stretch:1;viewport-width:self.visible-width;viewport-height:saved.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                         saved:=VerticalBox {padding:0px;spacing:6px;min-width:0px;
                             for device in root.devices:DeviceListItem {name:device.name;address:device.address;selected:root.selected-id==device.id;enabled:root.editable;clicked=>{root.select-device(device.id);}}
                             if root.devices.length==0:Text {text:root.tr("暂无设备",root.english);color:AppColors.muted;font-size:12px;horizontal-alignment:center;}
@@ -41,7 +42,7 @@ export component DevicesView inherits Rectangle {
             Rectangle {preferred-height:0px;min-height:0px;vertical-stretch:1;background:AppColors.inset;border-radius:16px;border-width:1px;border-color:AppColors.edge;
                 VerticalBox {padding:14px;spacing:10px;
                     HorizontalBox {padding:0px;spacing:6px;vertical-stretch:0;Text {text:root.tr("局域网设备",root.english)+"  "+root.found.length;font-size:11px;color:AppColors.muted;}ActivityIndicator {active:root.discovering;}}
-                    ScrollView {min-height:0px;vertical-stretch:1;viewport-width:self.visible-width;viewport-height:found.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+                    SlimScrollView {min-height:0px;vertical-stretch:1;viewport-width:self.visible-width;viewport-height:found.preferred-height;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
                         found:=VerticalBox {padding:0px;spacing:6px;min-width:0px;
                             for device in root.found:DeviceListItem {name:device.address;address:"SSH · 22";selected:root.host==device.id;enabled:root.editable;clicked=>{root.select-found(device.id);}}
                             if root.found.length==0:Text {text:root.tr("未发现设备",root.english);color:AppColors.muted;font-size:12px;horizontal-alignment:center;}
@@ -53,7 +54,7 @@ export component DevicesView inherits Rectangle {
             }
         }
         VerticalBox {padding:10px;spacing:12px;
-        editor-scroll:=ScrollView {min-height:0px;viewport-width:self.visible-width;viewport-height:max(self.visible-height,editor.preferred-height+16px);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+        editor-scroll:=SlimScrollView {min-height:0px;viewport-width:self.visible-width;viewport-height:max(self.visible-height,editor.preferred-height+16px);vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
             editor:=VerticalBox {x:8px;y:6px;width:editor-scroll.visible-width - 16px;height:self.preferred-height;padding:0px;spacing:root.height>660px?16px:10px;
                 HorizontalBox {padding:0px;spacing:12px;vertical-stretch:0;
                     Rectangle {width:44px;height:44px;horizontal-stretch:0;border-radius:14px;background:AppColors.soft;border-width:1px;border-color:AppColors.edge;Image {x:12px;y:12px;width:20px;height:20px;source:@image-url("icons/about.svg");colorize:AppColors.accent-ink;}}

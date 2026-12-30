@@ -248,6 +248,13 @@ fn start_connect(
         });
     }));
 }
+pub(super) fn choose_sandbox(ui: &Workbench) -> Option<std::path::PathBuf> {
+    ui.window().with_winit_window(|window| {
+        rfd::FileDialog::new().set_parent(window)
+            .add_filter("PortCanvasSandbox.exe", &["exe"]).pick_file()
+    }).flatten()
+}
+
 pub(super) fn text(source: &str, english: bool) -> String {
     if source.is_empty() {
         return String::new();
@@ -416,7 +423,6 @@ pub fn run() -> Result<()> {
             .with_title_hidden(true)
     });
     backend.backend_name("winit".into())
-        .renderer_name("femtovg".into())
         .select()?;
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -1068,6 +1074,11 @@ pub fn run() -> Result<()> {
         move |accepted| {
             if let Some(ui) = weak.upgrade() {
                 let kind = ui.get_dialog_kind();
+                if kind == 23 {
+                    ui.set_dialog_kind(0);
+                    ui.invoke_ai_respond_permission_mode(accepted);
+                    return;
+                }
                 if kind == 22 {
                     ui.set_dialog_kind(0);
                     let notice = disconnect_notices.lock().unwrap().take_active();
@@ -1683,5 +1694,136 @@ mod windows_font_tests {
             .expect("Segoe UI + registered fallbacks must cover fullwidth CJK punctuation");
         i_slint_renderer_femtovg::verify_windows_ui_glyphs("Consolas", sample)
             .expect("Consolas + registered fallbacks must cover fullwidth CJK punctuation");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod control_regression_tests {
+    use slint::{
+        platform::{PointerEventButton, WindowEvent},
+        ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    slint::slint! {
+        import {AppColors} from "action_button.slint";
+        import {LiquidSlider} from "liquid_slider.slint";
+        import {SegmentedChoice} from "settings_controls.slint";
+        import {SelectPopup, SelectPopupHost} from "select_popup.slint";
+
+        export component CancelHarness inherits Window {
+            width: 320px;
+            height: 200px;
+            in-out property <float> slider-value: 30;
+            in-out property <int> seg-index: 0;
+            in-out property <int> modal-mask: 1;
+            in property <[string]> seg-model: ["A", "B", "C"];
+            out property <bool> slider-holding: slider.is-holding;
+            out property <bool> slider-dragging: slider.is-dragging;
+            out property <float> slider-morph: slider.active-morph;
+            out property <bool> seg-holding: seg.is-holding;
+            out property <bool> seg-dragging: seg.is-dragging;
+            out property <float> seg-morph: seg.active-morph;
+            out property <bool> popup-open: SelectPopup.opened;
+            callback slider-released(float);
+            callback seg-selected(int);
+            public function open-select-popup() {
+                SelectPopup.model = ["One", "Two"];
+                SelectPopup.current = 0;
+                SelectPopup.anchor-x = 20px;
+                SelectPopup.anchor-y = 20px;
+                SelectPopup.anchor-width = 120px;
+                SelectPopup.anchor-height = 32px;
+                SelectPopup.serial += 1;
+                SelectPopup.opened = true;
+            }
+            changed modal-mask => {
+                if root.modal-mask != 0 {
+                    SelectPopup.opened = false;
+                }
+            }
+            init => {
+                AppColors.motion = false;
+                AppColors.inline-glass = true;
+            }
+            slider:= LiquidSlider {
+                x: 20px; y: 16px; width: 280px; height: 38px;
+                value <=> root.slider-value;
+                minimum: 0; maximum: 100; step: 1;
+                released(v) => { root.slider-released(v); }
+            }
+            seg:= SegmentedChoice {
+                x: 20px; y: 74px; width: 260px; height: 38px;
+                model: root.seg-model;
+                current-index: root.seg-index;
+                selected(i) => { root.seg-index = i; root.seg-selected(i); }
+            }
+            SelectPopupHost { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+        }
+    }
+
+    #[test]
+    fn slider_segmented_cancel_rollback_and_nested_modal_mask_dismiss_popup() {
+        crate::run_on_slint_test_thread(|| {
+            let harness = CancelHarness::new().expect("create CancelHarness");
+            let model = Rc::new(VecModel::<SharedString>::from(vec![
+                "A".into(),
+                "B".into(),
+                "C".into(),
+            ]));
+            harness.set_seg_model(ModelRc::from(model));
+            let win = harness.window();
+            win.dispatch_event(WindowEvent::Resized {
+                size: LogicalSize::new(320.0, 200.0),
+            });
+
+            let slider_commits = Rc::new(Cell::new(0usize));
+            let sc = slider_commits.clone();
+            harness.on_slider_released(move |_| sc.set(sc.get() + 1));
+
+            let seg_commits = Rc::new(Cell::new(0usize));
+            let gc = seg_commits.clone();
+            harness.on_seg_selected(move |_| gc.set(gc.get() + 1));
+
+            // 1) LiquidSlider: left press -> drag -> PointerExited (Other+Cancel) rolls back to 30
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(100.0, 35.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_slider_holding());
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(240.0, 35.0),
+            });
+            assert!(harness.get_slider_dragging());
+            assert!(harness.get_slider_value() > 60.0);
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert!(!harness.get_slider_holding());
+            assert!(!harness.get_slider_dragging());
+            assert_eq!(harness.get_slider_value(), 30.0);
+            assert_eq!(slider_commits.get(), 0);
+
+            // 2) SegmentedChoice: left press -> drag to segment C -> PointerExited cancels cleanly
+            win.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(60.0, 93.0),
+                button: PointerEventButton::Left,
+            });
+            assert!(harness.get_seg_holding());
+            win.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(245.0, 93.0),
+            });
+            assert!(harness.get_seg_dragging());
+            win.dispatch_event(WindowEvent::PointerExited);
+            assert!(!harness.get_seg_holding());
+            assert!(!harness.get_seg_dragging());
+            assert_eq!(harness.get_seg_index(), 0);
+            assert_eq!(seg_commits.get(), 0);
+
+            // 3) Nested modal bitmask transition (1 -> 3) dismisses stale SelectPopup
+            harness.invoke_open_select_popup();
+            assert!(harness.get_popup_open());
+            harness.set_modal_mask(1 | 2);
+            slint::platform::update_timers_and_animations();
+            assert!(!harness.get_popup_open());
+        });
     }
 }

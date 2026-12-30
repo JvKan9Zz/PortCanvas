@@ -1,5 +1,5 @@
 use super::{
-    diagnostics::{list, read_lines, scoped_path, search, strip_root, within},
+    diagnostics::{ensure_editable_path, list, read_lines, scoped_path, search, strip_root, within},
     diff::{replace_unique, revert_with, write_snapshot},
     redact, Attachment, Diagnostics, Permission, TurnFileTracker,
 };
@@ -16,8 +16,30 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Approval {
+    Denied,
     Automatic,
     Required,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SessionGrant {
+    Directory(PathBuf),
+    CommandPrefix { cwd: PathBuf, prefix: String, directory: PathBuf },
+}
+
+impl SessionGrant {
+    pub fn covers(&self, candidate: &Self) -> bool {
+        let simplified = dunce::simplified;
+        let within_path = |path: &Path, root: &Path| within(simplified(path), simplified(root));
+        match (self, candidate) {
+            (Self::Directory(root), Self::Directory(dir)) => within_path(dir, root),
+            (Self::CommandPrefix { cwd, prefix, directory },
+                Self::CommandPrefix { cwd: next_cwd, prefix: next_prefix, directory: next_directory }) =>
+                prefix == next_prefix && within_path(cwd, next_cwd) && within_path(next_cwd, cwd)
+                    && within_path(next_directory, directory),
+            _ => false,
+        }
+    }
 }
 
 pub struct WorkbenchObservation<'a> {
@@ -112,6 +134,15 @@ pub enum ToolRequest {
     DeleteWorkspaceFile {
         path: PathBuf,
     },
+    RunLocalCommand { command: String, cwd: Option<PathBuf>, timeout_seconds: Option<u64> },
+    ListLocalFiles { #[serde(default)] path: PathBuf },
+    ReadLocalFile { path: PathBuf, start_line: Option<usize>, lines: Option<usize> },
+    SearchLocalFiles { #[serde(default)] path: PathBuf, query: String },
+    CopyLocalPath { source: PathBuf, destination: PathBuf },
+    WriteLocalFile { path: PathBuf, content: String },
+    EditLocalFile { path: PathBuf, old: String, new: String },
+    DeleteLocalFile { path: PathBuf },
+    ReadSkill { name: String, reference: Option<PathBuf> },
     GetRemoteDeviceStatus,
     ListRemoteFiles {
         #[serde(default)]
@@ -211,6 +242,7 @@ pub enum ToolRequest {
     },
     ReadAttachment {
         attachment_id: uuid::Uuid,
+        path: Option<PathBuf>,
         #[serde(default)]
         start_line: Option<usize>,
         #[serde(default)]
@@ -231,10 +263,118 @@ fn install_root() -> String { "install".into() }
 impl ToolRequest {
     pub fn parse(name: &str, args: Value) -> Result<Self> {
         let mut args = args.as_object().context("工具参数须为对象。")?.clone();
+        if Self::supports_justification(name) {
+            let justification = args.remove("justification");
+            ensure!(justification.as_ref().is_none_or(|value| value.is_null() || value.is_string()),
+                "工具审批理由必须为文本。");
+        }
         args.insert("kind".into(), name.into());
         // serde's diagnostic can echo an invalid, potentially sensitive value.
         serde_json::from_value(Value::Object(args))
             .map_err(|_| anyhow::anyhow!("助手工具参数无效。"))
+    }
+
+    fn supports_justification(name: &str) -> bool {
+        matches!(name, "run_local_command" | "run_terminal_command"
+            | "write_local_file" | "edit_local_file" | "delete_local_file" | "copy_local_path"
+            | "write_workspace_file" | "edit_workspace_file" | "delete_workspace_file"
+            | "write_remote_file" | "edit_remote_file" | "delete_remote_file"
+            | "upload_remote_file" | "download_remote_file")
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        match self {
+            Self::RunLocalCommand { command, .. } => super::local_exec::readonly(command),
+            Self::ListAppFiles { .. } | Self::ReadAppFile { .. } | Self::SearchAppLogs { .. }
+            | Self::SearchAppFiles { .. } | Self::ListWorkspaceFiles { .. }
+            | Self::ReadWorkspaceFile { .. } | Self::SearchWorkspace { .. }
+            | Self::ListLocalFiles { .. } | Self::ReadLocalFile { .. }
+            | Self::SearchLocalFiles { .. } | Self::ReadSkill { .. }
+            | Self::GetRemoteDeviceStatus | Self::ListSavedDevices | Self::GetDiscoverySnapshot
+            | Self::ListTerminalTabs | Self::ReadTerminalOutput { .. }
+            | Self::ListRemoteFiles { .. } | Self::ReadRemoteFile { .. }
+            | Self::SearchRemoteFile { .. } | Self::PreviewRemoteEdit { .. }
+            | Self::ListRunLogs { .. } | Self::ReadRunLog { .. }
+            | Self::GetDeviceMetrics | Self::GetDesktopStatus | Self::CaptureDesktopFrame
+            | Self::ListInstalledPlugins | Self::ListPluginActions { .. }
+            | Self::GetPoseTelemetry | Self::CaptureCameraFrame { .. }
+            | Self::ReadAttachment { .. } | Self::WebSearch { .. } | Self::FetchWebpage { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn requires_single_approval(&self, remote: Option<&super::RemoteFolder>) -> bool {
+        match self {
+            Self::DeleteWorkspaceFile { .. } | Self::DeleteLocalFile { .. } | Self::DeleteRemoteFile { .. } => true,
+            Self::WriteLocalFile { path, .. } | Self::EditLocalFile { path, .. }
+            | Self::CopyLocalPath { destination: path, .. } => is_match_program(path),
+            // A general shell may launch code that writes or deletes under any root.
+            Self::RunTerminalCommand { .. } => true,
+            Self::RunLocalCommand { command, .. } => !super::local_exec::readonly(command)
+                && super::local_exec::brokered_copy(command).is_none(),
+            _ => self.high_risk_with_remote(remote),
+        }
+    }
+
+    pub fn approval_scope(&self, context: &ToolContext) -> Result<Option<SessionGrant>> {
+        use super::local_exec::{brokered_copy, file_path};
+        let base = context.workspace.as_deref();
+        let resolve = |input: &Path, cwd, missing| file_path(&context.diagnostics, input, cwd, missing);
+        let (target, command) = match self {
+            Self::WriteLocalFile { path, .. } | Self::EditLocalFile { path, .. } => (resolve(path, base, true)?, None),
+            Self::CopyLocalPath { source, destination } => {
+                resolve(source, base, false)?;
+                (resolve(destination, base, true)?, None)
+            }
+            Self::RunLocalCommand { command, cwd, .. } => {
+                let Some((prefix, source, destination)) = brokered_copy(command) else { return Ok(None) };
+                let cwd = resolve(cwd.as_deref().unwrap_or_else(|| Path::new("")), base, false)?;
+                ensure!(cwd.is_dir(), "本机命令需要有效目录。");
+                resolve(&source, Some(&cwd), false)?;
+                (resolve(&destination, Some(&cwd), true)?, Some((cwd, prefix)))
+            }
+            _ => return Ok(None),
+        };
+        if is_match_program(&target) {
+            return Ok(None);
+        }
+        let directory = target.parent().context("请选择有效的目标目录。")?.to_path_buf();
+        Ok(Some(match command {
+            Some((cwd, prefix)) => SessionGrant::CommandPrefix { cwd, prefix, directory },
+            None => SessionGrant::Directory(directory),
+        }))
+    }
+
+    pub fn auto_review_candidate(&self, context: &ToolContext, remote: Option<&super::RemoteFolder>) -> bool {
+        match self {
+            Self::WriteLocalFile { .. } | Self::EditLocalFile { .. } | Self::CopyLocalPath { .. } => {
+                !self.requires_single_approval_with_context(context, remote)
+                    && self.approval_scope(context).is_ok_and(|scope| scope.is_some())
+            }
+            Self::RunLocalCommand { command, .. } => {
+                !self.is_read_only() && !is_destructive_local_command(command)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn requires_single_approval_with_context(
+        &self, context: &ToolContext, remote: Option<&super::RemoteFolder>
+    ) -> bool {
+        if self.requires_single_approval(remote) {
+            return true;
+        }
+        match self {
+            Self::WriteWorkspaceFile { path, .. } | Self::EditWorkspaceFile { path, .. }
+            | Self::DownloadRemoteFile { local_path: path, .. } =>
+                context.writable(path, true).is_ok_and(|path| is_match_program(&path)),
+            Self::WriteLocalFile { .. } | Self::EditLocalFile { .. } | Self::CopyLocalPath { .. } =>
+                self.approval_scope(context).is_ok_and(|scope| scope.is_none()),
+            Self::RunLocalCommand { command, .. } if !self.is_read_only() =>
+                super::local_exec::brokered_copy(command).is_some()
+                    && self.approval_scope(context).is_ok_and(|scope| scope.is_none()),
+            _ => false,
+        }
     }
 
     pub fn high_risk(&self) -> bool {
@@ -257,6 +397,9 @@ impl ToolRequest {
             false
         };
         match self {
+            Self::RunLocalCommand { command, .. } => !super::local_exec::readonly(command),
+            Self::CopyLocalPath { .. } | Self::WriteLocalFile { .. } | Self::EditLocalFile { .. }
+            | Self::DeleteLocalFile { .. } => true,
             Self::RunTerminalCommand { .. }
             | Self::DeleteWorkspaceFile { .. }
             | Self::DeleteRemoteFile { .. } => true,
@@ -274,18 +417,82 @@ impl ToolRequest {
         }
     }
 
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::RunLocalCommand { .. } | Self::ListLocalFiles { .. } |
+            Self::ReadLocalFile { .. } | Self::SearchLocalFiles { .. } | Self::CopyLocalPath { .. } |
+            Self::WriteLocalFile { .. } | Self::EditLocalFile { .. } | Self::DeleteLocalFile { .. } |
+            Self::ReadSkill { .. })
+    }
+
+    pub fn local_edit_preview(&self, context: &ToolContext) -> Result<Option<String>> {
+        use super::local_exec::{self, FileAction};
+        let action = match self {
+            Self::CopyLocalPath { source, destination } => FileAction::Copy(source, destination),
+            Self::WriteLocalFile { path, content } => FileAction::Write(path, content),
+            Self::EditLocalFile { path, old, new } => FileAction::Edit(path, old, new),
+            Self::DeleteLocalFile { path } => FileAction::Delete(path),
+            _ => return Ok(None),
+        };
+        local_exec::edit_preview(&context.diagnostics, context.workspace.as_deref(), action).map(Some)
+    }
+
+    pub async fn execute_local(
+        &self,
+        context: &ToolContext,
+        skills: &super::Skills,
+        permission: Permission,
+        approved: bool,
+        tracker: &std::sync::Mutex<TurnFileTracker>,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        self.execute_local_with_sandbox(context, skills, permission, approved, tracker, cancel, None).await
+    }
+
+    pub async fn execute_local_with_sandbox(
+        &self,
+        context: &ToolContext,
+        skills: &super::Skills,
+        permission: Permission,
+        approved: bool,
+        tracker: &std::sync::Mutex<TurnFileTracker>,
+        cancel: &CancellationToken,
+        sandbox: Option<&super::sandbox::Policy>,
+    ) -> Result<String> {
+        use super::local_exec::{self, FileAction};
+        self.authorize(permission, approved, None)?;
+        ensure!(
+            approved || permission == Permission::Full || !self.requires_single_approval_with_context(context, None),
+            "此工具仅可单次批准。"
+        );
+        ensure!(!cancel.is_cancelled(), "请求已停止。");
+        let base = context.workspace.as_deref();
+        let action = match self {
+            Self::RunLocalCommand { command, cwd, timeout_seconds } => {
+                return local_exec::run(&context.diagnostics, base, command, cwd.as_deref(),
+                    *timeout_seconds, cancel, tracker, sandbox).await;
+            }
+            Self::ReadSkill { name, reference } => return skills.read(name, reference.as_deref()),
+            Self::ListLocalFiles { path } => FileAction::List(path),
+            Self::ReadLocalFile { path, start_line, lines } => FileAction::Read(path, *start_line, *lines),
+            Self::SearchLocalFiles { path, query } => FileAction::Search(path, query),
+            Self::CopyLocalPath { source, destination } => FileAction::Copy(source, destination),
+            Self::WriteLocalFile { path, content } => FileAction::Write(path, content),
+            Self::EditLocalFile { path, old, new } => FileAction::Edit(path, old, new),
+            Self::DeleteLocalFile { path } => FileAction::Delete(path),
+            _ => bail!("该工具不属于本机工具集。"),
+        };
+        local_exec::file_action(&context.diagnostics, base, action, Some(&mut tracker.lock().unwrap()))
+    }
+
     pub fn is_web(&self) -> bool {
         matches!(self, Self::WebSearch { .. } | Self::FetchWebpage { .. })
     }
 
     pub async fn execute_web(&self, permission: Permission, approved: bool) -> Result<String> {
-        ensure!(
-            self.approval(permission) == Approval::Automatic || approved,
-            "此工具须经批准后执行。"
-        );
+        self.authorize(permission, approved, None)?;
         match self {
             Self::WebSearch { query, max_results } => super::web::search(query, *max_results).await,
-            Self::FetchWebpage { url } => super::web::fetch(url).await,
+            Self::FetchWebpage { url } => super::web::fetch(url, permission.into()).await,
             _ => bail!("该工具不用于访问公开网页。"),
         }
     }
@@ -300,9 +507,12 @@ impl ToolRequest {
         remote: Option<&super::RemoteFolder>,
     ) -> Approval {
         match permission {
+            Permission::ReadOnly => {
+                if self.is_read_only() { Approval::Automatic } else { Approval::Denied }
+            }
             Permission::AskAll => Approval::Required,
             Permission::Smart => {
-                if self.high_risk_with_remote(remote) {
+                if self.requires_single_approval(remote) || self.high_risk_with_remote(remote) {
                     Approval::Required
                 } else {
                     Approval::Automatic
@@ -310,6 +520,14 @@ impl ToolRequest {
             }
             Permission::Full => Approval::Automatic,
         }
+    }
+
+    pub(crate) fn authorize(&self, permission: Permission, approved: bool,
+        remote: Option<&super::RemoteFolder>) -> Result<()> {
+        let approval = self.approval_with_remote(permission, remote);
+        ensure!(approval != Approval::Denied, "只读分析模式禁止此操作。");
+        ensure!(approved || approval == Approval::Automatic, "此工具须经批准后执行。");
+        Ok(())
     }
 
     pub async fn execute_workbench(
@@ -320,10 +538,7 @@ impl ToolRequest {
         cancel: &CancellationToken,
     ) -> Result<WorkbenchOutput> {
         ensure!(self.is_workbench(), "该工具不属于工作台接口。");
-        ensure!(
-            approved || self.approval(permission) == Approval::Automatic,
-            "此工具须经批准后执行。"
-        );
+        self.authorize(permission, approved, None)?;
         let observation = WorkbenchObservation {
             request: self,
             permission,
@@ -372,6 +587,13 @@ impl ToolRequest {
 
     pub fn target(&self) -> String {
         let value = match self {
+            Self::RunLocalCommand { command, cwd, .. } => format!("{}\n{}", redact(command), cwd.as_deref().map_or_else(
+                || "Current local workspace".to_string(), |path| redact(&path.display().to_string()))),
+            Self::ListLocalFiles { path } | Self::ReadLocalFile { path, .. } |
+            Self::SearchLocalFiles { path, .. } | Self::WriteLocalFile { path, .. } |
+            Self::EditLocalFile { path, .. } | Self::DeleteLocalFile { path } => redact(&path.display().to_string()),
+            Self::CopyLocalPath { source, destination } => redact(&format!("{} → {}",source.display(),destination.display())),
+            Self::ReadSkill { name, .. } => redact(name),
             Self::ListAppFiles { root, path }
             | Self::ReadAppFile { root, path, .. }
             | Self::SearchAppFiles { root, path, .. } => {
@@ -502,6 +724,7 @@ impl ToolContext {
             !self.diagnostics.is_protected(&path),
             "应用目录仅允许读取。"
         );
+        ensure_editable_path(&path)?;
         // Canonicalize an existing file to account for aliases such as Windows short names.
         match dunce::canonicalize(&path) {
             Ok(resolved) => {
@@ -509,6 +732,7 @@ impl ToolContext {
                     within(&resolved, &root) && !self.diagnostics.is_protected(&resolved),
                     "应用目录仅允许读取。"
                 );
+                ensure_editable_path(&resolved)?;
                 ensure!(fs::metadata(&resolved)?.is_file(), "请选择普通文件。");
                 return Ok(resolved);
             }
@@ -522,7 +746,9 @@ impl ToolContext {
                                 "应用目录仅允许读取。"
                             );
                             ensure!(resolved.is_dir(), "请选择普通文件。");
-                            return Ok(resolved.join(path.strip_prefix(parent)?));
+                            let resolved = resolved.join(path.strip_prefix(parent)?);
+                            ensure_editable_path(&resolved)?;
+                            return Ok(resolved);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => return Err(error.into()),
@@ -555,7 +781,16 @@ impl ToolContext {
 
     pub fn revert_file_changes(&self, changes: &[super::FileChange]) -> Result<()> {
         revert_with(changes, |path, allow_missing| {
-            self.writable(path, allow_missing)
+            if let Some(local) = path.to_str().and_then(|s| s.strip_prefix("local:")) {
+                let path = Path::new(local);
+                ensure!(path.is_absolute(), "撤销需要本机绝对路径。");
+                let absolute = super::local_exec::resolve(path, None, allow_missing)?;
+                ensure_editable_path(&absolute)?;
+                ensure!(!self.diagnostics.is_protected(&absolute), "不能修改应用保护目录。");
+                Ok(absolute)
+            } else {
+                self.writable(path, allow_missing)
+            }
         })
     }
 
@@ -578,10 +813,7 @@ impl ToolContext {
         approved: bool,
         tracker: Option<&mut TurnFileTracker>,
     ) -> Result<String> {
-        ensure!(
-            approved || request.approval(permission) == Approval::Automatic,
-            "此工具须经批准后执行。"
-        );
+        request.authorize(permission, approved, None)?;
         let result = match request {
             ToolRequest::ListAppFiles { root, path } => {
                 list(&self.app_path(root, path)?)?
@@ -651,7 +883,7 @@ impl ToolContext {
                 search(&self.read_workspace_path(path)?, query)?
             }
             ToolRequest::WriteWorkspaceFile { path, content } => {
-                ensure!(content.len() <= 4 * 1024 * 1024, "工具单次最多可写入 4 MiB。");
+                ensure!(content.len() <= 16 * 1024 * 1024, "工具单次最多可写入 16 MiB。");
                 let path = self.writable(path, true)?;
                 ensure!(
                     approved || permission == Permission::Full || !is_match_program(&path),
@@ -668,8 +900,8 @@ impl ToolContext {
                 );
                 ensure!(!old.is_empty(), "请提供要替换的原文。");
                 ensure!(
-                    fs::metadata(&path)?.len() <= 4 * 1024 * 1024 && new.len() <= 4 * 1024 * 1024,
-                    "工具单次最多可编辑 4 MiB。"
+                    fs::metadata(&path)?.len() <= 16 * 1024 * 1024 && new.len() <= 16 * 1024 * 1024,
+                    "工具单次最多可编辑 16 MiB。"
                 );
                 let revised = replace_unique(fs::read_to_string(&path)?, old, new)?;
                 self.apply_workspace_edit(&path, Some(&revised), tracker)?;
@@ -684,6 +916,7 @@ impl ToolContext {
             }
             ToolRequest::ReadAttachment {
                 attachment_id,
+                path,
                 start_line,
                 lines,
             } => self
@@ -691,7 +924,7 @@ impl ToolContext {
                 .iter()
                 .find(|attachment| attachment.id == *attachment_id)
                 .context("此会话中找不到该附件。")?
-                .read_reference(start_line.unwrap_or(1), lines.unwrap_or(200))?,
+                .read_reference(path.as_deref(), start_line.unwrap_or(1), lines.unwrap_or(200))?,
             ToolRequest::GetRemoteDeviceStatus => {
                 let state = self
                     .devices
@@ -725,10 +958,9 @@ impl ToolSpec {
         connected: bool,
         remote_files: bool,
         references: bool,
-        web_search_enabled: bool,
         snapshots: bool,
     ) -> Vec<Self> {
-        let mut specs = Self::available(workspace, connected, remote_files, references, web_search_enabled);
+        let mut specs = Self::available(workspace, connected, remote_files, references);
         let string = |key| (key, "string", false);
         specs.extend([
             spec("list_saved_devices", "List saved device names and IDs and the active SSH connection status.", &[]),
@@ -826,7 +1058,6 @@ impl ToolSpec {
         connected: bool,
         remote_files: bool,
         references: bool,
-        web_search_enabled: bool,
     ) -> Vec<Self> {
         let path = ("path", "string", true);
         let optional_path = ("path", "string", false);
@@ -839,13 +1070,18 @@ impl ToolSpec {
             spec("read_app_file", "Read redacted UTF-8 lines in a read-only application folder: install, data, debuglogs, logs or plugins.", &[root, path, start, lines]),
             spec("search_app_files", "Search text under a read-only application folder or an absolute application path. Defaults to the install directory.", &[root, optional_path, query]),
             spec("search_app_logs", "Search redacted application logs for a literal string.", &[query]),
+            spec("run_local_command", "Run a command in the local PC shell (PowerShell 7/CMD on Windows, zsh/sh on macOS/Linux). Default timeout 30s, max 1800s, with process-tree cleanup on timeout or cancel. Strict read-only commands auto-run in Smart mode; mutating or general shell commands require explicit confirmation in Smart/AskAll modes and auto-run in Full mode. Prefer local/workspace file tools for tracked Diff & one-click undo edits.", &[("command", "string", true), ("cwd", "string", false), ("timeout_seconds", "integer", false)]),
+            spec("list_local_files", "List a local directory. Absolute paths can address another workspace.", &[optional_path]),
+            spec("read_local_file", "Read redacted UTF-8 lines in a local file (streaming line read, no whole-file size cap).", &[path, start, lines]),
+            spec("search_local_files", "Search ordinary local text files for a literal query.", &[query, optional_path]),
+            spec("copy_local_path", "Copy a regular file up to 128 MiB (supports binary files; tracks Diff/undo for UTF-8 text up to 16 MiB and auto-creates missing parent directories).", &[("source", "string", true), ("destination", "string", true)]),
+            spec("write_local_file", "Write a UTF-8 text file up to 16 MiB (auto-creates missing parent directories).", &[path, ("content", "string", true)]),
+            spec("edit_local_file", "Replace a unique exact string in a UTF-8 file up to 16 MiB.", &[path, ("old", "string", true), ("new", "string", true)]),
+            spec("delete_local_file", "Delete a single ordinary UTF-8 file, retaining an undo snapshot.", &[path]),
+            spec("read_skill", "Read the enabled skill named in the runtime manifest (SKILL.md or any file inside its skill directory, such as references/* or scripts/*).", &[("name", "string", true), ("reference", "string", false)]),
+            spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
+            spec("fetch_webpage", "Read text from an HTTP or HTTPS webpage within the active permission mode. Returns the source URL and visible text.", &[("url", "string", true)]),
         ];
-        if web_search_enabled {
-            specs.extend([
-                spec("web_search", "Search public webpages and documentation. Returns titles, links and snippets. Default 5 results, maximum 8.", &[query, ("max_results", "integer", false)]),
-                spec("fetch_webpage", "Read text from a public HTTP or HTTPS webpage. Returns the source URL and visible text.", &[("url", "string", true)]),
-            ]);
-        }
         if workspace {
             specs.extend([
                 spec(
@@ -865,7 +1101,7 @@ impl ToolSpec {
                 ),
                 spec(
                     "write_workspace_file",
-                    "Create or replace a text file under an existing workspace directory.",
+                    "Create or replace a UTF-8 text file up to 16 MiB in the selected workspace (auto-creates missing parent directories).",
                     &[path, ("content", "string", true)],
                 ),
                 spec(
@@ -903,8 +1139,8 @@ impl ToolSpec {
         if references {
             specs.push(spec(
                 "read_attachment",
-                "Read redacted UTF-8 text from an attached file by its attachment ID.",
-                &[("attachment_id", "string", true), start, lines],
+                "Read redacted UTF-8 text from an attached file by ID. For a folder reference, supply a path relative to its root.",
+                &[("attachment_id", "string", true), optional_path, start, lines],
             ));
         }
         specs
@@ -912,10 +1148,16 @@ impl ToolSpec {
 }
 
 fn spec(name: &'static str, description: &'static str, fields: &[(&str, &str, bool)]) -> ToolSpec {
-    let properties: serde_json::Map<_, _> = fields
+    let mut properties: serde_json::Map<_, _> = fields
         .iter()
         .map(|(key, kind, _)| ((*key).into(), json!({ "type": kind })))
         .collect();
+    if ToolRequest::supports_justification(name) {
+        properties.insert("justification".into(), json!({
+            "type": "string",
+            "description": "Briefly explain why this operation is needed for the user's request."
+        }));
+    }
     let required: Vec<_> = fields
         .iter()
         .filter_map(|(key, _, required)| required.then_some(*key))
@@ -925,4 +1167,62 @@ fn spec(name: &'static str, description: &'static str, fields: &[(&str, &str, bo
         description,
         input: json!({ "type": "object", "properties": properties, "required": required }),
     }
+}
+
+fn is_destructive_local_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    let markers = [
+        "match_program", "rm ", "rm\t", "rmdir", "remove-item", "del ", "del\t",
+        "erase ", "format ", "diskpart", "bcdedit", "reg delete", "shutdown",
+        "restart-computer", "stop-computer", "clear-content", "git reset --hard",
+        "git clean", "git push --force", "git push -f",
+    ];
+    markers.iter().any(|marker| lower.contains(marker))
+}
+
+#[derive(Default)]
+pub struct RepeatToolGuard {
+    last: Option<(String, serde_json::Value)>,
+    count: u8,
+}
+
+impl RepeatToolGuard {
+    pub fn observe(&mut self, call: &super::ToolCall) -> bool {
+        let mut args = call.arguments.clone();
+        if let Some(object) = args.as_object_mut() {
+            object.remove("justification");
+        }
+        let key = (call.name.clone(), args);
+        if self.last.as_ref() == Some(&key) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.last = Some(key);
+            self.count = 1;
+        }
+        self.count == 3
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::{super::ToolCall, RepeatToolGuard};
+
+    #[test]
+    fn repeat_guard_warns_once_and_restarts_after_a_different_call_or_turn() {
+        let mut guard = RepeatToolGuard::default();
+        let mut call = ToolCall { id: "one".into(), name: "read_local_file".into(),
+            arguments: serde_json::json!({"path":"a","lines":5}) };
+        assert!(!guard.observe(&call));
+        call.arguments = serde_json::from_str(r#"{"lines":5,"path":"a"}"#).unwrap();
+        assert!(!guard.observe(&call));
+        assert!(guard.observe(&call));
+        assert!(!guard.observe(&call));
+        call.arguments["path"] = "b".into();
+        assert!(!guard.observe(&call));
+        call.arguments["path"] = "a".into();
+        assert!(!guard.observe(&call));
+        let mut next_turn = RepeatToolGuard::default();
+        assert!(!next_turn.observe(&call));
+    }
+
 }

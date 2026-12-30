@@ -1,5 +1,6 @@
 import {Palette} from "std-widgets.slint";
 export global AppColors {in-out property <bool> macos:false;in-out property <bool> native-material:false;in-out property <bool> inline-glass:false;in-out property <bool> adaptive-surface-dark:false;in-out property <float> glass-opacity:1.0;in-out property <bool> english:false;in-out property <color> preferred-accent:#356ce5;
+    in-out property <bool> keyboard-focus:false;
     out property <int> bold-weight:macos?600:700;
     out property <int> medium-weight:macos?500:600;
     out property <int> body-weight:macos?400:(inline-glass?500:400);
@@ -72,10 +73,16 @@ export component ActionButton inherits Rectangle {
     property <float> press-morph:AppColors.motion&&root.enabled&&touch.pressed?1.0:0.0;
     animate press-morph {duration:AppColors.motion?(touch.pressed?95ms:220ms):0ms;easing:cubic-bezier(0.22,1.35,0.36,1);}
     property <bool> press-crystal:AppColors.inline-glass&&!AppColors.high-contrast&&!root.primary&&!root.danger&&root.press-morph>0.01;
+    property <bool> has-leading:root.has-icon||root.busy;
+    property <length> icon-size:root.busy?18px:16px;
+    property <length> pad-left:root.has-leading?clamp(round(((self.height - root.icon-size)*0.52 + 2px)/1px)*1px,7px,12px):clamp(round((self.height*0.42)/1px)*1px,9px,16px);
+    property <length> pad-right:root.has-leading?clamp(round((self.height*0.45)/1px)*1px,11px,16px):clamp(round((self.height*0.42)/1px)*1px,9px,16px);
+    property <length> cap-gap:self.height<=24px?5px:self.height<=32px?6px:7px;
+    property <bool> show-focus:AppColors.keyboard-focus&&keys.has-focus;
     min-width:64px;height:36px;horizontal-stretch:0;vertical-stretch:0;
-    preferred-width:label.preferred-width + 24px + (root.has-icon||root.busy?24px:0px);
-    border-radius:10px;border-width:root.press-crystal?0px:1px;
-    border-color:root.danger&&root.enabled?AppColors.danger.with-alpha(0.38):root.btn-edge;
+    preferred-width:label.preferred-width + root.pad-left + root.pad-right + (root.has-leading?root.icon-size + root.cap-gap:0px);
+    border-radius:min(self.width,self.height)/2;border-width:root.show-focus?2px:(root.press-crystal?0px:1px);
+    border-color:root.show-focus?(root.danger?AppColors.danger:AppColors.accent):root.danger&&root.enabled?AppColors.danger.with-alpha(0.38):root.btn-edge;
     background:!root.enabled?(AppColors.inline-glass?(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.12 + 0.26 * AppColors.eff-op):rgba(15,23,42,0.06 + 0.10 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.06 + 0.08 * AppColors.eff-op):rgba(241,246,255,0.14 + 0.40 * AppColors.eff-op))):AppColors.inset):root.primary?(touch.pressed?AppColors.accent.darker(1.12):touch.has-hover?AppColors.accent.darker(1.06):AppColors.accent):root.danger?(AppColors.inline-glass&&!AppColors.dark&&!root.surface-dark?(touch.pressed?rgba(254,205,211,0.58 + 0.34 * AppColors.eff-op):touch.has-hover?rgba(254,226,226,0.48 + 0.40 * AppColors.eff-op):rgba(255,241,242,0.34 + 0.50 * AppColors.eff-op)):(touch.pressed?AppColors.danger.with-alpha(0.24 + 0.08 * AppColors.eff-op):touch.has-hover?AppColors.danger.with-alpha(0.18 + 0.08 * AppColors.eff-op):AppColors.danger.with-alpha(0.12 + 0.08 * AppColors.eff-op))):root.press-crystal?transparent:AppColors.inline-glass?(root.selected||touch.pressed?(AppColors.dark?(root.surface-dark?rgba(51,65,85,0.36 + 0.46 * AppColors.eff-op):rgba(30,41,59,0.22 + 0.18 * AppColors.eff-op)):(root.surface-dark?rgba(226,239,255,0.26 + 0.14 * AppColors.eff-op):rgba(218,233,252,0.34 + 0.54 * AppColors.eff-op))):touch.has-hover?(AppColors.dark?(root.surface-dark?rgba(30,41,59,0.30 + 0.48 * AppColors.eff-op):rgba(15,23,42,0.16 + 0.18 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.22 + 0.14 * AppColors.eff-op):rgba(255,255,255,0.36 + 0.56 * AppColors.eff-op))):(AppColors.dark?(root.surface-dark?rgba(15,23,42,0.22 + 0.50 * AppColors.eff-op):rgba(15,23,42,0.10 + 0.16 * AppColors.eff-op)):(root.surface-dark?rgba(255,255,255,0.13 + 0.15 * AppColors.eff-op):rgba(255,255,255,0.24 + 0.60 * AppColors.eff-op)))):(root.selected?AppColors.soft:touch.pressed?AppColors.soft:touch.has-hover?AppColors.field:AppColors.surface.with-alpha(0.7));
     // Authentic iOS 26/27 elastic outward press swell + crystal clarity morph while held.
     transform-origin:{x:self.width/2,y:self.height/2};
@@ -90,9 +97,9 @@ export component ActionButton inherits Rectangle {
         opacity:root.press-morph;
         background:root.surface-dark?#070dc801:#070d4801;
     }
-    Image {visible:root.has-icon&&!root.busy;x:12px;y:(parent.height - 16px)/2;width:16px;height:16px;source:root.icon;colorize:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.btn-ink;}
-    progress-dots:=ActivityIndicator {active:root.busy;ink:root.enabled&&root.primary?AppColors.on-accent:AppColors.accent;x:12px;y:(parent.height - 18px)/2;}
-    label:=Text {x:root.has-icon||root.busy?36px:12px;y:0px;width:parent.width - 24px - (root.has-icon||root.busy?24px:0px);height:parent.height;text:root.text;color:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.selected?AppColors.accent-ink:root.btn-ink;font-size:12px;font-weight:AppColors.medium-weight;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
-    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Return||event.text==" "{root.clicked();return accept;}return reject;}}
-    touch:=TouchArea {enabled:root.enabled;clicked=>{keys.focus();root.clicked();}}
+    Image {visible:root.has-icon&&!root.busy;x:root.pad-left;y:(parent.height - 16px)/2;width:16px;height:16px;source:root.icon;colorize:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.btn-ink;}
+    progress-dots:=ActivityIndicator {active:root.busy;ink:root.enabled&&root.primary?AppColors.on-accent:AppColors.accent;x:root.pad-left;y:(parent.height - 18px)/2;}
+    label:=Text {x:root.has-leading?root.pad-left + root.icon-size + root.cap-gap:root.pad-left;y:AppColors.macos?0px:-0.5px;width:max(0px,parent.width - root.pad-left - root.pad-right - (root.has-leading?root.icon-size + root.cap-gap:0px));height:parent.height;text:root.text;color:!root.enabled?root.btn-muted:root.primary?AppColors.on-accent:root.danger?AppColors.danger:root.selected?AppColors.accent-ink:root.btn-ink;font-size:12px;font-weight:AppColors.medium-weight;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+    keys:=FocusScope {enabled:root.enabled;key-pressed(event)=>{if event.text==Key.Tab{AppColors.keyboard-focus=true;return reject;}if event.text==Key.Return||event.text==" "{AppColors.keyboard-focus=true;root.clicked();return accept;}return reject;}}
+    touch:=TouchArea {enabled:root.enabled;clicked=>{AppColors.keyboard-focus=false;root.clicked();}}
 }

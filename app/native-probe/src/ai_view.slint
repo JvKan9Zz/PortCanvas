@@ -1,8 +1,11 @@
+import {SlimScrollView, SlimScrollbar} from "slim_scrollbar.slint";
 import {ScrollView,VerticalBox,HorizontalBox,Palette} from "std-widgets.slint";
 import {ActionButton,ActivityIndicator,AppColors} from "action_button.slint";
+import {CapsuleMetrics} from "capsule_metrics.slint";
 import {ContextMenu} from "context_menu.slint";
 import {FormInput} from "form_input.slint";
 import {SelectBox} from "select_box.slint";
+import {SelectPopup} from "select_popup.slint";
 import {SegmentedChoice} from "settings_controls.slint";
 import {DesktopTool} from "desktop_tool.slint";
 import {ToolHint} from "tool_hint.slint";
@@ -45,10 +48,16 @@ export struct AiFeedItem {
     title: string,
     subtitle: string,
     body: string,
+    preview-title: string,
+    preview-snippet: string,
     collapsed: bool,
     status: int,
     risk-level: int,
     approval-id: string,
+    approval-reason: string,
+    approval-scope: string,
+    approval-review: string,
+    approval-review-failed: bool,
     has-thumbnail: bool,
     thumbnail: image,
     duration-ms: int,
@@ -80,16 +89,18 @@ export struct AiFetchedModelItem {
 component AiPill inherits Rectangle {
     in property <string> text;
     in property <color> tone: AppColors.muted;
-    preferred-width: pill-label.preferred-width + 14px;
-    max-width: pill-label.preferred-width + 14px;
+    property <length> pad-h: CapsuleMetrics.pad-pure-text(self.height);
+    preferred-width: pill-label.preferred-width + root.pad-h * 2;
+    max-width: pill-label.preferred-width + root.pad-h * 2;
     height: 22px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 7px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     background: root.tone.with-alpha(0.12);
     pill-label:= Text {
-        x: 7px;
-        width: parent.width - 14px;
+        x: root.pad-h;
+        y: CapsuleMetrics.text-y-nudge;
+        width: max(0px, parent.width - root.pad-h * 2);
         height: parent.height;
         text: root.text;
         font-size: 11px;
@@ -478,7 +489,7 @@ component AiChannelForm inherits VerticalBox {
                 color: AppColors.muted;
                 horizontal-alignment: center;
             }
-            if root.fetched-models.length > 0: ScrollView {
+            if root.fetched-models.length > 0: SlimScrollView {
                 height: min(160px, models-list.preferred-height);
                 viewport-width: self.visible-width;
                 viewport-height: models-list.preferred-height;
@@ -632,7 +643,7 @@ export component AiFeedCard inherits VerticalBox {
     callback copy(string);
     callback resend(string, string) -> bool;
     in property <bool> streaming;
-    callback respond-approval(string, bool);
+    callback respond-approval(string, int);
     callback stop-terminal();
     callback open-diff(string, string);
     callback revert-turn(string);
@@ -924,7 +935,9 @@ export component AiFeedCard inherits VerticalBox {
     }
 
     // 4a = Compact tool execution timeline step (scaled down inside expanded trace)
-    if root.item.kind == 4 && root.item.status != 4: VerticalBox {
+    if root.item.kind == 4 && root.item.status != 4: tool-step := VerticalBox {
+        property <bool> show-target: root.item.subtitle != root.item.preview-snippet;
+        property <bool> expandable: root.item.body != "" || self.show-target;
         padding-left: 12px;
         padding-right: 4px;
         padding-top: 0px;
@@ -933,6 +946,7 @@ export component AiFeedCard inherits VerticalBox {
 
         Rectangle {
             height: 24px;
+            clip: true;
             vertical-stretch: 0;
             border-radius: 7px;
             background: step-touch.has-hover ? AppColors.field.with-alpha(0.55) : transparent;
@@ -973,43 +987,44 @@ export component AiFeedCard inherits VerticalBox {
 
                 Text {
                     horizontal-stretch: 0;
+                    min-width: 0px;
+                    overflow: elide;
                     text: root.item.title;
                     font-size: 11px;
                     color: root.item.status == 3 ? AppColors.danger : AppColors.muted;
                     vertical-alignment: center;
                 }
 
-                if root.item.subtitle != "": HorizontalBox {
-                    padding: 0px;
-                    spacing: 0px;
+                // Only the remaining row width belongs to the command preview.
+                Rectangle {
+                    min-width: 0px;
+                    preferred-width: 0px;
                     horizontal-stretch: 1;
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        Rectangle {
-                            min-width: 36px;
-                            preferred-width: step-sub-txt.preferred-width + 10px;
-                            height: 18px;
-                            border-radius: 5px;
-                            background: AppColors.inset;
-                            border-width: 1px;
-                            border-color: AppColors.edge;
-                            step-sub-txt:= Text {
-                                x: 5px;
-                                width: parent.width - 10px;
-                                height: parent.height;
-                                text: root.item.subtitle;
-                                font-family: AppColors.macos ? "Menlo" : "Consolas";
-                                font-size: 10px;
-                                color: AppColors.muted;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
+                    clip: true;
+                    if root.item.preview-snippet != "": Rectangle {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: min(parent.width, step-sub-txt.preferred-width + 10px);
+                        height: 18px;
+                        border-radius: 5px;
+                        background: AppColors.inset;
+                        border-width: 1px;
+                        border-color: AppColors.edge;
+                        clip: true;
+                        step-sub-txt:= Text {
+                            x: 5px;
+                            width: max(0px, parent.width - 10px);
+                            height: parent.height;
+                            text: root.item.preview-snippet;
+                            font-family: AppColors.macos ? "Menlo" : "Consolas";
+                            font-size: 10px;
+                            color: AppColors.muted;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                            overflow: elide;
                         }
                     }
-                    Rectangle { background: transparent; horizontal-stretch: 1; }
                 }
-                if root.item.subtitle == "": Rectangle { background: transparent; horizontal-stretch: 1; }
 
                 if root.item.risk-level == 1: VerticalLayout {
                     alignment: center;
@@ -1038,7 +1053,7 @@ export component AiFeedCard inherits VerticalBox {
                         tone: root.item.status == 1 ? AppColors.accent-ink : AppColors.danger;
                     }
                 }
-                if root.item.body != "": VerticalLayout {
+                if tool-step.expandable: VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
                     Image {
@@ -1053,12 +1068,12 @@ export component AiFeedCard inherits VerticalBox {
             }
 
             step-touch:= TouchArea {
-                enabled: root.interactive && root.item.body != "";
+                enabled: root.interactive && tool-step.expandable;
                 clicked => { root.toggle(root.item.id); }
             }
         }
 
-        if !root.item.collapsed && root.item.body != "": HorizontalBox {
+        if !root.item.collapsed && tool-step.expandable: HorizontalBox {
             padding-left: 11px;
             padding-right: 4px;
             padding-top: 1px;
@@ -1084,7 +1099,15 @@ export component AiFeedCard inherits VerticalBox {
                         height: min(160px, max(48px, 252px * self.source.height / max(1, self.source.width)));
                         image-fit: contain;
                     }
-                    SelectableText {
+                    if tool-step.show-target: SelectableText {
+                        enabled: root.interactive;
+                        text: root.item.subtitle;
+                        font-family: AppColors.macos ? "Menlo" : "Consolas";
+                        font-size: 10.5px;
+                        text-color: AppColors.muted;
+                        wrap: char-wrap;
+                    }
+                    if root.item.body != "": SelectableText {
                         enabled: root.interactive;
                         text: root.item.body;
                         font-family: AppColors.macos ? "Menlo" : "Consolas";
@@ -1192,6 +1215,27 @@ export component AiFeedCard inherits VerticalBox {
                     }
                 }
 
+                if root.item.approval-review-failed || root.item.approval-review != "": Text {
+                    text: root.item.approval-review-failed
+                        ? root.tr("AI 守卫复核失败（技术异常），请人工审批。", root.english)
+                        : root.tr("AI 守卫建议拦截", root.english) + " · " + root.item.approval-review;
+                    font-size: 12px;
+                    font-weight: AppColors.bold-weight;
+                    color: root.warn-tone;
+                    wrap: word-wrap;
+                }
+                if root.item.approval-reason != "": Text {
+                    text: root.tr("AI 操作理由", root.english) + " · " + root.item.approval-reason;
+                    font-size: 12px;
+                    color: root.warn-tone;
+                    wrap: word-wrap;
+                }
+                if root.item.approval-scope != "": Text {
+                    text: root.item.approval-scope;
+                    font-size: 11px;
+                    color: AppColors.muted;
+                    overflow: elide;
+                }
                 if root.item.approval-id != "": HorizontalBox {
                     padding: 0px;
                     spacing: 8px;
@@ -1202,14 +1246,20 @@ export component AiFeedCard inherits VerticalBox {
                         text: root.tr("拒绝", root.english);
                         danger: true;
                         enabled: root.interactive;
-                        clicked => { root.respond-approval(root.item.approval-id, false); }
+                        clicked => { root.respond-approval(root.item.approval-id, 0); }
+                    }
+                    if root.item.approval-scope != "": ActionButton {
+                        height: 30px;
+                        text: root.tr("本会话放行此类", root.english);
+                        enabled: root.interactive;
+                        clicked => { root.respond-approval(root.item.approval-id, 2); }
                     }
                     ActionButton {
                         height: 30px;
-                        text: root.item.title == "run_terminal_command" ? root.tr("允许执行", root.english) : root.tr("批准执行", root.english);
+                        text: root.tr("仅本次允许", root.english);
                         primary: true;
                         enabled: root.interactive;
-                        clicked => { root.respond-approval(root.item.approval-id, true); }
+                        clicked => { root.respond-approval(root.item.approval-id, 1); }
                     }
                 }
             }
@@ -1829,13 +1879,14 @@ export component AiFeedCard inherits VerticalBox {
             ActivityIndicator { active: true; ink: AppColors.accent; }
         }
         Text {
-            horizontal-stretch: 0;
+            horizontal-stretch: 1;
+            min-width: 0px;
             text: root.item.title;
             font-size: 12.5px;
             color: AppColors.muted;
+            overflow: elide;
             vertical-alignment: center;
         }
-        Rectangle { background: transparent; horizontal-stretch: 1; }
     }
 }
 
@@ -1862,7 +1913,7 @@ component AiFeedScrollView inherits Rectangle {
     callback toggle-item(string);
     callback copy-text(string);
     callback resend-message(string, string) -> bool;
-    callback respond-approval(string, bool);
+    callback respond-approval(string, int);
     callback stop-terminal();
     callback open-diff(string, string);
     callback revert-turn(string);
@@ -1892,13 +1943,13 @@ component AiFeedScrollView inherits Rectangle {
     property <bool> preview-visible: root.show-timeline && root.active-turn-idx >= 0 && root.active-turn-idx < root.feed.length;
     property <length> preview-w: min(304px, max(180px, root.width - 56px));
     property <WindowDragRegion> preview-region: root.preview-visible ? {
-        x: (root.absolute-position.x + max(10px, root.width - root.preview-w - 48px)) / 1px,
+        x: (root.absolute-position.x + max(10px, feed-scroll.width - root.preview-w - 48px)) / 1px,
         y: (root.absolute-position.y + clamp(root.active-turn-rail-y - 36px, 10px, max(10px, root.height - root.bottom-inset - 90px))) / 1px,
         width: root.preview-w / 1px,
         height: 84
     } : {x:0, y:0, width:0, height:0};
     property <WindowDragRegion> scroll-btn-region: root.away-from-bottom ? {
-        x: (root.absolute-position.x + root.width - 42px) / 1px,
+        x: (root.absolute-position.x + feed-scroll.width - 42px) / 1px,
         y: (root.absolute-position.y + root.height - root.bottom-inset - 42px) / 1px,
         width: 34,
         height: 34
@@ -1929,50 +1980,13 @@ component AiFeedScrollView inherits Rectangle {
 
     pure function turn-title(idx: int) -> string {
         if idx < 0 || idx >= root.feed.length { return ""; }
-        if root.feed[idx].body != "" { return root.feed[idx].body; }
-        if root.feed[idx].subtitle != "" { return root.feed[idx].subtitle; }
-        return root.tr("用户消息", root.english);
+        return root.feed[idx].preview-title != ""
+            ? root.feed[idx].preview-title : root.tr("用户消息", root.english);
     }
 
     pure function turn-preview(idx: int) -> string {
         if idx < 0 || idx >= root.feed.length { return ""; }
-        if idx + 1 < root.feed.length {
-            if root.feed[idx + 1].kind == 0 { return ""; }
-            if (root.feed[idx + 1].kind == 1 || root.feed[idx + 1].kind == 7 || root.feed[idx + 1].kind == 8 || root.feed[idx + 1].kind == 3) && root.feed[idx + 1].body != "" {
-                return root.feed[idx + 1].body;
-            }
-        }
-        if idx + 2 < root.feed.length {
-            if root.feed[idx + 2].kind == 0 { return ""; }
-            if (root.feed[idx + 2].kind == 1 || root.feed[idx + 2].kind == 7 || root.feed[idx + 2].kind == 8 || root.feed[idx + 2].kind == 3) && root.feed[idx + 2].body != "" {
-                return root.feed[idx + 2].body;
-            }
-        }
-        if idx + 3 < root.feed.length {
-            if root.feed[idx + 3].kind == 0 { return ""; }
-            if (root.feed[idx + 3].kind == 1 || root.feed[idx + 3].kind == 7 || root.feed[idx + 3].kind == 8 || root.feed[idx + 3].kind == 3) && root.feed[idx + 3].body != "" {
-                return root.feed[idx + 3].body;
-            }
-        }
-        if idx + 4 < root.feed.length {
-            if root.feed[idx + 4].kind == 0 { return ""; }
-            if (root.feed[idx + 4].kind == 1 || root.feed[idx + 4].kind == 7 || root.feed[idx + 4].kind == 8 || root.feed[idx + 4].kind == 3) && root.feed[idx + 4].body != "" {
-                return root.feed[idx + 4].body;
-            }
-        }
-        if idx + 5 < root.feed.length {
-            if root.feed[idx + 5].kind == 0 { return ""; }
-            if (root.feed[idx + 5].kind == 1 || root.feed[idx + 5].kind == 7 || root.feed[idx + 5].kind == 8 || root.feed[idx + 5].kind == 3) && root.feed[idx + 5].body != "" {
-                return root.feed[idx + 5].body;
-            }
-        }
-        if idx + 6 < root.feed.length {
-            if root.feed[idx + 6].kind == 0 { return ""; }
-            if (root.feed[idx + 6].kind == 1 || root.feed[idx + 6].kind == 7 || root.feed[idx + 6].kind == 8 || root.feed[idx + 6].kind == 3) && root.feed[idx + 6].body != "" {
-                return root.feed[idx + 6].body;
-            }
-        }
-        return "";
+        return root.feed[idx].preview-snippet;
     }
 
     Timer {
@@ -2010,7 +2024,8 @@ component AiFeedScrollView inherits Rectangle {
     }
 
     feed-scroll:= ScrollView {
-        width: parent.width;
+        x: 0px;
+        width: max(0px, parent.width - (root.feed.length > 0 ? feed-bar.width : 0px));
         height: parent.height;
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, feed-content.preferred-height);
@@ -2208,6 +2223,20 @@ component AiFeedScrollView inherits Rectangle {
         );
     }
 
+    feed-bar:= SlimScrollbar {
+        x: parent.width - self.width;
+        y: 0px;
+        height: max(0px, feed-scroll.visible-height - root.bottom-inset);
+        enabled: root.enabled;
+        page: self.height;
+        extent: root.feed.length > 0 ? self.height - root.bottom-y : self.height;
+        offset: -feed-scroll.viewport-y;
+        moved(position) => {
+            feed-scroll.viewport-y = -position;
+            root.auto-follow = -position <= root.bottom-y + 20px;
+        }
+    }
+
     // GPT-style right-edge history message timeline rail:
     // - At rest: uniform compact short dashes (8px) whose thickness reflects each turn's task duration,
     //   with only the active scrolled-to turn highlighted brightly.
@@ -2234,7 +2263,7 @@ component AiFeedScrollView inherits Rectangle {
         property <length> wave-center-y: root.active-turn-idx >= 0
             ? root.active-turn-tick-y
             : self.prox-y;
-        x: parent.width - 42px;
+        x: feed-scroll.width - 42px;
         width: 40px;
         height: min(self.avail-h, max(12px, self.list-h + self.pad-y * 2));
         y: max(10px, (self.avail-h - self.height) / 2 + 6px);
@@ -2422,8 +2451,8 @@ component AiFeedScrollView inherits Rectangle {
             ? root.feed[root.active-turn-idx].duration-label
             : "";
         width: root.preview-w;
-        height: preview-col.preferred-height;
-        x: max(10px, parent.width - self.width - 48px);
+        height: min(104px, preview-col.preferred-height);
+        x: max(10px, feed-scroll.width - self.width - 48px);
         y: clamp(
             root.active-turn-rail-y + 6px - self.height / 2,
             10px,
@@ -2457,20 +2486,33 @@ component AiFeedScrollView inherits Rectangle {
             padding-bottom: 11px;
             spacing: 5px;
             HorizontalBox {
+                height: 18px;
+                min-width: 0px;
                 padding: 0px;
                 spacing: 8px;
                 vertical-stretch: 0;
-                Text {
+                Rectangle {
                     horizontal-stretch: 1;
-                    text: preview-card.p-title;
-                    font-size: 12.5px;
-                    font-weight: AppColors.bold-weight;
-                    color: root.preview-ink;
-                    overflow: elide;
-                    vertical-alignment: center;
+                    min-width: 0px;
+                    height: 18px;
+                    background: transparent;
+                    clip: true;
+                    HorizontalLayout {
+                        Text {
+                            min-width: 0px;
+                            height: 18px;
+                            text: preview-card.p-title;
+                            font-size: 12.5px;
+                            font-weight: AppColors.bold-weight;
+                            color: root.preview-ink;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
                 if preview-card.p-duration != "": Text {
                     horizontal-stretch: 0;
+                    height: 18px;
                     text: preview-card.p-duration;
                     font-size: 10.5px;
                     color: root.preview-muted;
@@ -2478,7 +2520,8 @@ component AiFeedScrollView inherits Rectangle {
                 }
             }
             Rectangle {
-                height: min(52px, preview-snippet.preferred-height);
+                height: min(44px, preview-snippet.preferred-height);
+                min-width: 0px;
                 clip: true;
                 background: transparent;
                 vertical-stretch: 0;
@@ -2497,7 +2540,7 @@ component AiFeedScrollView inherits Rectangle {
 
     // Floating 50% Liquid Glass scroll-to-bottom button (independent polarity over its own bottom-right region)
     if root.away-from-bottom: scroll-bottom-btn:= Rectangle {
-        x: parent.width - 42px;
+        x: feed-scroll.width - 42px;
         y: parent.height - root.bottom-inset - 42px;
         width: 34px;
         height: 34px;
@@ -2586,7 +2629,7 @@ component AiModelEffortPicker inherits Rectangle {
     height: 32px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
+    border-radius: CapsuleMetrics.radius(self.width, self.height);
     border-width: 1px;
     border-color: root.popup-open ? AppColors.accent.with-alpha(0.55) : picker-touch.has-hover ? AppColors.accent.with-alpha(0.32) : AppColors.edge;
     background: !root.enabled ? AppColors.inset
@@ -3034,10 +3077,9 @@ export component AiView inherits Rectangle {
     in property <[string]> model-options;
     in-out property <int> model-option-index: 0;
     in property <bool> model-confirmation-open;
-    property <int> composer-focus-ticket;
+    in-out property <int> composer-focus-ticket;
     in-out property <int> reasoning-effort: 1;
-    in-out property <int> permission-mode: 1;
-    in-out property <bool> web-search-enabled: true;
+    in-out property <int> permission-mode: 2;
     in property <float> glass-opacity: 1.0;
     in property <color> fade-color: AppColors.surface;
     in property <bool> has-wallpaper: false;
@@ -3082,10 +3124,12 @@ export component AiView inherits Rectangle {
     callback select-model-option(int);
     callback set-reasoning-effort(int);
     callback set-permission-mode(int);
-    callback set-web-search(bool);
     callback open-diff(string, string);
     callback revert-turn(string);
     callback attach-files();
+    callback attach-folder();
+    callback slash-suggestions(string, bool) -> [string];
+    pure callback slash-name(string) -> string;
     callback remove-attachment(string);
     callback send();
     callback send-quick-prompt(string);
@@ -3096,7 +3140,7 @@ export component AiView inherits Rectangle {
     callback toggle-item(string);
     callback copy-text(string);
     callback resend-message(string, string) -> bool;
-    callback respond-approval(string, bool);
+    callback respond-approval(string, int);
     callback stop-terminal();
     callback compact-context();
     pure callback step-turn(int, int) -> int;
@@ -3186,11 +3230,9 @@ export component AiView inherits Rectangle {
     property <int> force-scroll-ticket: 0;
     property <length> chat-avail: max(0px, root.width - (root.sidebar-open ? (root.compact ? 206px : 238px) : 0px));
     property <bool> show-telemetry: root.chat-avail >= 720px;
-    property <bool> show-full-auto-pill: root.permission-mode == 2 && root.chat-avail >= 900px;
     property <bool> tight-bar: root.chat-avail < 850px;
     property <bool> ultra-tight-bar: root.chat-avail < 650px;
     property <bool> roomy-compact-bar: root.chat-avail >= 520px;
-    property <bool> show-web-label: root.chat-avail >= 780px;
 
     background: transparent;
     vertical-stretch: 1;
@@ -3387,7 +3429,7 @@ export component AiView inherits Rectangle {
                     }
                 }
 
-                ScrollView {
+                SlimScrollView {
                     vertical-stretch: 1;
                     viewport-width: self.visible-width;
                     viewport-height: session-list.preferred-height;
@@ -3877,7 +3919,69 @@ export component AiView inherits Rectangle {
             }
 
             // Floating Scroll-Through Bottom Composer Dock (Slot 3 Liquid Glass with LiveUI guardrail!)
-            Rectangle {
+            composer-dock := Rectangle {
+                property <int> popup-ticket: -1;
+                property <int> delivery: SelectPopup.committed;
+                property <bool> attachments-menu: false;
+                property <bool> insert-only: false;
+                property <bool> popup-open: SelectPopup.opened && self.popup-ticket == SelectPopup.serial;
+
+                function close-popup() {
+                    if self.popup-open { SelectPopup.opened = false; }
+                }
+                function open-popup(entries: [string], anchor-x: length, anchor-y: length, panel-width: length, attachments: bool) {
+                    if entries.length == 0 {
+                        if !self.attachments-menu { self.close-popup(); }
+                        return;
+                    }
+                    if !self.popup-open || self.attachments-menu != attachments {
+                        ContextMenu.close();
+                        SelectPopup.opened = false;
+                        SelectPopup.serial += 1;
+                        self.popup-ticket = SelectPopup.serial;
+                        self.attachments-menu = attachments;
+                        self.insert-only = false;
+                    }
+                    SelectPopup.keep-anchor-focus = true;
+                    SelectPopup.force-upward = true;
+                    SelectPopup.danger-index = -1;
+                    SelectPopup.anchor-x = anchor-x;
+                    SelectPopup.anchor-y = anchor-y;
+                    SelectPopup.anchor-width = panel-width;
+                    SelectPopup.anchor-height = 0px;
+                    SelectPopup.model = entries;
+                    SelectPopup.current = -1;
+                    SelectPopup.highlighted = 0;
+                    SelectPopup.opened = true;
+                }
+                function update-slash(text: string) {
+                    let choices = root.slash-suggestions(text, root.english);
+                    self.open-popup(choices, self.absolute-position.x, self.absolute-position.y, min(365px, self.width), false);
+                }
+                changed delivery => {
+                    if self.delivery == self.popup-ticket && root.enabled {
+                        let result = SelectPopup.result;
+                        composer-input.focus();
+                        if self.attachments-menu {
+                            if result == 0 { root.attach-files(); }
+                            if result == 1 { root.attach-folder(); }
+                            if result == 2 { self.update-slash("/"); }
+                        } else if result >= 0 && result < SelectPopup.model.length {
+                            let selected = root.slash-name(SelectPopup.model[result]);
+                            if selected != "" {
+                                if self.insert-only {
+                                    root.draft = selected + " ";
+                                    composer-input.set-selection-offsets(4096, 4096);
+                                } else {
+                                    root.draft = selected;
+                                    root.force-scroll-ticket += 1;
+                                    root.send();
+                                }
+                            }
+                        }
+                    }
+                }
+
                 min-width: 0px;
                 vertical-stretch: 0;
                 border-radius: 16px;
@@ -3971,10 +4075,19 @@ export component AiView inherits Rectangle {
                     }
 
                     // Multi-line input
-                    Rectangle {
-                        height: min(124px, max(48px, composer-input.preferred-height + 14px));
+                    composer-panel := Rectangle {
+                        height: min(124px, max(48px, composer-measure.preferred-height + 14px));
                         vertical-stretch: 0;
                         background: transparent;
+                        composer-measure := TextInput {
+                            visible: false;
+                            enabled: false;
+                            width: composer-scroll.visible-width;
+                            text: root.draft;
+                            wrap: word-wrap;
+                            single-line: false;
+                            font-size: 13px;
+                        }
                         if root.draft == "" && composer-input.preedit-text == "": Text {
                             x: 4px;
                             y: 7px;
@@ -3986,7 +4099,7 @@ export component AiView inherits Rectangle {
                             color: AppColors.muted;
                             wrap: word-wrap;
                         }
-                        composer-scroll:= ScrollView {
+                        composer-scroll:= SlimScrollView {
                             x: 4px;
                             y: 3px;
                             width: parent.width - 8px;
@@ -4048,9 +4161,30 @@ export component AiView inherits Rectangle {
                                             composer-scroll.viewport-y = min(0px, composer-scroll.visible-height - pos.y - 26px);
                                         }
                                     }
+                                    edited => { composer-dock.update-slash(self.text); }
+                                    changed has-focus => { if !self.has-focus { composer-dock.close-popup(); } }
                                     key-pressed(event) => {
                                         if ContextMenu.handle-key(event.text) { return accept; }
                                         if self.preedit-text != "" { return reject; }
+                                        if composer-dock.popup-open {
+                                            if event.text == Key.Escape || event.text == Key.Backtab {
+                                                composer-dock.close-popup();
+                                                return accept;
+                                            }
+                                            if event.text == Key.DownArrow {
+                                                SelectPopup.highlighted = min(SelectPopup.model.length - 1, SelectPopup.highlighted + 1);
+                                                return accept;
+                                            }
+                                            if event.text == Key.UpArrow {
+                                                SelectPopup.highlighted = max(0, SelectPopup.highlighted - 1);
+                                                return accept;
+                                            }
+                                            if event.text == Key.Tab || (event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt) {
+                                                composer-dock.insert-only = event.text == Key.Tab;
+                                                SelectPopup.choose(SelectPopup.highlighted);
+                                                return accept;
+                                            }
+                                        }
                                         if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
                                             if root.draft != "" || root.attachments.length > 0 {
                                                 root.force-scroll-ticket += 1;
@@ -4072,15 +4206,26 @@ export component AiView inherits Rectangle {
                         height: 32px;
                         vertical-stretch: 0;
 
-                        DesktopTool {
+                        add-to-chat := DesktopTool {
                             width: 30px;
                             height: 30px;
                             show-text: false;
                             surfaced: true;
-                            label: root.tr("上传文件或图片", root.english);
-                            icon: @image-url("icons/paperclip.svg");
+                            label: root.tr("添加附件或命令", root.english);
+                            icon: @image-url("icons/plus.svg");
                             enabled: root.enabled;
-                            clicked => { root.attach-files(); }
+                            clicked => {
+                                if composer-dock.popup-open && composer-dock.attachments-menu {
+                                    composer-dock.close-popup();
+                                } else {
+                                    composer-input.focus();
+                                    composer-dock.open-popup([
+                                        root.tr("上传文件或图片", root.english),
+                                        root.tr("上传文件夹", root.english),
+                                        root.tr("/ 命令", root.english),
+                                    ], self.absolute-position.x, composer-dock.absolute-position.y, 192px, true);
+                                }
+                            }
                         }
 
                         AiModelEffortPicker {
@@ -4099,111 +4244,19 @@ export component AiView inherits Rectangle {
                         SelectBox {
                             compact: true;
                             controlled: true;
-                            width: root.roomy-compact-bar ? 108px : 78px;
+                            width: root.roomy-compact-bar ? 112px : 94px;
                             horizontal-stretch: 0;
                             model: [
+                                root.tr("只读分析", root.english),
                                 root.tr("逐项审批", root.english),
                                 root.tr("智能审批", root.english),
-                                root.tr("完全放行", root.english)
+                                root.tr("⚠️完全放行", root.english)
                             ];
                             current-index: root.permission-mode;
+                            danger: root.permission-mode == 3;
+                            danger-index: 3;
                             enabled: root.enabled;
                             selected(idx) => { root.set-permission-mode(idx); }
-                        }
-
-                        if root.show-full-auto-pill: VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            AiPill {
-                                text: root.tr("全权", root.english);
-                                tone: AppColors.danger;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            web-toggle:= Rectangle {
-                                preferred-width: root.show-web-label ? web-row.preferred-width + 14px : 30px;
-                                height: 30px;
-                                horizontal-stretch: 0;
-                                border-radius: 9px;
-                                border-width: 1px;
-                                border-color: root.web-search-enabled
-                                    ? AppColors.accent.with-alpha(0.38)
-                                    : AppColors.edge;
-                                background: root.web-search-enabled
-                                    ? (web-touch.has-hover ? AppColors.accent.with-alpha(0.20) : AppColors.accent.with-alpha(0.12))
-                                    : (web-touch.has-hover ? AppColors.soft : AppColors.field);
-                                animate background, border-color { duration: AppColors.motion ? 140ms : 0ms; }
-                                property <bool> hint-shown: false;
-                                property <int> hint-ticket: -1;
-                                web-row:= HorizontalBox {
-                                    x: root.show-web-label ? 7px : 8px;
-                                    width: parent.width - (root.show-web-label ? 14px : 16px);
-                                    height: parent.height;
-                                    padding: 0px;
-                                    spacing: 5px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        horizontal-stretch: 0;
-                                        Image {
-                                            width: 13px;
-                                            height: 13px;
-                                            source: @image-url("icons/globe.svg");
-                                            colorize: root.web-search-enabled ? AppColors.accent-ink : AppColors.muted;
-                                        }
-                                    }
-                                    if root.show-web-label: Text {
-                                        text: root.tr("联网", root.english);
-                                        font-size: 11.5px;
-                                        font-weight: root.web-search-enabled ? AppColors.bold-weight : 400;
-                                        color: root.web-search-enabled ? AppColors.accent-ink : AppColors.muted;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                accessible-role: switch;
-                                accessible-label: root.tr("联网搜索", root.english);
-                                accessible-checkable: true;
-                                accessible-checked: root.web-search-enabled;
-                                accessible-enabled: root.enabled;
-                                accessible-action-default => { if root.enabled { root.set-web-search(!root.web-search-enabled); } }
-                                web-touch:= TouchArea {
-                                    enabled: root.enabled;
-                                    changed has-hover => {
-                                        if !self.has-hover && web-toggle.hint-ticket == ToolHint.ticket {
-                                            ToolHint.clear();
-                                            web-toggle.hint-shown = false;
-                                        }
-                                    }
-                                    clicked => {
-                                        if web-toggle.hint-ticket == ToolHint.ticket {
-                                            ToolHint.clear();
-                                            web-toggle.hint-shown = false;
-                                        }
-                                        root.set-web-search(!root.web-search-enabled);
-                                    }
-                                }
-                                Timer {
-                                    interval: 450ms;
-                                    running: web-touch.has-hover && !web-touch.pressed && !web-toggle.hint-shown;
-                                    triggered => {
-                                        ToolHint.clear();
-                                        web-toggle.hint-ticket = ToolHint.ticket;
-                                        web-toggle.hint-shown = true;
-                                        ToolHint.anchor-x = web-touch.absolute-position.x;
-                                        ToolHint.anchor-y = web-touch.absolute-position.y;
-                                        ToolHint.anchor-width = web-toggle.width;
-                                        ToolHint.anchor-height = web-toggle.height;
-                                        ToolHint.text = root.tr(
-                                            root.web-search-enabled
-                                                ? "已开启联网搜索，允许模型检索公开网页"
-                                                : "已关闭联网搜索，点击开启",
-                                            root.english
-                                        );
-                                    }
-                                }
-                            }
                         }
 
                         Rectangle { background: transparent; horizontal-stretch: 1; }
@@ -4575,6 +4628,17 @@ export component AiView inherits Rectangle {
     }
 }
 
+export struct AiSkillRow {
+    label: string,
+    description: string,
+    path: string,
+    directory: bool,
+    removable: bool,
+    active: bool,
+    model-invocable: bool,
+    user-invocable: bool,
+}
+
 export component AiConfigModalBody inherits VerticalBox {
     in property <bool> english;
     in property <bool> enabled: true;
@@ -4646,13 +4710,16 @@ export component AiConfigModalBody inherits VerticalBox {
 
     ScrollView {
         vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
         viewport-width: self.visible-width;
         viewport-height: cfg-body.preferred-height;
-        vertical-scrollbar-policy: always-off;
-        horizontal-scrollbar-policy: always-off;
 
         cfg-body:= VerticalBox {
-            padding: 0px;
+            padding-left: 0px;
+            padding-top: 0px;
+            padding-bottom: 0px;
+            padding-right: 0px;
             spacing: 12px;
 
             // Current session workspace override

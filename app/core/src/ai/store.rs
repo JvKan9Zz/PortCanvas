@@ -167,14 +167,13 @@ pub struct Config {
     pub channels: Vec<Channel>,
     pub default_channel: Option<Uuid>,
     pub default_workspace: Option<PathBuf>,
-    #[serde(default = "default_true")]
-    pub web_search_enabled: bool,
+    pub default_permission: Permission,
+    pub ai_auto_review: bool,
+    #[serde(default, alias = "local_kernel_sandbox")]
+    pub local_kernel_sandbox: bool,
+    pub skills: super::SkillSettings,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for Config {
@@ -183,7 +182,10 @@ impl Default for Config {
             channels: Vec::new(),
             default_channel: None,
             default_workspace: None,
-            web_search_enabled: default_true(),
+            default_permission: Permission::default(),
+            ai_auto_review: false,
+            local_kernel_sandbox: false,
+            skills: super::SkillSettings::default(),
             reasoning_effort: ReasoningEffort::default(),
         }
     }
@@ -200,6 +202,7 @@ impl Config {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
+    ReadOnly,
     AskAll,
     #[default]
     Smart,
@@ -304,7 +307,7 @@ impl Session {
             workspace: config.default_workspace.clone(),
             updated_at: chrono::Utc::now(),
             pinned: false,
-            permission: Permission::default(),
+            permission: config.default_permission,
             reasoning_effort: config.reasoning_effort,
             messages: Vec::new(),
             telemetry: super::Telemetry::default(),
@@ -368,6 +371,16 @@ impl Session {
 }
 
 #[derive(Clone)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAudit<'a> {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub request_id: Uuid,
+    pub tool: &'a str,
+    pub permission: Permission,
+    pub decision: &'a str,
+}
+
 pub struct Store {
     root: PathBuf,
 }
@@ -425,6 +438,20 @@ impl Store {
             Cow::Borrowed(session)
         };
         atomic_json_compact(&self.session_path(session.id), to_save.as_ref())
+    }
+
+    pub fn record_approval(&self, session: Uuid, entry: &ApprovalAudit<'_>) -> Result<()> {
+        use std::io::Write;
+        let directory = self.root.join("approval-audit");
+        fs::create_dir_all(&directory)?;
+        let mut line = serde_json::to_vec(entry)?;
+        line.push(b'\n');
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join(format!("{session}.jsonl")))?
+            .write_all(&line)?;
+        Ok(())
     }
 
     pub fn delete_session(&self, id: Uuid) -> Result<()> {

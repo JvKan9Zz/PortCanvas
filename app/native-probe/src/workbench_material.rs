@@ -80,20 +80,20 @@ fn page_to_nav_index(page: i32) -> i32 {
     NAV_PAGES.iter().position(|&p| p == page).unwrap_or(0) as i32
 }
 
-// Settings sidebar (3 items: height=42px, pitch=50px, centers at 21, 71, 121).
+// Settings sidebar (4 items: height=42px, pitch=50px, centers at 21, 71, 121, 171).
 const SETTINGS_FIRST_CENTER: f32 = 21.0;
 const SETTINGS_PITCH: f32 = 50.0;
 
 #[inline]
 fn settings_index_to_center(idx: i32) -> f32 {
-    SETTINGS_FIRST_CENTER + (idx.clamp(0, 2) as f32) * SETTINGS_PITCH
+    SETTINGS_FIRST_CENTER + (idx.clamp(0, 3) as f32) * SETTINGS_PITCH
 }
 
 #[inline]
 fn y_to_settings_index(ly: f32) -> i32 {
     ((ly - SETTINGS_FIRST_CENTER) / SETTINGS_PITCH)
         .round()
-        .clamp(0.0, 2.0) as i32
+        .clamp(0.0, 3.0) as i32
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -166,6 +166,8 @@ pub struct Controller {
     physics_last_tick: Cell<Option<Instant>>,
     last_frame_quality: Cell<i32>,
     failed: Cell<bool>,
+    software_mode: Cell<bool>,
+    software_reason: RefCell<String>,
     capture_fail_redraw_queued: Cell<bool>,
     uploads: Cell<u64>,
     passes: Cell<u64>,
@@ -223,7 +225,7 @@ impl Controller {
             54.0,
             152.0,
             SETTINGS_FIRST_CENTER,
-            settings_index_to_center(2),
+            settings_index_to_center(3),
         );
         let c = Rc::new(Self {
             ui: ui.as_weak(),
@@ -267,6 +269,8 @@ impl Controller {
             physics_last_tick: Cell::new(None),
             last_frame_quality: Cell::new(2),
             failed: Cell::new(false),
+            software_mode: Cell::new(false),
+            software_reason: RefCell::new(String::new()),
             capture_fail_redraw_queued: Cell::new(false),
             uploads: Cell::new(0),
             passes: Cell::new(0),
@@ -518,11 +522,52 @@ impl Controller {
             }
         });
         c.refresh();
+        let sw_before = c.clone();
+        let sw_after = c.clone();
+        let sw_weak = ui.as_weak();
+        let sw_pending_draw = pending_draw.clone();
+        i_slint_backend_winit::set_software_frame_hooks(
+            Box::new(move |width, height| {
+                sw_before.render_count.set(sw_before.render_count.get() + 1);
+                if let Some(ui) = sw_before.ui.upgrade() {
+                    if !sw_before.software_mode.get() {
+                        sw_before.enter_software_mode(
+                            &ui,
+                            i_slint_backend_winit::software_fallback_reason(),
+                        );
+                    }
+                    if let Some(hook) = sw_before.before_render_hook.borrow().as_ref() {
+                        hook(width, height);
+                    }
+                    sw_before.step_physics(&ui);
+                    sw_before.sync_non_inline_ink(&ui);
+                }
+            }),
+            Box::new(move || {
+                if let Some(ui) = sw_after.ui.upgrade() {
+                    if ui.get_settings_preparing() {
+                        ui.set_settings_preparing(false);
+                        ui.window().request_redraw();
+                    }
+                    if sw_after.physics_active.get() && !ui.get_native_hidden() {
+                        ui.window().request_redraw();
+                    } else {
+                        sw_after.physics_last_tick.set(None);
+                    }
+                }
+                sw_after.last_render.set(Some(Instant::now()));
+                let ticket = sw_pending_draw.swap(0, Ordering::SeqCst);
+                if ticket != 0 {
+                    let _ = sw_weak.upgrade_in_event_loop(move |ui| {
+                        ui.invoke_desktop_drawn(ticket.to_string().into())
+                    });
+                }
+            }),
+        );
         let render = c.clone();
         let weak = ui.as_weak();
         // One owner for material setup/passes/teardown AND existing desktop frame acknowledgement.
-        ui.window()
-            .set_rendering_notifier(move |state, api| match state {
+        match ui.window().set_rendering_notifier(move |state, api| match state {
                 slint::RenderingState::RenderingSetup => {
                     render.failed.set(false);
                     render.luma_key.borrow_mut().take();
@@ -639,9 +684,52 @@ impl Controller {
                     render.release();
                 }
                 _ => {}
-            })
-            .map_err(|e| anyhow::anyhow!("原生绘制通知不可用：{e:?}"))?;
+            }) {
+            Ok(()) => {}
+            Err(slint::SetRenderingNotifierError::Unsupported) => {
+                c.enter_software_mode(ui, i_slint_backend_winit::software_fallback_reason());
+            }
+            Err(e) => anyhow::bail!("原生绘制通知不可用：{e:?}"),
+        }
         Ok(c)
+    }
+
+    fn enter_software_mode(&self, ui: &Workbench, fallback_reason: Option<String>) {
+        let first = !self.software_mode.replace(true);
+        self.failed.set(true);
+        clear_liquid_glass_surfaces();
+        self.sync_non_inline_ink(ui);
+        if ui.get_inline_glass() {
+            ui.set_inline_glass(false);
+        }
+        if ui.get_material_active() {
+            ui.set_material_active(false);
+        }
+        if ui.get_settings_preparing() {
+            ui.set_settings_preparing(false);
+        }
+        if first {
+            if let Some(reason) = fallback_reason.filter(|s| !s.trim().is_empty()) {
+                portcanvas_native_probe::debug_log::warn(
+                    "graphics",
+                    &format!("OpenGL unavailable, fell back to software renderer: {reason}"),
+                );
+                *self.software_reason.borrow_mut() = reason.clone();
+                *self.error.borrow_mut() = reason;
+                *self.driver.borrow_mut() = "Software (OpenGL fallback)".to_owned();
+                ui.set_material_status(
+                    "OpenGL 不可用，已自动切换为软件渲染（已关闭液态玻璃）。".into(),
+                );
+            } else {
+                portcanvas_native_probe::debug_log::info(
+                    "graphics",
+                    "software renderer active (SLINT_BACKEND)",
+                );
+                *self.driver.borrow_mut() = "Software".to_owned();
+                ui.set_material_status("当前使用软件渲染模式（已关闭液态玻璃）。".into());
+            }
+            ui.window().request_redraw();
+        }
     }
 
     fn wake_physics(&self, ui: &Workbench) {
@@ -711,7 +799,7 @@ impl Controller {
                 .borrow_mut()
                 .snap(nav_index_to_center(nav_idx), 0.0, 58.0, 66.0);
             self.sync_nav_to_ui(ui);
-            let set_idx = ui.get_settings_section().clamp(0, 2);
+            let set_idx = ui.get_settings_section().clamp(0, 3);
             self.settings_axis
                 .borrow_mut()
                 .snap(settings_index_to_center(set_idx), 0.0, 42.0, 142.0);
@@ -1400,7 +1488,13 @@ impl Controller {
         ui.set_high_contrast(policy.high_contrast);
         ui.set_material_solid(policy.solid());
         ui.set_material_status(
-            if policy.notice().is_empty() && self.failed.get() {
+            if self.software_mode.get() {
+                if self.software_reason.borrow().is_empty() {
+                    "当前使用软件渲染模式（已关闭液态玻璃）。"
+                } else {
+                    "OpenGL 不可用，已自动切换为软件渲染（已关闭液态玻璃）。"
+                }
+            } else if policy.notice().is_empty() && self.failed.get() {
                 "GPU 玻璃不可用，当前显示基础材质。"
             } else {
                 policy.notice()
@@ -2005,6 +2099,8 @@ impl Controller {
             "released": self.released.get(),
             "driver": *self.driver.borrow(),
             "error": *self.error.borrow(),
+            "softwareRenderer": self.software_mode.get(),
+            "softwareReason": *self.software_reason.borrow(),
             "nativeMaterial": native_material,
             "policy": self.policy.get(),
             "os": self.os_report,
